@@ -109,8 +109,7 @@ self.emergency_detector.analyze_emergency_situation(frame)
 frame_results['emergencies'] = emergency_analysis
 # 4. Update Signal Controller
 if emergency_analysis.get('emergency_vehicles'):
-# Handle emergency override (take the first detected 
-emergency vehicle)
+# Handle emergency override (take the first detected emergency vehicle)
 emergency = emergency_analysis['emergency_vehicles'][0]
 lane = self.determine_emergency_lane(emergency['center'])
 self.signal_controller.handle_emergency_vehicle(lane,
