@@ -1,8 +1,37 @@
-version: '3.8'
 services:
-  app:
-    build: .
+  traffic:
+    build:
+      context: .
+    image: smart-traffic:2.0.0
+    restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
+    env_file:
+      - .env
+    environment:
+      TRAFFIC_DB_PATH: /app/data/traffic.db
+      TRAFFIC_LOG_LEVEL: INFO
     volumes:
-      - .:/app
+      - traffic-data:/app/data
+      - traffic-logs:/app/logs
+      - traffic-uploads:/app/uploads
+      - traffic-output:/app/output
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/readyz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  traffic-data:
+  traffic-logs:
+  traffic-uploads:
+  traffic-output:

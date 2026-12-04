@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+import io
+import re
+import time
+
+from core.security import hash_password
+from tests.conftest import login, page_csrf
+
+
+def test_health_and_readiness(client):
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json["status"] == "ok"
+
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    assert ready.json["database"] is True
+    assert ready.json["detector"] is True
+
+
+def test_unauthenticated_access_is_challenged(client):
+    root = client.get("/")
+    assert root.status_code == 302
+    assert "/login" in root.headers["Location"]
+
+    api = client.get("/api/stats")
+    assert api.status_code == 401
+    assert api.json["error"] == "authentication required"
+
+
+def test_login_rejects_bad_password(client, app):
+    html = client.get("/login").get_data(as_text=True)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+    response = client.post(
+        "/login",
+        data={"username": "admin", "password": "wrong", "csrf_token": token},
+    )
+    assert response.status_code == 401
+    assert "Invalid username or password" in response.get_data(as_text=True)
+    assert app.extensions["traffic"]["system"].db.recent_audit()[0]["action"] == "login_failed"
+
+
+def test_dashboard_and_json_apis(admin_client):
+    page = admin_client.get("/")
+    assert page.status_code == 200
+    body = page.get_data(as_text=True)
+    assert "Live intersection" in body
+    assert "Adaptive signals" in body
+
+    stats = admin_client.get("/api/stats")
+    assert stats.status_code == 200
+    for key in ("vehicles_current_frame", "lane_counts", "signal", "detector", "worker", "db"):
+        assert key in stats.json
+
+    assert admin_client.get("/api/violations").status_code == 200
+    assert admin_client.get("/api/signals").status_code == 200
+    assert admin_client.get("/api/audit").status_code == 200
+    metrics = admin_client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "traffic_worker_up" in metrics.get_data(as_text=True)
+
+
+def test_metrics_supports_api_key(client):
+    assert client.get("/metrics").status_code == 401
+    assert client.get("/metrics", headers={"X-API-Key": "wrong"}).status_code == 401
+    response = client.get("/metrics", headers={"X-API-Key": "test-api-key"})
+    assert response.status_code == 200
+    assert "traffic_vehicles_current" in response.get_data(as_text=True)
+
+
+def test_security_headers_are_set(client):
+    response = client.get("/login")
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+    assert "HttpOnly" in response.headers.get("Set-Cookie", "HttpOnly")
+
+
+def test_login_rate_limit(client):
+    html = client.get("/login").get_data(as_text=True)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+    statuses = [
+        client.post(
+            "/login",
+            data={"username": "admin", "password": "wrong", "csrf_token": token},
+        ).status_code
+        for _ in range(6)
+    ]
+    assert statuses[-1] == 429
+
+
+def test_operator_can_override_signal(admin_client):
+    token = page_csrf(admin_client)
+    denied = admin_client.post("/api/override", json={"lane": "north", "duration": 10})
+    assert denied.status_code == 403
+
+    response = admin_client.post(
+        "/api/override",
+        json={"lane": "north", "duration": 10, "reason": "test"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.json["lane"] == "north"
+    assert response.json["signals"]["signals"]["north"]["state"] == "GREEN"
+
+    cleared = admin_client.post(
+        "/api/override/clear",
+        json={},
+        headers={"X-CSRF-Token": token},
+    )
+    assert cleared.status_code == 200
+
+
+def test_viewer_cannot_override(app):
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer", hash_password("ViewerPass!123"), "viewer"
+    )
+    viewer = app.test_client()
+    login(viewer, "viewer", "ViewerPass!123")
+    assert viewer.get("/").status_code == 200
+    response = viewer.post(
+        "/api/override",
+        json={"lane": "north"},
+        headers={"X-CSRF-Token": page_csrf(viewer)},
+    )
+    assert response.status_code == 403
+
+
+def test_admin_can_manage_users(admin_client):
+    token = page_csrf(admin_client)
+    created = admin_client.post(
+        "/api/users",
+        json={"username": "operator1", "password": "OperatorPass!123", "role": "operator"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert created.status_code == 201
+
+    duplicate = admin_client.post(
+        "/api/users",
+        json={"username": "operator1", "password": "OperatorPass!123", "role": "operator"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert duplicate.status_code == 409
+
+    weak = admin_client.post(
+        "/api/users",
+        json={"username": "weak", "password": "short", "role": "viewer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert weak.status_code == 400
+
+    listing = admin_client.get("/api/users")
+    assert listing.status_code == 200
+    assert any(user["username"] == "operator1" for user in listing.json["users"])
+
+
+def test_user_can_change_own_password(admin_client, app):
+    token = page_csrf(admin_client)
+    wrong = admin_client.post(
+        "/account/password",
+        data={
+            "current_password": "not-the-password",
+            "new_password": "BrandNewPass!123",
+            "confirm_password": "BrandNewPass!123",
+            "csrf_token": token,
+        },
+    )
+    assert wrong.status_code == 302
+    assert "password=wrong" in wrong.headers["Location"]
+
+    changed = admin_client.post(
+        "/account/password",
+        data={
+            "current_password": "ChangeMe!123",
+            "new_password": "BrandNewPass!123",
+            "confirm_password": "BrandNewPass!123",
+            "csrf_token": token,
+        },
+    )
+    assert changed.status_code == 302
+    assert "password=changed" in changed.headers["Location"]
+
+    store = app.extensions["traffic"]["users"]
+    assert store.authenticate("admin", "ChangeMe!123") is None
+    assert store.authenticate("admin", "BrandNewPass!123")["role"] == "admin"
+
+
+def test_upload_rejects_non_video(admin_client):
+    token = page_csrf(admin_client)
+    response = admin_client.post(
+        "/upload",
+        data={"video": (io.BytesIO(b"not really a video"), "notes.txt")},
+        headers={"X-CSRF-Token": token},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 400
+
+    fake = admin_client.post(
+        "/upload",
+        data={"video": (io.BytesIO(b"MP4 but not readable"), "fake.mp4")},
+        headers={"X-CSRF-Token": token},
+        content_type="multipart/form-data",
+    )
+    assert fake.status_code == 400
+    assert "not a readable video" in fake.json["error"]
+
+
+def test_upload_processes_video_and_serves_output(admin_client, tiny_video, app):
+    token = page_csrf(admin_client)
+    with tiny_video.open("rb") as handle:
+        response = admin_client.post(
+            "/upload",
+            data={"video": (handle, "clip.mp4")},
+            headers={"X-CSRF-Token": token},
+            content_type="multipart/form-data",
+        )
+    assert response.status_code == 202, response.get_data(as_text=True)
+    job_id = response.json["job_id"]
+
+    job = {}
+    for _ in range(60):
+        time.sleep(0.5)
+        job = admin_client.get(f"/api/jobs/{job_id}").json
+        if job["status"] in ("done", "error"):
+            break
+    assert job["status"] == "done", job
+    result = job["result"]
+    assert result["frames_total"] == 8
+    # The configured upload detection interval is 2, so every second frame is inferred.
+    assert result["frames_processed"] == 4
+    assert result["output_url"].startswith("/output/")
+    assert admin_client.get(result["output_url"]).status_code == 200
+    uploads = app.extensions["traffic"]["system"].db.recent_uploads()
+    assert uploads and uploads[0]["original_name"] == "clip.mp4"
+
+
+def test_output_path_traversal_is_blocked(admin_client):
+    assert admin_client.get("/output/../../config/system_config.json").status_code == 404
+    assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404

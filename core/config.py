@@ -1,0 +1,222 @@
+"""Configuration loading, validation and path resolution.
+
+The system is configured by ``config/system_config.json``.  Every value can be
+overridden with an environment variable so that a deployment never has to edit
+files inside the image (12-factor style).
+
+Design goals:
+* deterministic defaults that work on a fresh clone
+* strict validation with actionable error messages
+* no hidden downloads: model files must exist locally unless explicitly allowed
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class ConfigError(ValueError):
+    """Raised when the configuration is structurally invalid."""
+
+
+DEFAULTS: dict[str, Any] = {
+    "camera_source": "data/demo.mp4",
+    "resolution": [1280, 720],
+    "fps": 25,
+    "detection_interval": 1,
+    "loop_video": True,
+    "models": {
+        "detector": "models/yolo11m.pt",
+        "fallback": "models/yolo11n.pt",
+        "confidence": 0.35,
+        "iou": 0.45,
+        "imgsz": 640,
+        "device": "auto",
+        "allow_download": False,
+        "emergency": None,
+        "vehicle_classes": ["bicycle", "car", "motorcycle", "bus", "truck"],
+    },
+    "processing": {
+        "max_fps": 3.0,
+        "stream_fps": 15.0,
+    },
+    "lanes": {
+        "north": {
+            "name": "North approach",
+            "region": [[0.25, 0.0], [0.75, 0.0], [0.75, 0.5], [0.25, 0.5]],
+        },
+        "east": {
+            "name": "East approach",
+            "region": [[0.75, 0.25], [1.0, 0.25], [1.0, 0.75], [0.75, 0.75]],
+        },
+        "south": {
+            "name": "South approach",
+            "region": [[0.25, 0.5], [0.75, 0.5], [0.75, 1.0], [0.25, 1.0]],
+        },
+        "west": {
+            "name": "West approach",
+            "region": [[0.0, 0.25], [0.25, 0.25], [0.25, 0.75], [0.0, 0.75]],
+        },
+    },
+    "stopline": {"enabled": True, "y": 0.6, "lane": "south", "y_by_lane": {}},
+    "signal": {
+        "min_green": 8,
+        "max_green": 45,
+        "yellow": 3,
+        "all_red": 1,
+        "adaptive": True,
+    },
+    "violations": {
+        "red_light": True,
+        "footpath": True,
+        "cooldown_seconds": 8,
+        "min_confidence": 0.4,
+    },
+    "database": {"path": "data/traffic.db"},
+    "logging": {"level": "INFO", "dir": "logs"},
+    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2},
+    "retention": {"days": 90, "purge_on_start": False},
+    "security": {
+        "host": "127.0.0.1",
+        "port": 5000,
+        "secret_key": "",
+        "api_key": "",
+        "session_hours": 8,
+        "max_login_attempts": 5,
+        "login_window_seconds": 300,
+    },
+}
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def project_path(value: str | os.PathLike) -> Path:
+    """Resolve a path relative to the project root (absolute paths pass through)."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else (PROJECT_ROOT / path)
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.environ.get(name)
+    return value if value not in (None, "") else default
+
+
+def _apply_env(config: dict) -> dict:
+    """Apply deployment environment overrides."""
+    mapping = {
+        "TRAFFIC_CAMERA_SOURCE": ("camera_source", str),
+        "TRAFFIC_DETECTION_INTERVAL": ("detection_interval", int),
+        "TRAFFIC_MODEL": ("models.detector", str),
+        "TRAFFIC_CONFIDENCE": ("models.confidence", float),
+        "TRAFFIC_DEVICE": ("models.device", str),
+        "TRAFFIC_HOST": ("security.host", str),
+        "TRAFFIC_PORT": ("security.port", int),
+        "TRAFFIC_SECRET_KEY": ("security.secret_key", str),
+        "TRAFFIC_API_KEY": ("security.api_key", str),
+        "TRAFFIC_DB_PATH": ("database.path", str),
+        "TRAFFIC_LOG_LEVEL": ("logging.level", str),
+    }
+    for env_name, (dotted, caster) in mapping.items():
+        raw = _env(env_name)
+        if raw is None:
+            continue
+        node = config
+        parts = dotted.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        try:
+            node[parts[-1]] = caster(raw)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{env_name} has invalid value {raw!r}: {exc}") from exc
+    return config
+
+
+def _validate(config: dict) -> None:
+    if not isinstance(config.get("resolution"), (list, tuple)) or len(config["resolution"]) != 2:
+        raise ConfigError("resolution must be [width, height]")
+    if int(config["resolution"][0]) <= 0 or int(config["resolution"][1]) <= 0:
+        raise ConfigError("resolution values must be positive")
+    if int(config.get("fps", 0)) <= 0:
+        raise ConfigError("fps must be positive")
+    if int(config.get("detection_interval", 0)) < 1:
+        raise ConfigError("detection_interval must be >= 1")
+
+    lanes = config.get("lanes")
+    if not isinstance(lanes, dict) or not lanes:
+        raise ConfigError("lanes must be a non-empty object")
+    for lane, info in lanes.items():
+        region = info.get("region") if isinstance(info, dict) else None
+        if not isinstance(region, list) or len(region) < 3:
+            raise ConfigError(f"lane {lane!r} needs a polygon with at least 3 points")
+        for point in region:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ConfigError(f"lane {lane!r} has an invalid point: {point!r}")
+
+    signal = config.get("signal", {})
+    if not (1 <= int(signal.get("min_green", 0)) <= int(signal.get("max_green", 0))):
+        raise ConfigError("signal.min_green must be >= 1 and <= max_green")
+    if int(signal.get("yellow", 0)) < 1 or int(signal.get("all_red", 0)) < 0:
+        raise ConfigError("signal.yellow must be >= 1 and all_red >= 0")
+
+    model = config.get("models", {}).get("detector")
+    if not isinstance(model, str) or not model:
+        raise ConfigError("models.detector must be a model path or name")
+
+
+def load_config(path: str | os.PathLike | None = None) -> dict:
+    """Load, merge, validate and return the effective configuration."""
+    config_path = Path(path) if path else project_path(_env("TRAFFIC_CONFIG", "config/system_config.json"))
+    loaded: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"invalid JSON in {config_path}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise ConfigError(f"{config_path} must contain a JSON object")
+
+    config = _apply_env(_deep_merge(DEFAULTS, loaded))
+    _validate(config)
+
+    # Normalise numeric types coming from JSON.
+    config["fps"] = int(config["fps"])
+    config["detection_interval"] = int(config["detection_interval"])
+    config["resolution"] = [int(config["resolution"][0]), int(config["resolution"][1])]
+    return config
+
+
+def resolve_model_path(config: dict) -> Path | None:
+    """Return the first existing model file, or None when nothing is available."""
+    models = config.get("models", {})
+    for key in ("detector", "fallback"):
+        raw = models.get(key)
+        if not raw:
+            continue
+        path = project_path(raw)
+        if path.exists():
+            return path
+    return None
+
+
+def redact(config: dict) -> dict:
+    """Return a copy safe to log or display (secrets masked)."""
+    safe = copy.deepcopy(config)
+    security = safe.get("security", {})
+    for key in ("secret_key", "api_key"):
+        if security.get(key):
+            security[key] = "***"
+    return safe

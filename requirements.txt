@@ -1,6 +1,9 @@
-flask
-opencv-python
-numpy
-ultralytics
-shapely
-pytest
+# Core runtime dependencies (no torch pin: ultralytics pulls a compatible build).
+flask>=3.0,<4
+werkzeug>=3.0,<4
+itsdangerous>=2.1,<3
+opencv-python-headless>=4.9,<6
+numpy>=1.26,<3
+shapely>=2.0,<3
+ultralytics>=8.3,<9
+gunicorn>=22,<24

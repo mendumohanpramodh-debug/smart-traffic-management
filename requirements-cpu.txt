@@ -1,6 +1,6 @@
-flask
-opencv-python
-numpy
-ultralytics
-shapely
-pytest
+# CPU-only install. The extra index provides prebuilt CPU wheels for torch.
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements.txt
+torch>=2.2,<3
+torchvision>=0.17,<1
+pytest>=8,<10

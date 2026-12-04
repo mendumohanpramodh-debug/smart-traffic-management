@@ -1,47 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Live · {{ app_name }}{% endblock %}
+{% block content %}
+<section class="statusbar">
+  <div class="status-item">
+    <span id="status-dot" class="dot"></span>
+    <strong id="status-text">connecting…</strong>
+  </div>
+  <div class="status-item"><span class="muted">Detector</span> <span id="detector-name">{{ detector.name or 'unavailable' }}</span></div>
+  <div class="status-item"><span class="muted">Source</span> <span id="worker-source">{{ worker.source }}</span></div>
+  <div class="status-item"><span class="muted">Updated</span> <span id="updated-at">—</span></div>
+  <div class="spacer"></div>
+  <div class="status-item"><span class="muted">FPS</span> <strong id="kpi-fps">0</strong></div>
+</section>
 
-<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smart Traffic Management Demo</title>
-  <link rel="stylesheet" href="/static/css/style.css">
-</head>
-<body>
-  <header>
-    <h1>Smart Traffic Management – Live Demo</h1>
-  </header>
+{% if request.args.get('password') == 'changed' %}
+<div class="alert alert-success">Password changed.</div>
+{% elif request.args.get('password') == 'wrong' %}
+<div class="alert alert-error">Current password is incorrect.</div>
+{% elif request.args.get('password') == 'invalid' %}
+<div class="alert alert-error">New password must be at least 10 characters and match the confirmation.</div>
+{% endif %}
 
-  <section id="live">
-    <h2>Live Video Analytics</h2>
+<div id="emergency-banner" class="banner hidden">
+  <strong>Emergency priority active</strong>
+  <span id="emergency-text"></span>
+  <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+</div>
+
+<section class="grid">
+  <article class="panel panel-live">
+    <header class="panel-head">
+      <h2>Live intersection</h2>
+      <span class="badge badge-live">LIVE</span>
+    </header>
     <div class="video-wrap">
-      <img id="feed" src="/stream" alt="Live stream">
-      <div id="alerts"></div>
+      <img id="live-feed" src="{{ url_for('stream') }}" alt="Live traffic feed">
+      <div class="video-meta">
+        <span id="video-vehicles">0 vehicles</span>
+        <span id="video-phase">—</span>
+      </div>
     </div>
-  </section>
-
-  <section id="perf">
-    <h2>Performance Dashboard</h2>
-    <div class="cards">
-      <div class="card"><div class="label">Vehicles Total</div><div id="vehicles_total" class="value">0</div></div>
-      <div class="card"><div class="label">Signal</div><div id="signal" class="value">-</div></div>
-      <div class="card"><div class="label">Helmet Violations</div><div id="v_helmet" class="value">0</div></div>
-      <div class="card"><div class="label">Red-Light Violations</div><div id="v_red" class="value">0</div></div>
-      <div class="card"><div class="label">Emergency Lane</div><div id="v_emg" class="value">0</div></div>
-    </div>
-    <canvas id="densityChart" height="120"></canvas>
-  </section>
-
-  <section id="emergency">
-    <h2>Emergency Demo</h2>
-    <p>When an emergency lane occupancy is detected, the system overrides signals to GREEN for that lane.</p>
     <div class="legend">
-      <span class="dot green"></span> Green (priority) &nbsp;
-      <span class="dot red"></span> Red (others)
+      <span><i class="swatch clear"></i> Clear</span>
+      <span><i class="swatch light"></i> Light</span>
+      <span><i class="swatch moderate"></i> Moderate</span>
+      <span><i class="swatch heavy"></i> Heavy</span>
+      <span><i class="swatch congested"></i> Congested</span>
     </div>
-  </section>
+  </article>
 
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="/static/js/app.js"></script>
-</body>
-</html>
+  <article class="panel panel-kpis">
+    <header class="panel-head"><h2>Snapshot</h2></header>
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-label">Vehicles now</span><strong id="kpi-current">0</strong></div>
+      <div class="kpi"><span class="kpi-label">Unique tracked</span><strong id="kpi-unique">0</strong></div>
+      <div class="kpi"><span class="kpi-label">Violations 24h</span><strong id="kpi-violations">0</strong></div>
+      <div class="kpi"><span class="kpi-label">Signal changes</span><strong id="kpi-signals">0</strong></div>
+    </div>
+    <div class="divider"></div>
+    <div class="mini-grid">
+      <div><span class="muted">Phase</span><strong id="phase-label">—</strong></div>
+      <div><span class="muted">Green lane</span><strong id="green-lane">—</strong></div>
+      <div><span class="muted">Emergency</span><strong id="emergency-label">none</strong></div>
+      <div><span class="muted">DB events</span><strong id="db-events">0</strong></div>
+    </div>
+  </article>
+
+  <article class="panel panel-signals">
+    <header class="panel-head">
+      <h2>Adaptive signals</h2>
+      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+    </header>
+    <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
+    <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
+  </article>
+
+  <article class="panel panel-density">
+    <header class="panel-head"><h2>Lane density</h2></header>
+    <div id="density-bars" class="density-bars"></div>
+  </article>
+
+  <article class="panel panel-violations">
+    <header class="panel-head">
+      <h2>Recent violations</h2>
+      <span id="violation-count" class="badge">0</span>
+    </header>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>Lane</th><th>Type</th><th>Vehicle</th><th>Confidence</th></tr></thead>
+        <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
+      </table>
+    </div>
+  </article>
+
+  <article class="panel panel-account" id="account">
+    <header class="panel-head"><h2>Account</h2><span class="badge">{{ user.username }}</span></header>
+    <form method="post" action="{{ url_for('account_password') }}" class="account-form" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field"><span>Current password</span><input type="password" name="current_password" required autocomplete="current-password"></label>
+      <label class="field"><span>New password (10+ characters)</span><input type="password" name="new_password" required minlength="10" autocomplete="new-password"></label>
+      <label class="field"><span>Confirm new password</span><input type="password" name="confirm_password" required minlength="10" autocomplete="new-password"></label>
+      <button class="btn btn-primary" type="submit">Update password</button>
+    </form>
+  </article>
+
+  {% if user and user.role == 'admin' %}
+  <article class="panel panel-audit" id="audit">
+    <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
+        <tbody id="audit-body"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </article>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}

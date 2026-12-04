@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} · {{ app_name }}{% endblock %}
+{% block content %}
+<section class="grid grid-single">
+  <article class="panel center-panel">
+    <h1 class="error-code">{{ code }}</h1>
+    <p>{{ message }}</p>
+    <a class="btn btn-primary" href="{{ url_for('index') }}">Back to live view</a>
+  </article>
+</section>
+{% endblock %}

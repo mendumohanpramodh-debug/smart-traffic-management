@@ -1,357 +1,397 @@
+"""Smart Traffic Management System - orchestrator.
+
+Coordinates detection, tracking, density analysis, violation detection,
+emergency handling, adaptive signals and persistence.  The same class powers
+the CLI viewer and the Flask dashboard, so behaviour cannot drift between the
+two.
 """
-Smart Traffic Management System - Main Orchestrator
-Central brain that coordinates all modules and provides unified system control
-"""
-import cv2
+
+from __future__ import annotations
+
+import copy
 import json
 import logging
-import time
-from datetime import datetime
-from pathlib import Path
 import os
 import threading
-import queue
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
-# Import our modules
-from detection_module.traffic_density import TrafficDensityDetector
-from detection_module.violations import ViolationDetector
-from signal_controller.smart_signal import SmartSignalController
-from detection_module.emergency import EmergencyAccidentDetector
+import cv2
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('traffic_system.log'),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+from core.config import load_config, project_path
+from core.db import Database
+from core.logging_setup import setup_logging
+from detection.emergency import EmergencyAccidentDetector
+from detection.tracker import SimpleTracker
+from detection.traffic_density import TrafficDensityDetector
+from detection.violations import ViolationDetector
+from signal_control.smart_signal import SmartSignalController
+
+logger = logging.getLogger("traffic.main")
+
 
 class SmartTrafficManagementSystem:
-    """Main orchestrator for the complete smart traffic management system"""
-    def __init__(self, config_file='config/system_config.json'):
-        """Initialize the complete traffic management system"""
-        logger.info("Initializing Smart Traffic Management System...")
-        # Load system configuration
-        self.config = self.load_system_config(config_file)
-        # Initialize all modules
+    """Main orchestrator for the complete smart traffic management system."""
+
+    def __init__(
+        self,
+        config_file: str | os.PathLike | None = None,
+        config: dict | None = None,
+        *,
+        setup_logs: bool = True,
+        persist: bool = True,
+    ):
+        self.config = config if config is not None else load_config(config_file)
+        if setup_logs:
+            setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
+
+        self.persist = persist
+        db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
+        self.db = Database(db_path)
+
+        self.signal_controller = SmartSignalController(self.config, on_change=self._on_signal_change)
         self.density_detector = TrafficDensityDetector(self.config)
-        self.violation_detector = ViolationDetector(self.config)
-        self.signal_controller = SmartSignalController(self.config)
+        self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
         self.emergency_detector = EmergencyAccidentDetector(self.config)
-        # System state
+        self.tracker = SimpleTracker()
+
+        self._lock = threading.RLock()
         self.running = False
         self.frame_count = 0
+        self.frames_processed = 0
+        self.latest_results: dict = {}
+        self.latest_frame_jpeg: bytes | None = None
+        self._last_metrics = 0.0
+        self._signal_changes = 0
+        self._unique_tracks: set[int] = set()
         self.system_stats = {
-            'start_time': datetime.now(),
-            'total_vehicles': 0,
-            'total_violations': 0,
-            'emergency_events': 0,
-            'signal_changes': 0
+            "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "frames_processed": 0,
+            "total_vehicles_detected": 0,
+            "unique_vehicles": 0,
+            "total_violations": 0,
+            "emergency_events": 0,
+            "signal_changes": 0,
+            "current_vehicles": 0,
+            "fps": 0.0,
         }
-        # Data queues for multi-threading (not used in this example)
-        self.frame_queue = queue.Queue(maxsize=10)
-        self.results_queue = queue.Queue()
-        logger.info("Smart Traffic Management System initialized successfully!")
+        self._fps_window: list[float] = []
+        logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
-    def load_system_config(self, config_file):
-        """Load system configuration"""
-        default_config = {
-            "camera_source": 0,  # 0 for webcam, or path to video file
-            "fps": 30,
-            "resolution": [640, 480],
-            "detection_interval": 1,  # Process every N frames
-            "save_violations": True,
-            "save_statistics": True,
-            "signal_update_interval": 5,  # Update signals every N seconds
-            "emergency_response_time": 2,  # Seconds to respond to emergency
-            "output_video": False,
-            "output_video_path": "output/traffic_analysis.mp4",
-            "footpath_regions": {}
-            # Optional footpath regions for violation detection
-        }
-        config_path = Path(config_file)
-        if config_path.exists():
-            try:
-                with open(config_path, 'r') as f:
-                    config = json.load(f)
-                    return {**default_config, **config}
-            except Exception as e:
-                logger.warning(f"Failed to load config: {e}. Using defaults.")
-        # Create config directory and file with defaults
-        config_path.parent.mkdir(exist_ok=True, parents=True)
-        with open(config_path, 'w') as f:
-            json.dump(default_config, f, indent=2)
-        logger.info(f"Default config created at {config_file}")
-        return default_config
-
-    def process_frame(self, frame):
-        """Process a single frame through all detection modules"""
-        frame_results = {
-            'timestamp': datetime.now().isoformat(),
-            'frame_number': self.frame_count
-        }
+    # ------------------------------------------------------------------
+    def _on_signal_change(self, lane: str, previous: str, new: str, reason: str, duration: float | None) -> None:
+        self._signal_changes += 1
+        if not self.persist:
+            return
         try:
-            # 1. Traffic Density Analysis
-            density_analysis = self.density_detector.process_frame(frame)
-            frame_results['density'] = density_analysis
-            
-            # 2. Violation Detection
-            status = self.signal_controller.get_signal_status()
-            signal_state = status.get('signals', {}).get('north', {}).get('state', 'RED')
-            violation_analysis = self.violation_detector.analyze_violations(
+            self.db.log_signal_event(lane, new, previous_state=previous, reason=reason, duration=duration)
+        except Exception as exc:  # pragma: no cover
+            logger.warning("failed to persist signal event: %s", exc)
+
+    def _lane_for_point(self, frame, point):
+        height, width = frame.shape[:2]
+        return self.density_detector.lane_for_point(point, width, height)
+
+    # ------------------------------------------------------------------
+    def process_frame(self, frame, now: float | None = None, *, persist: bool = True) -> dict:
+        """Run the full pipeline on one frame and return structured results."""
+        if frame is None:
+            return {}
+        with self._lock:
+            self.frame_count += 1
+            self.frames_processed += 1
+            started = time.perf_counter()
+
+            detections = self.density_detector.detect(frame)
+            tracks = self.tracker.update(detections)
+            for track in tracks:
+                self._unique_tracks.add(track.track_id)
+
+            density = self.density_detector.process_frame(frame, detections)
+            emergency = self.emergency_detector.analyze_emergency_situation(frame)
+            signal_status = self.signal_controller.get_signal_status()
+            signal_states = {lane: info["state"] for lane, info in signal_status["signals"].items()}
+            violations = self.violation_detector.analyze(
                 frame,
-                signal_state=signal_state,
-                stop_line_y=self.config.get('stopline_y', 400),
-                footpath_regions=self.config.get('footpath_regions', {})
+                tracks,
+                signal_states,
+                lane_for_point=lambda point: self._lane_for_point(frame, point),
+                now=now,
             )
-            frame_results['violations'] = violation_analysis
-            
-            # 3. Emergency & Accident Detection
-            emergency_analysis = self.emergency_detector.analyze_emergency_situation(frame)
-            frame_results['emergencies'] = emergency_analysis
-            
-            # 4. Update Signal Controller
-            if emergency_analysis.get('emergency_vehicles'):
-                # Handle emergency override (take the first detected emergency vehicle)
-                emergency = emergency_analysis['emergency_vehicles'][0]
-                lane = self.determine_emergency_lane(emergency['center'])
-                self.signal_controller.handle_emergency_vehicle(lane, emergency['type'])
-                self.system_stats['emergency_events'] += 1
+
+            if emergency.get("emergency_vehicles"):
+                first = emergency["emergency_vehicles"][0]
+                lane = self._lane_for_point(frame, first["center"]) or self.signal_controller.green_lane or self.signal_controller.lanes[0]
+                self.signal_controller.handle_emergency_vehicle(lane, first["type"])
+                self.system_stats["emergency_events"] += 1
             else:
-                # Normal signal operation
-                if hasattr(self.signal_controller, 'update_signals'):
-                    self.signal_controller.update_signals(density_analysis)
-                elif hasattr(self.signal_controller, 'update'):
-                    self.signal_controller.update(density_analysis)
-            
-            frame_results['signals'] = self.signal_controller.get_signal_status()
-            # Update system statistics
-            self.system_stats['total_vehicles'] += density_analysis.get('total_vehicles', 0)
-            self.system_stats['total_violations'] += violation_analysis.get('total_violations', 0)
-            return frame_results
-        except Exception as e:
-            logger.error(f"Error processing frame {self.frame_count}: {e}")
-            return frame_results
+                self.signal_controller.update(density, now=now)
 
-    def get_current_signal_state(self):
-        """Get current signal state for violation detection"""
-        status = self.signal_controller.get_signal_status()
-        # Find active green signal (simplified)
-        for lane, signal in status['signals'].items():
-            if signal['state'] == 'GREEN':
-                return signal
-        return {'state': 'RED'}
+            signals = self.signal_controller.get_signal_status()
+            self.system_stats["frames_processed"] = self.frames_processed
+            self.system_stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
+            self.system_stats["unique_vehicles"] = len(self._unique_tracks)
+            self.system_stats["current_vehicles"] = density.get("total_vehicles", 0)
+            self.system_stats["total_violations"] += violations.get("total_violations", 0)
+            self.system_stats["signal_changes"] = self._signal_changes
+            elapsed = time.perf_counter() - started
+            self._fps_window.append(elapsed)
+            if len(self._fps_window) > 30:
+                self._fps_window.pop(0)
+            avg = sum(self._fps_window) / len(self._fps_window)
+            self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
 
-    def determine_emergency_lane(self, emergency_position):
-        """Determine which lane the emergency vehicle is in"""
-        x, y = emergency_position
-        # Simple lane determination based on position (configure for your setup)
-        if x < 320: # Left side
-            return 'west' if y < 240 else 'south'
-        else: # Right side
-            return 'north' if y < 240 else 'east'
+            results = {
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "frame_number": self.frame_count,
+                "detections": detections,
+                "tracks": [
+                    {"id": t.track_id, "bbox": t.bbox, "name": t.name, "confidence": round(t.confidence, 3)}
+                    for t in tracks
+                ],
+                "density": density,
+                "violations": violations,
+                "emergencies": emergency,
+                "signals": signals,
+                "stats": copy.deepcopy(self.system_stats),
+                "detector": self.density_detector.model_info(),
+            }
+            self.latest_results = results
 
-    def draw_complete_analysis(self, frame, frame_results):
-        """Draw complete system analysis on frame"""
-        # Draw density analysis
-        if 'density' in frame_results:
-            frame = self.density_detector.draw_detections(frame, frame_results['density'])
-        # Draw violation analysis
-        if 'violations' in frame_results:
-            frame = self.violation_detector.draw_violations(frame, frame_results['violations'])
-        # Draw emergency analysis
-        if 'emergencies' in frame_results:
-            frame = self.emergency_detector.draw_emergency_analysis(frame, frame_results['emergencies'])
-        # Draw signal status
-        if hasattr(self.signal_controller, 'draw_signal_status'):
-            frame = self.signal_controller.draw_signal_status(frame)
-        
-        # System statistics overlay
-        stats_y = 50
-        cv2.putText(frame, f"Frame: {frame_results['frame_number']}", (frame.shape[1] - 200, stats_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        stats_y += 25
-        runtime = datetime.now() - self.system_stats['start_time']
-        cv2.putText(frame, f"Runtime: {str(runtime).split('.')[0]}", (frame.shape[1] - 200, stats_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        # System title
-        cv2.putText(frame, "SMART TRAFFIC MANAGEMENT SYSTEM", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+            if persist:
+                self._persist(results, now=now)
+            return results
+
+    def _persist(self, results: dict, now: float | None = None) -> None:
+        if not self.persist:
+            return
+        try:
+            density = results.get("density", {})
+            violations = results.get("violations", {})
+            for item in violations.get("red_light_violations", []):
+                self.db.log_violation(
+                    "RED_LIGHT",
+                    lane_id=item.get("lane_id"),
+                    vehicle_class=item.get("vehicle_class"),
+                    confidence=item.get("confidence"),
+                    bbox=item.get("bbox"),
+                    details={"track_id": item.get("track_id")},
+                    snapshot=item.get("snapshot"),
+                )
+            for item in violations.get("footpath_violations", []):
+                self.db.log_violation(
+                    "FOOTPATH",
+                    lane_id=item.get("lane_id"),
+                    vehicle_class=item.get("vehicle_class"),
+                    confidence=item.get("confidence"),
+                    bbox=item.get("bbox"),
+                    details={"track_id": item.get("track_id")},
+                    snapshot=item.get("snapshot"),
+                )
+            current = time.monotonic() if now is None else now
+            if current - self._last_metrics >= 5.0:
+                self._last_metrics = current
+                levels = {lane: info.get("level", "") for lane, info in density.get("density_levels", {}).items()}
+                self.db.log_lane_metrics(density.get("lane_counts", {}), levels)
+        except Exception as exc:  # pragma: no cover - never break the pipeline
+            logger.warning("persistence failed: %s", exc)
+
+    # ------------------------------------------------------------------
+    def draw_complete_analysis(self, frame, results: dict):
+        if not results:
+            return frame
+        frame = self.density_detector.draw_detections(frame, results.get("density", {}), results.get("detections"))
+        frame = self.violation_detector.draw_violations(frame, results.get("violations", {}))
+        frame = self.emergency_detector.draw_emergency_analysis(frame, results.get("emergencies", {}))
+        frame = self.signal_controller.draw_signal_status(frame)
+
+        stats = results.get("stats", {})
+        lines = [
+            f"Frame {results.get('frame_number', 0)} | {stats.get('fps', 0)} fps | detector: {results.get('detector', {}).get('name') or 'unavailable'}",
+            f"Vehicles now: {stats.get('current_vehicles', 0)} | unique: {stats.get('unique_vehicles', 0)}",
+            f"Violations: {stats.get('total_violations', 0)} | signals: {stats.get('signal_changes', 0)}",
+        ]
+        y = frame.shape[0] - 18 * len(lines) - 8
+        for line in lines:
+            cv2.putText(frame, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+            y += 18
         return frame
 
-    def save_frame_results(self, frame_results):
-        """Save frame analysis results"""
-        if self.config.get('save_statistics', True):
-            # Save to JSON file (append mode for continuous logging)
-            results_file = Path("output") / "frame_results.json"
-            results_file.parent.mkdir(exist_ok=True)
-            with open(results_file, 'a') as f:
-                f.write(json.dumps(frame_results) + '\n')
+    def process_and_render(self, frame, now: float | None = None, *, persist: bool = True):
+        results = self.process_frame(frame, now=now, persist=persist)
+        return results, self.draw_complete_analysis(frame, results)
 
-    def run_system(self, video_source=None):
-        """Run the complete traffic management system"""
-        logger.info("🎬 Starting Smart Traffic Management System...")
-        # Initialize video capture
-        source = video_source or (self.config.get('demo_video') if os.getenv('CI') else self.config['camera_source'])
-        cap = cv2.VideoCapture(source)
-        if not cap.isOpened():
-            logger.error(f"Failed to open video source: {source}")
-            return
-        # Set video properties
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.config['resolution'][0])
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.config['resolution'][1])
-        # Video writer for output (optional)
-        video_writer = None
-        if self.config.get('output_video', False):
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            output_path = Path(self.config['output_video_path'])
-            output_path.parent.mkdir(exist_ok=True, parents=True)
-            video_writer = cv2.VideoWriter(
-                str(output_path), fourcc, self.config['fps'],
-                tuple(self.config['resolution'])
-            )
-        self.running = True
-        logger.info("📹 System is running! Press 'q' to quit, 's' to save screenshot")
-        frame_results = None  # ensure variable always exists before the draw check
-        try:
-            while self.running:
-                ret, frame = cap.read()
-                if not ret:
-                    logger.warning("⚠ No frame received. Retrying...")
-                    time.sleep(0.1)
-                    continue
-                self.frame_count += 1
-                # Process frame (every N frames for performance)
-                if self.frame_count % self.config['detection_interval'] == 0:
-                    frame_results = self.process_frame(frame)
-                    # Save results
-                    if self.config.get('save_statistics', True):
-                        self.save_frame_results(frame_results)
-                # Draw analysis only once we have real results
-                if frame_results is not None:
-                    frame = self.draw_complete_analysis(frame, frame_results)
-                # Display frame
-                cv2.imshow('Smart Traffic Management System', frame)
-                # Save to video if enabled
-                if video_writer:
-                    video_writer.write(frame)
-                # Handle keyboard input
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord('q'):
-                    logger.info("Stopping system...")
-                    break
-                elif key == ord('s'):
-                    screenshot_path = f"screenshots/system_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
-                    Path(screenshot_path).parent.mkdir(exist_ok=True, parents=True)
-                    cv2.imwrite(screenshot_path, frame)
-                    logger.info(f"Screenshot saved: {screenshot_path}")
-                elif key == ord('e'):
-                    # Test emergency override (for demo)
-                    logger.info("Testing emergency override...")
-                    if hasattr(self.signal_controller, 'handle_emergency_vehicle'):
-                        self.signal_controller.handle_emergency_vehicle('north', 'AMBULANCE')
-                    # Small delay for CPU efficiency
-                    time.sleep(1.0 / self.config['fps'])
-        except KeyboardInterrupt:
-            logger.info("System stopped by user")
-        finally:
-            # Cleanup
-            self.running = False
-            cap.release()
-            if video_writer:
-                video_writer.release()
-            cv2.destroyAllWindows()
-            # Save final statistics
-            self.save_final_statistics()
-            logger.info("Smart Traffic Management System stopped successfully")
-
-    def process_video_file(self, video_path: str, output_path: str = None) -> dict:
-        """Process a video file offline (no display window) and optionally
-        write an annotated copy.  Returns a summary dict.
-        Called by dashboard/app.py's /upload route."""
+    # ------------------------------------------------------------------
+    def process_video_file(
+        self,
+        video_path: str,
+        output_path: str | None = None,
+        *,
+        max_frames: int | None = None,
+        detection_interval: int | None = None,
+    ) -> dict:
+        """Process a video offline with a fresh pipeline (does not disturb live state)."""
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
-            logger.error(f"process_video_file: cannot open {video_path}")
-            return {'error': f'Could not open video: {video_path}'}
-        video_writer = None
+            return {"error": f"could not open video: {video_path}"}
+
+        # Offline analysis must not pollute live signal metrics or analytics.
+        worker = SmartTrafficManagementSystem(
+            config=copy.deepcopy(self.config),
+            setup_logs=False,
+            persist=False,
+        )
+        fps = cap.get(cv2.CAP_PROP_FPS) or self.config.get("fps", 25)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
+        writer = None
         if output_path:
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            fps = cap.get(cv2.CAP_PROP_FPS) or self.config.get('fps', 20)
-            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            video_writer = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
-        frame_count = 0
-        detections_count = 0
-        frame_results = None
+            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+
+        frame_total = 0
+        processed = 0
+        detections = 0
+        violations = 0
+        peak = {lane: 0 for lane in worker.signal_controller.lanes}
+        interval = int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1))
+        last_results = None
         try:
             while True:
-                ret, frame = cap.read()
-                if not ret:
+                ok, frame = cap.read()
+                if not ok:
                     break
-                frame_count += 1
-                if frame_count % self.config.get('detection_interval', 1) == 0:
-                    frame_results = self.process_frame(frame)
-                    detections_count += 1
-                if frame_results is not None and video_writer:
-                    annotated = self.draw_complete_analysis(frame, frame_results)
-                    video_writer.write(annotated)
-                elif video_writer:
-                    video_writer.write(frame)
+                frame_total += 1
+                if frame_total % interval == 0:
+                    last_results, annotated = worker.process_and_render(frame)
+                    processed += 1
+                    detections += last_results.get("density", {}).get("total_vehicles", 0)
+                    violations += last_results.get("violations", {}).get("total_violations", 0)
+                    for lane, count in last_results.get("density", {}).get("lane_counts", {}).items():
+                        peak[lane] = max(peak.get(lane, 0), count)
+                    frame = annotated
+                if writer:
+                    writer.write(frame)
+                if max_frames and frame_total >= max_frames:
+                    break
         finally:
             cap.release()
-            if video_writer:
-                video_writer.release()
-        logger.info(f"process_video_file: {frame_count} frames, {detections_count} processed, output={output_path}")
-        return {
-            'frames_total': frame_count,
-            'frames_processed': detections_count,
-            'output_path': output_path,
-        }
+            if writer:
+                writer.release()
 
-    def save_final_statistics(self):
-        """Save final system statistics"""
-        end_time = datetime.now()
-        runtime = end_time - self.system_stats['start_time']
-        final_stats = {
-            **self.system_stats,
-            'end_time': end_time.isoformat(),
-            'total_runtime_seconds': runtime.total_seconds(),
-            'frames_processed': self.frame_count,
-            'average_fps': self.frame_count / runtime.total_seconds() if runtime.total_seconds() > 0 else 0
+        summary = {
+            "frames_total": frame_total,
+            "frames_processed": processed,
+            "detections_total": detections,
+            "violations_total": violations,
+            "peak_lane_counts": peak,
+            "output_path": output_path,
+            "detector": worker.density_detector.model_info(),
+            "last_results": last_results or {},
         }
-        # Save statistics
-        stats_file = Path("output") / f"system_stats_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        stats_file.parent.mkdir(exist_ok=True, parents=True)
-        with open(stats_file, 'w') as f:
-            json.dump(final_stats, f, indent=2, default=str)
-        logger.info(f"📊 Final statistics saved: {stats_file}")
-        logger.info(f"📈 System Performance Summary:")
-        logger.info(f"Runtime: {str(runtime).split('.')[0]}")
-        logger.info(f"Frames processed: {self.frame_count}")
-        logger.info(f"Total vehicles detected: {final_stats['total_vehicles']}")
-        logger.info(f"Total violations detected: {final_stats['total_violations']}")
-        logger.info(f"Emergency events handled: {final_stats['emergency_events']}")
+        logger.info(
+            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, output=%s",
+            frame_total,
+            processed,
+            detections,
+            violations,
+            output_path,
+        )
+        return summary
 
-def main():
-    """Main entry point"""
+    # ------------------------------------------------------------------
+    def snapshot(self) -> dict:
+        with self._lock:
+            return copy.deepcopy(self.latest_results)
+
+    def stats(self) -> dict:
+        with self._lock:
+            return copy.deepcopy(self.system_stats)
+
+    def set_latest_jpeg(self, jpeg: bytes | None) -> None:
+        with self._lock:
+            self.latest_frame_jpeg = jpeg
+
+    # ------------------------------------------------------------------
+    def run_system(self, video_source: str | None = None) -> None:
+        """Interactive/headless CLI loop over a camera or video file."""
+        source = video_source or self.config.get("camera_source", 0)
+        if isinstance(source, str) and source not in ("0", ""):
+            source = str(project_path(source))
+        cap = cv2.VideoCapture(source)
+        if not cap.isOpened():
+            logger.error("failed to open video source: %s", source)
+            return
+
+        width, height = self.config.get("resolution", [1280, 720])
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        show = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if not show:
+            logger.warning("no display detected; running headless (use the dashboard for live view)")
+        self.running = True
+        interval = int(self.config.get("detection_interval", 1))
+        loop = bool(self.config.get("loop_video", True))
+        read_index = 0
+        try:
+            while self.running:
+                ok, frame = cap.read()
+                if not ok:
+                    if loop and isinstance(source, str):
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        continue
+                    break
+                read_index += 1
+                if read_index % interval == 0:
+                    _, annotated = self.process_and_render(frame)
+                else:
+                    annotated = frame
+                if show:
+                    cv2.imshow("Smart Traffic Management System", annotated)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord("q"):
+                        break
+                    if key == ord("s"):
+                        path = project_path(f"screenshots/system_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg")
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        cv2.imwrite(str(path), annotated)
+                        logger.info("screenshot saved: %s", path)
+                    if key == ord("e"):
+                        lane = self.signal_controller.green_lane or self.signal_controller.lanes[0]
+                        self.signal_controller.handle_emergency_vehicle(lane, "AMBULANCE")
+                else:
+                    time.sleep(max(0.0, 1.0 / self.config.get("fps", 25) - 0.005))
+        except KeyboardInterrupt:
+            logger.info("stopped by user")
+        finally:
+            self.running = False
+            cap.release()
+            if show:
+                cv2.destroyAllWindows()
+            self.save_final_statistics()
+
+    def save_final_statistics(self) -> None:
+        stats = self.stats()
+        stats["end_time"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        out = project_path("output") / f"system_stats_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(stats, indent=2, default=str), encoding="utf-8")
+        logger.info("final statistics saved: %s", out)
+
+
+# Compatibility alias used by the dashboard and older tests.
+SmartTrafficApp = SmartTrafficManagementSystem
+
+
+def main() -> None:
     print("SMART TRAFFIC MANAGEMENT SYSTEM")
     print("=" * 50)
-    print("Real-time AI-powered traffic control")
-    print("Developed by: Mendu Mohan Pamodh")
-    print("Siddhartha Academy of Higher Education")
-    print("=" * 50)
-    # Create system instance
+    print("Adaptive traffic control, violation detection and live analytics")
     system = SmartTrafficManagementSystem()
-    # Run system
-    try:
-        system.run_system()
-    except Exception as e:
-        logger.error(f"System error: {e}")
-        print(f"System error: {e}")
+    system.run_system()
+
 
 if __name__ == "__main__":
     main()
-
-# Compatibility alias for dashboard
-SmartTrafficApp = SmartTrafficManagementSystem

@@ -1,119 +1,576 @@
+"""Flask dashboard and JSON API.
 
-import sys
-from flask import Flask, render_template, request, jsonify, send_from_directory
-from pathlib import Path
-import uuid
+Security model
+--------------
+* session login with hashed passwords (PBKDF2-SHA256)
+* roles: viewer < operator < admin
+* CSRF token on every state-changing request
+* optional machine API key (``X-API-Key``)
+* login and upload rate limiting
+* strict upload validation and a hard size limit
+* security headers, no CDN dependencies
+"""
+
+from __future__ import annotations
+
+import logging
 import os
+import secrets
+import sys
+import time
+import uuid
+from datetime import timedelta
+from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parent.parent
-UPLOAD = APP_ROOT / 'uploads'
-UPLOAD.mkdir(parents=True, exist_ok=True)
+# Support both `python dashboard/app.py` and `gunicorn wsgi:app`.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# Ensure the project root is on sys.path so 'from main import' works
-# regardless of what directory Flask is launched from.
-if str(APP_ROOT) not in sys.path:
-    sys.path.insert(0, str(APP_ROOT))
+from flask import (
+    Flask,
+    Response,
+    abort,
+    current_app,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from werkzeug.utils import secure_filename
 
-from main import SmartTrafficApp
-# Fix #1: constructor parameter is config_file, not config_path
-processor = SmartTrafficApp(config_file=str(APP_ROOT / 'config' / 'system_config.json'))
-processor.latest_results = {} # ensure it exists
+from core.config import load_config, project_path, redact
+from core.db import Database
+from core.logging_setup import setup_logging
+from core.security import (
+    RateLimiter,
+    UserStore,
+    api_auth,
+    client_ip,
+    current_user,
+    generate_csrf,
+    login_required,
+    require_csrf,
+    validate_csrf,
+)
+from dashboard.jobs import JobManager
+from dashboard.worker import LiveWorker
+from main import SmartTrafficManagementSystem
 
-app = Flask(__name__, template_folder='templates', static_folder='static')
+logger = logging.getLogger("traffic.web")
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+ALLOWED_VIDEO = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+VERSION = "2.0.0"
 
-import cv2
-def generate_frames():
-    source = processor.config.get('camera_source')
-    cap = cv2.VideoCapture(str(APP_ROOT / source) if source else 0)
-    while True:
-        ret, frame = cap.read()
-        if not ret: 
-            # loop video for demo
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            continue
-            
-        processor.frame_count += 1
-        if processor.frame_count % processor.config.get('detection_interval', 1) == 0:
-            processor.latest_results = processor.process_frame(frame)
-            
-        if processor.latest_results:
-            frame = processor.draw_complete_analysis(frame, processor.latest_results)
-            
-        ret, buffer = cv2.imencode('.jpg', frame)
-        if not ret: continue
-        yield (b'--frame\r\n'
-               b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
 
-@app.route('/stream')
-def stream():
-    from flask import Response
-    return Response(generate_frames(), mimetype='multipart/x-mixed-replace; boundary=frame')
+def _safe_next(target: str | None) -> str | None:
+    if not target or not target.startswith("/") or target.startswith("//"):
+        return None
+    return target
 
-@app.route('/api/status')
-def api_status():
-    return jsonify({'status': 'running' if getattr(processor, 'latest_results', None) else 'idle'})
 
-@app.route('/api/stats')
-def api_stats():
-    res = getattr(processor, 'latest_results', {})
-    stats = getattr(processor, 'system_stats', {})
-    
-    # We want total vehicles in current frame, signal state, etc.
-    # The dashboard needs: vehicles_total, signal, v_helmet, v_red, v_emg, densityChart
-    density = res.get('density', {})
-    signals = res.get('signals', {}).get('signals', {})
-    # default to north signal
-    signal_state = signals.get('north', {}).get('state', 'RED')
-    
-    return jsonify({
-        'vehicles_current_frame': density.get('total_vehicles', 0),
-        'vehicles_total': stats.get('total_vehicles', 0),
-        'signal': signal_state,
-        'lane_counts': density.get('lane_counts', {})
-    })
+def _ext(filename: str) -> str:
+    return Path(filename).suffix.lower()
 
-@app.route('/api/violations')
-def api_violations():
-    res = getattr(processor, 'latest_results', {})
-    stats = getattr(processor, 'system_stats', {})
-    
-    violations = res.get('violations', {})
-    emergencies = res.get('emergencies', {})
-    
-    return jsonify({
-        'helmet': len(violations.get('helmet_violations', [])),
-        'red_light': len(violations.get('red_light_violations', [])),
-        'emergency': 1 if emergencies.get('emergency_vehicles') else 0, # just binary for now
-        'emergency_status': emergencies.get('_status', 'active'),
-        'total_violations_ever': stats.get('total_violations', 0),
-        'total_emergencies_ever': stats.get('emergency_events', 0)
-    })
 
-@app.route('/upload', methods=['GET', 'POST'])
-def upload():
-    if request.method == 'POST':
-        f = request.files.get('video')
-        if not f:
-            return 'No file', 400
-        name = str(uuid.uuid4()) + '_' + f.filename
-        path = UPLOAD / name
-        f.save(str(path))
-        outp = APP_ROOT / 'output'
-        outp.mkdir(parents=True, exist_ok=True)
-        annotated = outp / ('annotated_' + name)
-        # Fix #2: process_video_file() is now implemented on SmartTrafficApp
-        res = processor.process_video_file(str(path), str(annotated))
-        return jsonify({'status': 'done', 'result': res})
-    return render_template('upload.html')
+def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
+    config = load_config(config_path)
+    setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
 
-@app.route('/static/<path:p>')
-def static_proxy(p):
-    return send_from_directory(app.static_folder, p)
+    app = Flask(__name__, template_folder="templates", static_folder="static")
+    secret = config.get("security", {}).get("secret_key") or os.environ.get("TRAFFIC_SECRET_KEY", "")
+    if not secret:
+        secret = secrets.token_hex(32)
+        logger.warning("TRAFFIC_SECRET_KEY is not set; using an ephemeral key (sessions end on restart)")
+    app.config.update(
+        SECRET_KEY=secret,
+        API_KEY=config.get("security", {}).get("api_key") or os.environ.get("TRAFFIC_API_KEY", ""),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("TRAFFIC_COOKIE_SECURE") == "1",
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=int(config.get("security", {}).get("session_hours", 8))),
+        MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
+        JSON_SORT_KEYS=False,
+    )
 
-if __name__ == '__main__':
-    # debug=False: never expose the Werkzeug debugger to the network
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    system = processor or SmartTrafficManagementSystem(config=config)
+    retention = config.get("retention", {})
+    if retention.get("purge_on_start"):
+        try:
+            removed = system.db.purge_older_than(int(retention.get("days", 90)))
+            logger.info("retention purge removed %s rows older than %s days", removed, retention.get("days", 90))
+        except Exception as exc:  # pragma: no cover - startup must not fail
+            logger.warning("retention purge failed: %s", exc)
+
+    worker = LiveWorker(
+        system,
+        max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
+        stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
+    )
+    jobs = JobManager()
+    bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
+    bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
+    if not system.db.list_users() and not bootstrap_password:
+        bootstrap_password = secrets.token_urlsafe(15)
+        logger.warning(
+            "TRAFFIC_ADMIN_PASSWORD is not set; generated a one-time password for %s: %s",
+            bootstrap_user,
+            bootstrap_password,
+        )
+    users = UserStore(
+        system.db,
+        bootstrap_user=bootstrap_user,
+        bootstrap_password=bootstrap_password,
+    )
+    limiter = RateLimiter()
+
+    worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
+    app.extensions["traffic"] = {
+        "config": config,
+        "system": system,
+        "worker": worker,
+        "worker_enabled": worker_enabled,
+        "jobs": jobs,
+        "users": users,
+        "limiter": limiter,
+        "started_at": time.time(),
+    }
+
+    if worker_enabled:
+        worker.start()
+
+    # ------------------------------------------------------------------
+    def ctx():
+        return {
+            "user": current_user(),
+            "csrf_token": generate_csrf(),
+            "app_name": "Smart Traffic Management",
+            "version": VERSION,
+            "detector": system.density_detector.model_info(),
+        }
+
+    app.context_processor(lambda: ctx())
+
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        )
+        if request.path.startswith("/api/") or request.path in ("/", "/stream"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # ------------------------------------------------------------------
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "POST":
+            ip = client_ip()
+            if not limiter.allow(
+                f"login:{ip}",
+                int(config.get("security", {}).get("max_login_attempts", 5)),
+                int(config.get("security", {}).get("login_window_seconds", 300)),
+            ):
+                logger.warning("login rate limit hit for %s", ip)
+                return render_template("login.html", error="Too many attempts. Try again later."), 429
+            if not validate_csrf(request.form.get("csrf_token")):
+                return render_template("login.html", error="Session expired. Try again."), 403
+            username = (request.form.get("username") or "").strip()
+            password = request.form.get("password") or ""
+            user = users.authenticate(username, password)
+            if not user:
+                system.db.audit(username or "unknown", None, "login_failed", "", ip)
+                return render_template("login.html", error="Invalid username or password."), 401
+            session.clear()
+            session["username"] = user["username"]
+            session["role"] = user["role"]
+            session.permanent = True
+            limiter.reset(f"login:{ip}")
+            system.db.audit(user["username"], user["role"], "login", "", ip)
+            return redirect(_safe_next(request.args.get("next")) or url_for("index"))
+        return render_template("login.html", error=None)
+
+    @app.post("/account/password")
+    @login_required()
+    @require_csrf
+    def account_password():
+        user = current_user()
+        current_password = request.form.get("current_password") or ""
+        new_password = request.form.get("new_password") or ""
+        confirm = request.form.get("confirm_password") or ""
+        if not users.authenticate(user["username"], current_password):
+            return redirect(url_for("index", password="wrong"))
+        if len(new_password) < 10 or new_password != confirm:
+            return redirect(url_for("index", password="invalid"))
+        users.change_password(user["username"], new_password)
+        system.db.audit(user["username"], user["role"], "password_change", "", client_ip())
+        return redirect(url_for("index", password="changed"))
+
+    @app.post("/logout")
+    @login_required()
+    @require_csrf
+    def logout():
+        user = current_user()
+        system.db.audit(user["username"], user["role"], "logout", "", client_ip())
+        session.clear()
+        return redirect(url_for("login"))
+
+    # ------------------------------------------------------------------
+    @app.route("/")
+    @login_required("viewer")
+    def index():
+        return render_template(
+            "index.html",
+            config=redact(config),
+            lanes=list(system.signal_controller.lanes),
+            worker=worker.status(),
+        )
+
+    def _stream():
+        boundary = "frame"
+        while True:
+            jpeg = system.latest_frame_jpeg
+            if jpeg:
+                yield b"--" + boundary.encode() + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+            time.sleep(0.05)
+
+    @app.route("/stream")
+    @login_required("viewer")
+    def stream():
+        return Response(_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+    @app.route("/snapshot.jpg")
+    @login_required("viewer")
+    def snapshot():
+        jpeg = system.latest_frame_jpeg
+        if not jpeg:
+            abort(404)
+        return Response(jpeg, mimetype="image/jpeg")
+
+    # ------------------------------------------------------------------
+    @app.route("/healthz")
+    def healthz():
+        return jsonify({"status": "ok", "version": VERSION})
+
+    @app.route("/readyz")
+    def readyz():
+        detector_ok = system.density_detector.available
+        worker_ok = worker.running or not worker_enabled
+        db_ok = system.db.ping()
+        ready = detector_ok and worker_ok and db_ok
+        return (
+            jsonify(
+                {
+                    "status": "ready" if ready else "not_ready",
+                    "detector": detector_ok,
+                    "worker": worker_ok,
+                    "database": db_ok,
+                }
+            ),
+            200 if ready else 503,
+        )
+
+    @app.route("/metrics")
+    @api_auth
+    def metrics():
+        stats = system.stats()
+        worker_status = worker.status()
+        summary = system.db.summary()
+        lines = [
+            "# HELP traffic_vehicles_current Vehicles in the current frame",
+            "# TYPE traffic_vehicles_current gauge",
+            f"traffic_vehicles_current {stats.get('current_vehicles', 0)}",
+            "# HELP traffic_vehicles_unique Unique tracked vehicles since start",
+            "# TYPE traffic_vehicles_unique counter",
+            f"traffic_vehicles_unique {stats.get('unique_vehicles', 0)}",
+            "# HELP traffic_violations_total Violations since start",
+            "# TYPE traffic_violations_total counter",
+            f"traffic_violations_total {stats.get('total_violations', 0)}",
+            "# HELP traffic_signal_changes_total Signal phase changes since start",
+            "# TYPE traffic_signal_changes_total counter",
+            f"traffic_signal_changes_total {stats.get('signal_changes', 0)}",
+            "# HELP traffic_fps Processing throughput",
+            "# TYPE traffic_fps gauge",
+            f"traffic_fps {stats.get('fps', 0)}",
+            "# HELP traffic_worker_up Live worker state",
+            "# TYPE traffic_worker_up gauge",
+            f"traffic_worker_up {1 if worker_status.get('running') else 0}",
+            "# HELP traffic_violations_24h Violations recorded in the last 24h",
+            "# TYPE traffic_violations_24h gauge",
+            f"traffic_violations_24h {summary.get('violations', 0)}",
+            "# HELP traffic_uptime_seconds Dashboard uptime",
+            "# TYPE traffic_uptime_seconds gauge",
+            f"traffic_uptime_seconds {round(time.time() - app.extensions['traffic']['started_at'], 1)}",
+        ]
+        return Response("\n".join(lines) + "\n", mimetype="text/plain; version=0.0.4")
+
+    # ------------------------------------------------------------------
+    @app.route("/api/status")
+    @api_auth
+    def api_status():
+        return jsonify(
+            {
+                "status": "running" if worker.running else "idle",
+                "version": VERSION,
+                "worker": worker.status(),
+                "detector": system.density_detector.model_info(),
+                "signals": system.signal_controller.get_signal_status(),
+                "stats": system.stats(),
+            }
+        )
+
+    @app.route("/api/stats")
+    @api_auth
+    def api_stats():
+        results = system.snapshot()
+        density = results.get("density", {})
+        stats = system.stats()
+        signals = results.get("signals", system.signal_controller.get_signal_status())
+        return jsonify(
+            {
+                "vehicles_current_frame": density.get("total_vehicles", 0),
+                "vehicles_total": stats.get("unique_vehicles", 0),
+                "vehicles_detected_total": stats.get("total_vehicles_detected", 0),
+                "lane_counts": density.get("lane_counts", {}),
+                "density_levels": density.get("density_levels", {}),
+                "signal": signals.get("signals", {}),
+                "phase": signals.get("phase"),
+                "green_lane": signals.get("green_lane"),
+                "emergency": signals.get("emergency", False),
+                "fps": stats.get("fps", 0),
+                "violations": stats.get("total_violations", 0),
+                "signal_changes": stats.get("signal_changes", 0),
+                "detector": system.density_detector.model_info(),
+                "worker": worker.status(),
+                "db": system.db.summary(),
+                "updated_at": results.get("timestamp"),
+            }
+        )
+
+    @app.route("/api/violations")
+    @api_auth
+    def api_violations():
+        results = system.snapshot()
+        violations = results.get("violations", {})
+        emergencies = results.get("emergencies", {})
+        return jsonify(
+            {
+                "helmet": len(violations.get("helmet_violations", [])),
+                "red_light": len(violations.get("red_light_violations", [])),
+                "footpath": len(violations.get("footpath_violations", [])),
+                "emergency": 1 if emergencies.get("emergency_vehicles") else 0,
+                "emergency_status": emergencies.get("_status", "active"),
+                "current": violations,
+                "recent": system.db.recent_violations(25),
+                "totals": system.db.summary(),
+            }
+        )
+
+    @app.route("/api/signals")
+    @api_auth
+    def api_signals():
+        return jsonify(
+            {
+                "signals": system.signal_controller.get_signal_status(),
+                "recent": system.db.recent_signals(25),
+            }
+        )
+
+    @app.route("/api/audit")
+    @login_required("admin")
+    def api_audit():
+        return jsonify({"recent": system.db.recent_audit(100)})
+
+    @app.route("/api/users", methods=["GET"])
+    @login_required("admin")
+    def api_users():
+        return jsonify({"users": system.db.list_users()})
+
+    @app.route("/api/users", methods=["POST"])
+    @login_required("admin")
+    @require_csrf
+    def api_users_create():
+        payload = request.get_json(silent=True) or request.form
+        username = (payload.get("username") or "").strip()
+        password = payload.get("password") or ""
+        role = payload.get("role") or "viewer"
+        if not username or len(password) < 10 or role not in ("viewer", "operator", "admin"):
+            return jsonify({"error": "username, password (>=10 chars) and valid role are required"}), 400
+        if system.db.get_user(username):
+            return jsonify({"error": "user already exists"}), 409
+        from core.security import hash_password
+
+        system.db.create_user(username, hash_password(password), role)
+        system.db.audit(current_user()["username"], current_user()["role"], "user_create", f"{username}:{role}", client_ip())
+        return jsonify({"status": "created", "username": username, "role": role}), 201
+
+    @app.route("/api/override", methods=["POST"])
+    @login_required("operator")
+    @require_csrf
+    def api_override():
+        payload = request.get_json(silent=True) or request.form
+        lane = payload.get("lane")
+        try:
+            duration = float(payload.get("duration", 30))
+        except (TypeError, ValueError):
+            return jsonify({"error": "duration must be a number"}), 400
+        if lane not in system.signal_controller.lanes:
+            return jsonify({"error": f"unknown lane {lane!r}", "lanes": system.signal_controller.lanes}), 400
+        duration = max(5.0, min(duration, 300.0))
+        system.signal_controller.force_green(lane, duration, reason=f"operator override ({current_user()['username']})")
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "signal_override",
+            f"{lane}:{duration:.0f}s {payload.get('reason', '')}".strip(),
+            client_ip(),
+        )
+        return jsonify({"status": "ok", "lane": lane, "duration": duration, "signals": system.signal_controller.get_signal_status()})
+
+    @app.route("/api/override/clear", methods=["POST"])
+    @login_required("operator")
+    @require_csrf
+    def api_override_clear():
+        system.signal_controller.clear_emergency()
+        system.db.audit(current_user()["username"], current_user()["role"], "signal_override_clear", "", client_ip())
+        return jsonify({"status": "ok", "signals": system.signal_controller.get_signal_status()})
+
+    # ------------------------------------------------------------------
+    @app.route("/upload", methods=["GET", "POST"])
+    @login_required("operator")
+    def upload():
+        if request.method == "GET":
+            return render_template("upload.html", max_mb=config.get("uploads", {}).get("max_mb", 200))
+        if not validate_csrf(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
+            return jsonify({"error": "invalid or missing CSRF token"}), 403
+        ip = client_ip()
+        if not limiter.allow(f"upload:{ip}", 10, 3600):
+            return jsonify({"error": "upload rate limit exceeded"}), 429
+        file = request.files.get("video")
+        if not file or not file.filename:
+            return jsonify({"error": "no video file provided"}), 400
+        if _ext(file.filename) not in ALLOWED_VIDEO:
+            return jsonify({"error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"}), 400
+
+        uploads_dir = project_path(config.get("uploads", {}).get("dir", "uploads"))
+        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        safe = secure_filename(file.filename) or "video.mp4"
+        stored = f"{uuid.uuid4().hex[:10]}_{safe}"
+        input_path = uploads_dir / stored
+        output_path = output_dir / f"annotated_{stored.rsplit('.', 1)[0]}.mp4"
+        file.save(str(input_path))
+
+        # Reject files that are not readable videos, regardless of extension.
+        import cv2
+
+        probe = cv2.VideoCapture(str(input_path))
+        if not probe.isOpened():
+            probe.release()
+            input_path.unlink(missing_ok=True)
+            return jsonify({"error": "file is not a readable video"}), 400
+        probe.release()
+
+        username = current_user()["username"]
+        system.db.audit(username, current_user()["role"], "upload", safe, ip)
+
+        def run():
+            from urllib.parse import quote
+
+            with app.app_context():
+                result = system.process_video_file(str(input_path), str(output_path))
+                result["output_url"] = "/output/" + quote(output_path.name)
+                result["original_name"] = safe
+                system.db.log_upload(
+                    filename=stored,
+                    original_name=safe,
+                    frames=result.get("frames_total"),
+                    detections=result.get("detections_total"),
+                    violations=result.get("violations_total"),
+                    output_path=str(output_path),
+                    username=username,
+                )
+                return result
+
+        job_id = jobs.submit(safe, run, meta={"username": username})
+        return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
+
+    @app.route("/api/jobs/<job_id>")
+    @login_required("operator")
+    def api_job(job_id: str):
+        job = jobs.get(job_id)
+        if not job:
+            return jsonify({"error": "job not found"}), 404
+        return jsonify(job)
+
+    @app.route("/output/<path:name>")
+    @login_required("operator")
+    def output_file(name: str):
+        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
+        target = (output_dir / name).resolve()
+        if output_dir.resolve() not in target.parents or not target.exists():
+            abort(404)
+        return send_file(target, as_attachment=False)
+
+    # ------------------------------------------------------------------
+    @app.route("/api/purge", methods=["POST"])
+    @login_required("admin")
+    @require_csrf
+    def api_purge():
+        payload = request.get_json(silent=True) or request.form
+        try:
+            days = int(payload.get("days", 90))
+        except (TypeError, ValueError):
+            return jsonify({"error": "days must be an integer"}), 400
+        days = max(1, min(days, 3650))
+        removed = system.db.purge_older_than(days)
+        system.db.audit(current_user()["username"], current_user()["role"], "purge", f"{days}d removed={removed}", client_ip())
+        return jsonify({"status": "ok", "days": days, "removed": removed})
+
+    # ------------------------------------------------------------------
+    @app.errorhandler(401)
+    def unauthorized(_):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "authentication required"}), 401
+        return redirect(url_for("login", next=request.path))
+
+    @app.errorhandler(403)
+    def forbidden(_):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "forbidden"}), 403
+        return render_template("error.html", code=403, message="You do not have permission to view this page."), 403
+
+    @app.errorhandler(404)
+    def not_found(_):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "not found"}), 404
+        return render_template("error.html", code=404, message="Page not found."), 404
+
+    @app.errorhandler(413)
+    def too_large(_):
+        return jsonify({"error": f"file exceeds {config.get('uploads', {}).get('max_mb', 200)} MB limit"}), 413
+
+    @app.errorhandler(500)
+    def server_error(exc):
+        logger.exception("unhandled error: %s", exc)
+        return jsonify({"error": "internal server error"}), 500
+
+    logger.info("dashboard ready (detector=%s, worker=%s)", system.density_detector.model_name or "none", "on" if worker.running else "off")
+    return app
+
+
+if __name__ == "__main__":
+    app = create_app()
+    cfg = app.extensions["traffic"]["config"]
+    host = cfg.get("security", {}).get("host", "127.0.0.1")
+    port = int(cfg.get("security", {}).get("port", 5000))
+    app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)

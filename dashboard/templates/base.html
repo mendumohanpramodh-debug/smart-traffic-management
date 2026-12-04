@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body data-role="{{ user.role if user else '' }}">
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark">◈</span>
+      <span>Smart Traffic</span>
+      <span class="tag">v{{ version }}</span>
+    </a>
+    <nav class="topnav">
+      <a href="{{ url_for('index') }}" class="active">Live</a>
+      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}">Analyse video</a>{% endif %}
+      {% if user and user.role == 'admin' %}<a href="#audit">Audit</a>{% endif %}
+    </nav>
+    <div class="userbox">
+      {% if user %}
+        <span class="user-name">{{ user.username }}</span>
+        <span class="role role-{{ user.role }}">{{ user.role }}</span>
+        <form method="post" action="{{ url_for('logout') }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-ghost" type="submit">Sign out</button>
+        </form>
+      {% endif %}
+    </div>
+  </header>
+  <main class="layout">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="footer">
+    <span>{{ app_name }} · detector: {{ detector.name or 'unavailable' }} · {{ detector.device }}</span>
+    <span>All actions are audited.</span>
+  </footer>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

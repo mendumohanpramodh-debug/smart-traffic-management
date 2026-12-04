@@ -1,67 +1,36 @@
-console.log('dashboard loaded');
+/* Shared helpers for the dashboard. */
+(function () {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  const csrf = meta ? meta.content : "";
 
-let chart = null;
-
-function initChart() {
-    const ctx = document.getElementById('densityChart').getContext('2d');
-    chart = new Chart(ctx, {
-        type: 'bar',
-        data: {
-            labels: ['North', 'East', 'South', 'West'],
-            datasets: [{
-                label: 'Vehicles per Lane',
-                data: [0, 0, 0, 0],
-                backgroundColor: '#3498db'
-            }]
-        },
-        options: {
-            responsive: true,
-            scales: { y: { beginAtZero: true } }
-        }
-    });
-}
-
-async function updateDashboard() {
-    try {
-        const statsRes = await fetch('/api/stats');
-        const stats = await statsRes.json();
-        
-        document.getElementById('vehicles_total').innerText = stats.vehicles_total || 0;
-        document.getElementById('signal').innerText = stats.signal || '-';
-        
-        // Update chart
-        if (chart && stats.lane_counts) {
-            chart.data.datasets[0].data = [
-                stats.lane_counts['north'] || 0,
-                stats.lane_counts['east'] || 0,
-                stats.lane_counts['south'] || 0,
-                stats.lane_counts['west'] || 0
-            ];
-            chart.update();
-        }
-
-        const vioRes = await fetch('/api/violations');
-        const violations = await vioRes.json();
-        
-        document.getElementById('v_helmet').innerText = violations.helmet || 0;
-        document.getElementById('v_red').innerText = violations.red_light || 0;
-        
-        // Show unavailable status for emergency
-        const emgElem = document.getElementById('v_emg');
-        if (violations.emergency_status === 'unavailable_v1') {
-            emgElem.innerText = "Not available in this version";
-            emgElem.style.fontSize = "12px";
-            emgElem.style.color = "#777";
-        } else {
-            emgElem.innerText = violations.emergency || 0;
-        }
-        
-    } catch (err) {
-        console.error("Error updating dashboard:", err);
+  async function fetchJSON(url, options) {
+    const opts = Object.assign({ headers: {} }, options || {});
+    opts.headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+    if (opts.method && opts.method !== "GET") {
+      opts.headers["X-CSRF-Token"] = csrf;
     }
-}
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+      window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+      throw new Error("unauthorised");
+    }
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
 
-document.addEventListener('DOMContentLoaded', () => {
-    initChart();
-    setInterval(updateDashboard, 1000); // refresh every 1 second
-});
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function time(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  window.Traffic = { csrf: csrf, fetchJSON: fetchJSON, esc: esc, time: time };
+})();

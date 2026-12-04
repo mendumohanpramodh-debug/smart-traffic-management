@@ -1,61 +1,253 @@
+"""Adaptive, time-based traffic signal controller.
 
-import logging as _logging
-_sig_logger = _logging.getLogger(__name__)
+The controller runs a real phase state machine:
+
+    GREEN(min_green..max_green) -> YELLOW -> ALL_RED -> next GREEN
+
+The green lane is chosen from the current demand (vehicles per lane).  A lane
+with heavy demand is allowed to keep the green up to ``max_green``; an empty
+lane yields after ``min_green``.  Emergency priority overrides the cycle for a
+bounded duration and then hands control back to the adaptive scheduler.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from datetime import datetime, timezone
+
+logger = logging.getLogger("traffic.signal")
+
 
 class SmartSignalController:
-    def __init__(self, config=None):
+    def __init__(self, config: dict | None = None, on_change=None):
         cfg = config or {}
-        # lanes in system_config.json is a dict {name: {region:...}}; extract keys as ordered list
-        lanes_raw = cfg.get('lanes', ['north', 'east', 'south', 'west'])
+        signal_cfg = cfg.get("signal", cfg)
+        lanes_raw = cfg.get("lanes", ["north", "east", "south", "west"])
         if isinstance(lanes_raw, dict):
             self.lanes = list(lanes_raw.keys())
         elif isinstance(lanes_raw, list) and lanes_raw:
-            self.lanes = lanes_raw
+            self.lanes = list(lanes_raw)
         else:
-            self.lanes = ['north', 'east', 'south', 'west']
-        self.state = {l: {'state': 'RED', 'remaining': 0} for l in self.lanes}
-        self.green_lane = self.lanes[0]
-        self.state[self.green_lane] = {'state': 'GREEN', 'remaining': cfg.get('min_green', 8)}
+            self.lanes = ["north", "east", "south", "west"]
 
-    def update(self, density_analysis):
-        """Accept the full density_analysis dict from process_frame() and
-        drill into density_analysis['density_levels'] for per-lane data."""
-        try:
-            cur = self.green_lane
-            # density_analysis may be the full dict OR already just density_levels
-            if isinstance(density_analysis, dict):
-                density_levels = density_analysis.get('density_levels', density_analysis)
-            else:
-                density_levels = {}
-            level = density_levels.get(cur, {}).get('level', 'CLEAR') if isinstance(density_levels, dict) else 'CLEAR'
-            if level in ['HEAVY', 'CONGESTED']:
-                self.state[cur]['remaining'] = max(self.state[cur]['remaining'], 10)
-            else:
-                idx = self.lanes.index(cur)
-                next_idx = (idx + 1) % len(self.lanes)
-                self.state[cur] = {'state': 'RED', 'remaining': 2}
-                self.green_lane = self.lanes[next_idx]
-                self.state[self.green_lane] = {'state': 'GREEN', 'remaining': 8}
-        except Exception as e:
-            _sig_logger.warning(f'Signal update error: {e}')
+        self.min_green = float(signal_cfg.get("min_green", 8))
+        self.max_green = float(signal_cfg.get("max_green", 45))
+        self.yellow = float(signal_cfg.get("yellow", 3))
+        self.all_red = float(signal_cfg.get("all_red", 1))
+        self.adaptive = bool(signal_cfg.get("adaptive", True))
+        self.on_change = on_change
 
-    def force_green(self, lane):
-        for l in self.lanes:
-            self.state[l] = {'state': 'RED', 'remaining': 0}
-        self.state[lane] = {'state': 'GREEN', 'remaining': 30}
+        self.state = {lane: {"state": "RED", "remaining": 0.0} for lane in self.lanes}
+        self.demand = {lane: 0 for lane in self.lanes}
+        self.green_lane: str | None = None
+        self.phase_state = "ALL_RED"
+        self.phase_started = 0.0
+        self.phase_until = 0.0
+        self._last_index = -1
+        self._emergency_lane: str | None = None
+        self._emergency_until = 0.0
+        self._initialized = False
+
+    # ------------------------------------------------------------------
+    def _now(self, now: float | None) -> float:
+        return time.monotonic() if now is None else now
+
+    def _emit(self, lane: str, previous: str, new: str, reason: str, duration: float | None = None) -> None:
+        if previous == new:
+            return
+        if self.on_change:
+            try:
+                self.on_change(lane, previous, new, reason, duration)
+            except Exception as exc:  # pragma: no cover - persistence must not break control
+                logger.warning("signal change callback failed: %s", exc)
+
+    def _set_lane(self, lane: str, new_state: str, remaining: float, reason: str) -> None:
+        previous = self.state[lane]["state"]
+        self.state[lane] = {"state": new_state, "remaining": max(0.0, remaining)}
+        self._emit(lane, previous, new_state, reason, remaining)
+
+    def _set_all_red(self) -> None:
+        for lane in self.lanes:
+            self._set_lane(lane, "RED", 0.0, "all-red clearance")
+
+    # ------------------------------------------------------------------
+    def _start_phase(self, lane: str, now: float, reason: str) -> None:
         self.green_lane = lane
+        self.phase_state = "GREEN"
+        self.phase_started = now
+        self.phase_until = now + self.min_green
+        for other in self.lanes:
+            if other != lane:
+                self._set_lane(other, "RED", 0.0, reason)
+        self._set_lane(lane, "GREEN", self.min_green, reason)
+        logger.info("green phase -> %s (%s)", lane, reason)
 
-    def handle_emergency_vehicle(self, lane, vehicle_type):
-        self.force_green(lane)
+    def _to_yellow(self, now: float) -> None:
+        if not self.green_lane:
+            return
+        self.phase_state = "YELLOW"
+        self.phase_started = now
+        self.phase_until = now + self.yellow
+        self._set_lane(self.green_lane, "YELLOW", self.yellow, "green expired")
 
-    def get_signal_status(self):
-        return {'signals': self.state, 'green_lane': self.green_lane}
+    def _to_all_red(self, now: float) -> None:
+        self.phase_state = "ALL_RED"
+        self.phase_started = now
+        self.phase_until = now + self.all_red
+        self._set_all_red()
+
+    def _pick_next(self, now: float) -> None:
+        candidates = [lane for lane in self.lanes if lane != self.green_lane]
+        if not candidates:
+            candidates = list(self.lanes)
+        if self.adaptive:
+            # Highest demand first; tie-break round-robin for fairness.
+            best_demand = max(self.demand.get(lane, 0) for lane in candidates)
+            shortlist = [lane for lane in candidates if self.demand.get(lane, 0) == best_demand]
+        else:
+            shortlist = candidates
+        if not shortlist:
+            shortlist = candidates
+        # round-robin among the shortlist
+        indexed = sorted(shortlist, key=lambda lane: self.lanes.index(lane))
+        next_lane = indexed[(self._last_index + 1) % len(indexed)]
+        self._last_index = self.lanes.index(next_lane)
+        self._start_phase(next_lane, now, "adaptive demand" if self.adaptive else "round-robin")
+
+    # ------------------------------------------------------------------
+    def update(self, density_analysis: dict | None = None, now: float | None = None) -> None:
+        now = self._now(now)
+        if density_analysis:
+            counts = density_analysis.get("lane_counts")
+            if isinstance(counts, dict):
+                for lane in self.lanes:
+                    self.demand[lane] = int(counts.get(lane, self.demand.get(lane, 0)))
+
+        if not self._initialized:
+            self._initialized = True
+            self._pick_next(now)
+            return
+
+        # Emergency priority
+        if self._emergency_lane and now < self._emergency_until:
+            remaining = self._emergency_until - now
+            if self.phase_state != "GREEN" or self.green_lane != self._emergency_lane:
+                self._start_phase(self._emergency_lane, now, "emergency priority")
+            self.state[self._emergency_lane]["remaining"] = remaining
+            return
+        if self._emergency_lane and now >= self._emergency_until:
+            logger.info("emergency priority ended for %s", self._emergency_lane)
+            self._emergency_lane = None
+            self._to_yellow(now)
+            return
+
+        if self.phase_state == "GREEN":
+            remaining = self.phase_until - now
+            # Extend a busy lane while it is under max_green.
+            if self.adaptive and self.demand.get(self.green_lane, 0) >= 6:
+                elapsed = now - self.phase_started
+                if elapsed < self.max_green and remaining < 2.0:
+                    extension = min(self.max_green - elapsed, 5.0)
+                    if extension > 0:
+                        self.phase_until += extension
+                        remaining = self.phase_until - now
+            self.state[self.green_lane]["remaining"] = max(0.0, remaining)
+            if remaining <= 0:
+                self._to_yellow(now)
+            return
+
+        if self.phase_state == "YELLOW":
+            remaining = self.phase_until - now
+            if self.green_lane:
+                self.state[self.green_lane]["remaining"] = max(0.0, remaining)
+            if remaining <= 0:
+                self._to_all_red(now)
+            return
+
+        if self.phase_state == "ALL_RED":
+            if now >= self.phase_until:
+                self._pick_next(now)
+
+    # ------------------------------------------------------------------
+    def force_green(
+        self,
+        lane: str,
+        duration: float = 30.0,
+        reason: str = "manual override",
+        now: float | None = None,
+    ) -> None:
+        if lane not in self.lanes:
+            raise ValueError(f"unknown lane {lane!r}")
+        now = time.monotonic() if now is None else now
+        self._emergency_lane = lane
+        self._emergency_until = now + max(1.0, float(duration))
+        self._start_phase(lane, now, reason)
+        logger.info("priority green forced for %s for %.0fs", lane, duration)
+
+    def handle_emergency_vehicle(
+        self,
+        lane: str,
+        vehicle_type: str = "EMERGENCY",
+        duration: float = 30.0,
+        now: float | None = None,
+    ) -> None:
+        self.force_green(lane, duration, reason=f"emergency: {vehicle_type}", now=now)
+
+    def clear_emergency(self, now: float | None = None) -> None:
+        if self._emergency_lane:
+            logger.info("emergency priority cleared by operator")
+            self._emergency_lane = None
+            self._emergency_until = 0.0
+            self._to_yellow(time.monotonic() if now is None else now)
+
+    @property
+    def emergency_active(self) -> bool:
+        return bool(self._emergency_lane and time.monotonic() < self._emergency_until)
+
+    # ------------------------------------------------------------------
+    def get_signal_status(self, now: float | None = None) -> dict:
+        now = time.monotonic() if now is None else now
+        signals = {}
+        for lane, info in self.state.items():
+            remaining = info["remaining"]
+            if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
+                remaining = max(0.0, self.phase_until - now)
+            signals[lane] = {
+                "state": info["state"],
+                "remaining": round(float(remaining), 1),
+                "demand": self.demand.get(lane, 0),
+            }
+        emergency = bool(self._emergency_lane and now < self._emergency_until)
+        return {
+            "signals": signals,
+            "green_lane": self.green_lane,
+            "phase": self.phase_state,
+            "emergency": emergency,
+            "emergency_lane": self._emergency_lane if emergency else None,
+            "min_green": self.min_green,
+            "max_green": self.max_green,
+            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
 
     def draw_signal_status(self, frame):
         import cv2
-        y = 20
+
+        y = 24
         for lane, info in self.state.items():
-            color = (0, 255, 0) if info['state'] == 'GREEN' else (0, 0, 255)
-            cv2.putText(frame, f"{lane.upper()}: {info['state']}", (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-            y += 25
+            state = info["state"]
+            color = {"GREEN": (0, 220, 0), "YELLOW": (0, 220, 255), "RED": (0, 0, 255)}.get(state, (200, 200, 200))
+            remaining = int(math.ceil(self.state[lane]["remaining"]))
+            cv2.putText(
+                frame,
+                f"{lane.upper():5s} {state:6s} {remaining:02d}s",
+                (10, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                color,
+                2,
+                cv2.LINE_AA,
+            )
+            y += 24
         return frame

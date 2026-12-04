@@ -1,103 +1,86 @@
 {
   "camera_source": "data/demo.mp4",
-  "resolution": [
-    640,
-    360
-  ],
-  "fps": 20,
+  "resolution": [1280, 720],
+  "fps": 25,
+  "detection_interval": 1,
+  "loop_video": true,
+  "processing": {
+    "max_fps": 3.0,
+    "stream_fps": 15.0
+  },
   "models": {
-    "vehicle_person_model": "yolov8n.pt",
-    "helmet_model": "helmet.pt"
+    "detector": "models/yolo11m.pt",
+    "fallback": "models/yolo11n.pt",
+    "emergency": null,
+    "confidence": 0.35,
+    "iou": 0.45,
+    "imgsz": 640,
+    "device": "auto",
+    "allow_download": false,
+    "vehicle_classes": ["bicycle", "car", "motorcycle", "bus", "truck"]
   },
   "lanes": {
     "north": {
-      "region": [
-        [
-          50,
-          220
-        ],
-        [
-          300,
-          220
-        ],
-        [
-          300,
-          350
-        ],
-        [
-          50,
-          350
-        ]
-      ]
+      "name": "North approach",
+      "region": [[0.234, 0.417], [0.508, 0.417], [0.508, 0.694], [0.234, 0.694]]
     },
     "east": {
-      "region": [
-        [
-          340,
-          20
-        ],
-        [
-          620,
-          20
-        ],
-        [
-          620,
-          180
-        ],
-        [
-          340,
-          180
-        ]
-      ]
+      "name": "East approach",
+      "region": [[0.742, 0.417], [1.0, 0.417], [1.0, 0.861], [0.742, 0.861]]
     },
     "south": {
-      "region": [
-        [
-          300,
-          0
-        ],
-        [
-          620,
-          0
-        ],
-        [
-          620,
-          120
-        ],
-        [
-          300,
-          120
-        ]
-      ]
+      "name": "South approach",
+      "region": [[0.391, 0.694], [0.742, 0.694], [0.742, 1.0], [0.391, 1.0]]
     },
     "west": {
-      "region": [
-        [
-          10,
-          10
-        ],
-        [
-          200,
-          10
-        ],
-        [
-          200,
-          200
-        ],
-        [
-          10,
-          200
-        ]
-      ]
+      "name": "West approach",
+      "region": [[0.0, 0.417], [0.234, 0.417], [0.234, 0.75], [0.0, 0.75]]
     }
   },
-  "detect_confidence": 0.4,
-  "signal_base_green": 25,
-  "signal_cycle_time": 60,
-  "stopline_y": 400,
-  "demo_video": "tests/sample_videos/demo.mp4",
-  "output_dir": "data/outputs",
-  "db_path": "data/traffic_system.db",
-  "cpu_only": true,
-  "model_path": "models/yolov8m.pt"
+  "stopline": {
+    "enabled": true,
+    "y": 0.6,
+    "lane": "south",
+    "y_by_lane": {}
+  },
+  "signal": {
+    "min_green": 8,
+    "max_green": 45,
+    "yellow": 3,
+    "all_red": 1,
+    "adaptive": true
+  },
+  "violations": {
+    "red_light": true,
+    "footpath": true,
+    "cooldown_seconds": 8,
+    "min_confidence": 0.4
+  },
+  "footpath_regions": {},
+  "database": {
+    "path": "data/traffic.db"
+  },
+  "retention": {
+    "days": 90,
+    "purge_on_start": false
+  },
+  "logging": {
+    "level": "INFO",
+    "dir": "logs"
+  },
+  "uploads": {
+    "dir": "uploads",
+    "output_dir": "output",
+    "max_mb": 200,
+    "detection_interval": 2
+  },
+  "security": {
+    "host": "127.0.0.1",
+    "port": 5000,
+    "secret_key": "",
+    "api_key": "",
+    "session_hours": 8,
+    "max_login_attempts": 5,
+    "login_window_seconds": 300
+  }
 }
