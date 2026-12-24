@@ -1,0 +1,89 @@
+{% set uid = upload_id|default('video-upload') %}
+{% set exts = allowed_extensions|default(['.mp4', '.avi', '.mov', '.mkv', '.webm']) %}
+{% set max_upload_mb = max_mb|default(200) %}
+{% set endpoint = upload_url|default('/upload') %}
+<section
+  id="{{ uid }}-region"
+  class="upload-dropzone-region"
+  role="region"
+  aria-label="{{ dropzone_label|default('Video upload dropzone') }}"
+  data-upload-enhancer="auto"
+  data-max-mb="{{ max_upload_mb }}"
+  data-allowed-extensions="{{ exts|join(',') }}"
+  data-upload-url="{{ endpoint }}"
+>
+  <div
+    id="{{ uid }}-dropzone"
+    class="upload-dropzone-surface"
+    role="button"
+    tabindex="0"
+    aria-describedby="{{ uid }}-hint {{ uid }}-message"
+    data-upload-dropzone
+    data-drag-active="false"
+  >
+    <span class="upload-dropzone-icon" aria-hidden="true">&#x2B06;</span>
+    <p class="upload-dropzone-title">Drop a traffic video here or press Enter / Space to browse</p>
+    <p id="{{ uid }}-hint" class="upload-dropzone-hint">
+      Accepted formats: {{ exts|join(', ') }} &middot; Maximum size {{ max_upload_mb }} MB
+    </p>
+    <div class="upload-dropzone-formats" aria-hidden="true">
+      {% for ext in exts %}
+        <span class="upload-dropzone-chip">{{ ext|replace('.', '')|upper }}</span>
+      {% endfor %}
+    </div>
+    <input
+      id="{{ uid }}-input"
+      class="sr-only"
+      type="file"
+      name="video"
+      accept="{{ exts|join(',') }}"
+      tabindex="-1"
+      aria-label="Select video file"
+      data-upload-input
+    >
+  </div>
+
+  <div class="upload-dropzone-preview hidden" data-upload-preview>
+    <div class="upload-dropzone-meta">
+      <span class="upload-dropzone-filetype" data-upload-filetype></span>
+      <span class="upload-dropzone-filename" data-upload-filename>No file selected</span>
+      <span class="upload-dropzone-filesize" data-upload-filesize></span>
+    </div>
+    <button
+      type="button"
+      class="upload-dropzone-clear"
+      aria-label="Remove selected video"
+      data-upload-clear
+    >
+      Remove
+    </button>
+  </div>
+
+  <div class="upload-dropzone-progress hidden" data-upload-progress-wrap>
+    <div class="upload-dropzone-progress-header">
+      <label for="{{ uid }}-progress">Upload progress</label>
+      <span data-upload-progress-label>0%</span>
+    </div>
+    <progress
+      id="{{ uid }}-progress"
+      class="upload-dropzone-progress-el"
+      value="0"
+      max="100"
+      aria-label="Video upload progress"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow="0"
+      aria-valuetext="0%"
+      data-upload-progress
+    >0%</progress>
+  </div>
+
+  <p
+    id="{{ uid }}-message"
+    class="upload-dropzone-message"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-upload-message
+  ></p>
+</section>
