@@ -1,0 +1,56 @@
+# Fly.io deployment configuration for Smart Traffic Management.
+# Docs: https://fly.io/docs/reference/configuration/
+#
+# Single-instance architecture note:
+#   The live video capture worker, adaptive signal phase controller, in-memory
+#   rate limiter, and SQLite (WAL) database run in-process on a single attached
+#   volume. Keep this app at a single Machine (`min_machines_running = 1` and
+#   `auto_stop_machines = "off"` — do not scale horizontally with `fly scale count`).
+#
+# Required secrets (set via CLI before deploying; never commit secrets here):
+#   fly secrets set \
+#     TRAFFIC_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" \
+#     TRAFFIC_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+#     TRAFFIC_ADMIN_PASSWORD="<strong-admin-password>"
+
+app = "smart-traffic-management"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+  [build.args]
+    DOWNLOAD_MODELS = "1"
+
+[env]
+  TRAFFIC_DB_PATH = "/app/data/traffic.db"
+  TRAFFIC_LOG_LEVEL = "INFO"
+  TRAFFIC_TRUST_PROXY = "1"
+  TRAFFIC_COOKIE_SECURE = "1"
+
+[[mounts]]
+  source = "traffic_data"
+  destination = "/app/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 5000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "45s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/healthz"
+
+[[vm]]
+  memory = "2gb"
+  cpu_kind = "shared"
+  cpus = 2
