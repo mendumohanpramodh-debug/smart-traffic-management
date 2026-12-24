@@ -121,7 +121,9 @@ const elements = { "signal-grid": signalGrid };
 const sandbox = {
   window: { location: { pathname: "/", href: "/" } },
   document: {
+    hidden: false,
     body: { dataset: { role } },
+    addEventListener() {},
     querySelector(sel) {
       if (sel === 'meta[name="csrf-token"]') return { content: "test-csrf" };
       return null;
@@ -142,6 +144,10 @@ const sandbox = {
   setInterval() {
     return 0;
   },
+  setTimeout() {
+    return 0;
+  },
+  clearTimeout() {},
   encodeURIComponent,
   JSON,
   Math,

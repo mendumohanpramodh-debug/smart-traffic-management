@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 
 from werkzeug.serving import make_server
 
@@ -408,19 +409,24 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     original_connect = db._connect
     selects: list[str] = []
 
+    @contextmanager
     def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: (
-                selects.append(sql)
-                if sql.lstrip().upper().startswith("SELECT")
-                else None
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: (
+                    selects.append(sql)
+                    if sql.lstrip().upper().startswith("SELECT")
+                    else None
+                )
             )
-        )
-        return conn
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
     monkeypatch.setattr(db, "_connect", traced_connect)
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/stats").status_code == 200
     default_stats_queries = len(selects)
@@ -430,9 +436,10 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
+    assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
@@ -441,7 +448,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 
