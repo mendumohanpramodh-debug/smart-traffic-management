@@ -1,0 +1,4 @@
+# Development and CI static-analysis tooling (pinned for parity between local and CI).
+ruff==0.17.8
+mypy==2.5.0
+pre-commit==4.7.0

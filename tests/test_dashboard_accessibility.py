@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
-from pathlib import Path
 
 import pytest
 
@@ -47,7 +46,9 @@ def _extract_dashboard_context(page_html: str) -> tuple[str, list[str]]:
     return role_match.group(1), json.loads(html.unescape(lanes_match.group(1)))
 
 
-def _render_signal_grid(role: str, lanes: list[str]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+def _render_signal_grid(
+    role: str, lanes: list[str]
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     node = shutil.which("node")
     assert node, "node is required to execute dashboard.js in unit tests"
 
@@ -120,7 +121,9 @@ const elements = { "signal-grid": signalGrid };
 const sandbox = {
   window: { location: { pathname: "/", href: "/" } },
   document: {
+    hidden: false,
     body: { dataset: { role } },
+    addEventListener() {},
     querySelector(sel) {
       if (sel === 'meta[name="csrf-token"]') return { content: "test-csrf" };
       return null;
@@ -141,6 +144,10 @@ const sandbox = {
   setInterval() {
     return 0;
   },
+  setTimeout() {
+    return 0;
+  },
+  clearTimeout() {},
   encodeURIComponent,
   JSON,
   Math,
@@ -207,7 +214,7 @@ def test_override_buttons_have_unique_lane_aria_labels_for_operators_and_admins(
     assert len(buttons) == len(lanes)
 
     aria_labels = []
-    for lane, button in zip(lanes, buttons):
+    for lane, button in zip(lanes, buttons, strict=True):
         attrs = button["attrs"]
         assert button["text"] == "Priority 30s"
         assert attrs["type"] == "button"
@@ -243,10 +250,10 @@ def test_viewer_renders_no_override_buttons(app):
 
 
 def test_override_button_aria_label_escapes_custom_lane_names():
-    custom_lanes = ['north "A" & \'B\'', "east <main>"]
+    custom_lanes = ["north \"A\" & 'B'", "east <main>"]
     buttons, _ = _render_signal_grid("operator", custom_lanes)
     assert len(buttons) == len(custom_lanes)
-    for lane, button in zip(custom_lanes, buttons):
+    for lane, button in zip(custom_lanes, buttons, strict=True):
         attrs = button["attrs"]
         assert attrs["data-lane"] == lane
         assert attrs["aria-label"] == f"Priority 30s for {lane} lane"

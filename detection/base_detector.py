@@ -11,13 +11,17 @@ import logging
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from core.config import project_path, resolve_model_path
 
 logger = logging.getLogger("traffic.detector")
 
+YOLO: Any
 try:  # keep the app importable on machines without the ML stack
-    from ultralytics import YOLO
+    from ultralytics import YOLO as _YOLO
+
+    YOLO = _YOLO
 except Exception:  # pragma: no cover - exercised only when deps are missing
     YOLO = None
 
@@ -48,7 +52,7 @@ class BaseDetector:
         self.imgsz = int(models.get("imgsz", 640))
         self.device = models.get("device", "auto")
         self.allow_download = bool(models.get("allow_download", False))
-        self.model = None
+        self.model: Any = None
         self.model_path: Path | None = None
         self.model_name = ""
         self.load_error = ""
@@ -67,7 +71,10 @@ class BaseDetector:
             candidate = primary or fallback
             if candidate and not project_path(candidate).exists():
                 try:
-                    logger.warning("model %s not found; downloading because allow_download=true", candidate)
+                    logger.warning(
+                        "model %s not found; downloading because allow_download=true",
+                        candidate,
+                    )
                     self.model = YOLO(candidate)
                     self.model_path = project_path(candidate)
                     self.model_name = candidate
@@ -122,24 +129,31 @@ class BaseDetector:
             return "cpu"
 
     def warmup(self) -> None:
-        if not self.available:
+        model = self.model
+        if model is None:
             return
         import numpy as np
 
         blank = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
         try:
             with self._predict_lock:
-                self.model.predict(source=blank, imgsz=self.imgsz, device=self._resolve_device(), verbose=False)
+                model.predict(
+                    source=blank,
+                    imgsz=self.imgsz,
+                    device=self._resolve_device(),
+                    verbose=False,
+                )
         except Exception as exc:  # pragma: no cover - hardware dependent
             logger.warning("warmup failed: %s", exc)
 
     # ------------------------------------------------------------------
     def detect(self, frame) -> list[dict]:
-        if not self.available or frame is None:
+        model = self.model
+        if model is None or frame is None:
             return []
         try:
             with self._predict_lock:
-                results = self.model.predict(
+                results = model.predict(
                     source=frame,
                     conf=self.confidence,
                     iou=self.iou,
@@ -164,7 +178,11 @@ class BaseDetector:
         for box in boxes:
             coords = box.xyxy[0].tolist()
             class_id = int(box.cls[0].item())
-            name = names.get(class_id, str(class_id)) if isinstance(names, dict) else str(class_id)
+            name = (
+                names.get(class_id, str(class_id))
+                if isinstance(names, dict)
+                else str(class_id)
+            )
             if self.vehicle_classes and name not in self.vehicle_classes:
                 continue
             x1, y1, x2, y2 = (int(v) for v in coords)

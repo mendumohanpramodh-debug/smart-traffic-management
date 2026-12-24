@@ -24,17 +24,31 @@ def test_frame_pipeline_produces_analytics_and_persistence(system):
 
     assert len(results) >= 8
     last = results[-1]
-    for key in ("timestamp", "detections", "tracks", "density", "violations", "emergencies", "signals", "stats", "detector"):
+    for key in (
+        "timestamp",
+        "detections",
+        "tracks",
+        "density",
+        "violations",
+        "emergencies",
+        "signals",
+        "stats",
+        "detector",
+    ):
         assert key in last
 
     assert last["detector"]["available"] is True
     assert last["detector"]["name"] == MODEL.name
     assert sum(item["density"]["total_vehicles"] for item in results) > 0
-    assert last["density"]["total_vehicles"] == sum(last["density"]["lane_counts"].values())
+    assert last["density"]["total_vehicles"] == sum(
+        last["density"]["lane_counts"].values()
+    )
     assert last["signals"]["phase"] in ("GREEN", "YELLOW", "ALL_RED")
     assert system.db.ping()
     summary = system.db.summary()
-    assert summary["average_lane_counts"], "lane metrics should be persisted during processing"
+    assert summary["average_lane_counts"], (
+        "lane metrics should be persisted during processing"
+    )
 
 
 def test_rendering_returns_a_frame_with_the_same_shape(system):
@@ -49,7 +63,9 @@ def test_rendering_returns_a_frame_with_the_same_shape(system):
 
 def test_offline_video_processing_writes_an_output(system, tiny_video, tmp_path):
     output = tmp_path / "annotated.mp4"
-    summary = system.process_video_file(str(tiny_video), str(output), detection_interval=1)
+    summary = system.process_video_file(
+        str(tiny_video), str(output), detection_interval=1
+    )
     assert summary["frames_total"] == 8
     assert summary["frames_processed"] == 8
     assert summary["detector"]["available"] is True

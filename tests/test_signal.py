@@ -8,10 +8,22 @@ from signal_control.smart_signal import SmartSignalController
 def make_controller(**signal_overrides):
     config = {
         "lanes": {
-            "north": {"name": "north", "region": [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5]]},
-            "east": {"name": "east", "region": [[0.5, 0], [1, 0], [1, 0.5], [0.5, 0.5]]},
-            "south": {"name": "south", "region": [[0.5, 0.5], [1, 0.5], [1, 1], [0.5, 1]]},
-            "west": {"name": "west", "region": [[0, 0.5], [0.5, 0.5], [0.5, 1], [0, 1]]},
+            "north": {
+                "name": "north",
+                "region": [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5]],
+            },
+            "east": {
+                "name": "east",
+                "region": [[0.5, 0], [1, 0], [1, 0.5], [0.5, 0.5]],
+            },
+            "south": {
+                "name": "south",
+                "region": [[0.5, 0.5], [1, 0.5], [1, 1], [0.5, 1]],
+            },
+            "west": {
+                "name": "west",
+                "region": [[0, 0.5], [0.5, 0.5], [0.5, 1], [0, 1]],
+            },
         },
         "signal": {
             "min_green": 8,
@@ -120,8 +132,8 @@ def test_non_adaptive_mode_round_robins():
     controller = make_controller(adaptive=False, min_green=2, yellow=1, all_red=0)
     controller.update(density(north=0, east=100), now=0.0)
     first = controller.green_lane
-    controller.update(now=2.0)   # -> yellow
-    controller.update(now=3.0)   # -> all red (0s) then immediately next
+    controller.update(now=2.0)  # -> yellow
+    controller.update(now=3.0)  # -> all red (0s) then immediately next
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1

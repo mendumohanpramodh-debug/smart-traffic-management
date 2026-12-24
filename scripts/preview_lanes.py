@@ -45,8 +45,12 @@ def _open_source(source, at: float):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Preview lane polygons on a frame")
     parser.add_argument("--config", default=None, help="path to system_config.json")
-    parser.add_argument("--image", default=None, help="still image instead of the camera source")
-    parser.add_argument("--at", type=float, default=0.0, help="seek position in seconds")
+    parser.add_argument(
+        "--image", default=None, help="still image instead of the camera source"
+    )
+    parser.add_argument(
+        "--at", type=float, default=0.0, help="seek position in seconds"
+    )
     parser.add_argument("--out", default="output/lane_preview.jpg")
     args = parser.parse_args()
 
@@ -59,13 +63,21 @@ def main() -> None:
         frame = _open_source(config.get("camera_source", 0), args.at)
 
     height, width = frame.shape[:2]
-    palette = [(80, 200, 120), (0, 200, 255), (60, 60, 230), (255, 160, 60), (200, 80, 230)]
+    palette = [
+        (80, 200, 120),
+        (0, 200, 255),
+        (60, 60, 230),
+        (255, 160, 60),
+        (200, 80, 230),
+    ]
     resolved = {}
     for index, (lane, info) in enumerate(config.get("lanes", {}).items()):
         region = info.get("region", [])
         normalized = all(0 <= float(v) <= 1 for point in region for v in point)
         points = [
-            (int(float(x) * width), int(float(y) * height)) if normalized else (int(float(x)), int(float(y)))
+            (int(float(x) * width), int(float(y) * height))
+            if normalized
+            else (int(float(x)), int(float(y)))
             for x, y in region
         ]
         resolved[lane] = points
@@ -76,8 +88,26 @@ def main() -> None:
             cv2.addWeighted(overlay, 0.15, frame, 0.85, 0, frame)
             cv2.polylines(frame, [np.array(points, dtype="int32")], True, color, 2)
         anchor = points[0] if points else (10, 30)
-        cv2.putText(frame, lane.upper(), anchor, cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(frame, lane.upper(), anchor, cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 1, cv2.LINE_AA)
+        cv2.putText(
+            frame,
+            lane.upper(),
+            anchor,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 0, 0),
+            3,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            frame,
+            lane.upper(),
+            anchor,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            color,
+            1,
+            cv2.LINE_AA,
+        )
 
     stopline = config.get("stopline", {})
     if stopline.get("enabled", True):
@@ -101,7 +131,11 @@ def main() -> None:
     out = project_path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(out), frame)
-    print(json.dumps({"frame": [width, height], "lanes": resolved, "output": str(out)}, indent=2))
+    print(
+        json.dumps(
+            {"frame": [width, height], "lanes": resolved, "output": str(out)}, indent=2
+        )
+    )
     print(f"wrote {out} ({out.stat().st_size} bytes)")
 
 

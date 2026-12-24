@@ -4,7 +4,13 @@ import json
 
 import pytest
 
-from core.config import ConfigError, load_config, redact, redact_source, resolve_model_path
+from core.config import (
+    ConfigError,
+    load_config,
+    redact,
+    redact_source,
+    resolve_model_path,
+)
 
 
 def test_default_config_is_valid_and_complete():
@@ -40,7 +46,9 @@ def test_invalid_lane_polygon_rejected(tmp_path):
 
 def test_signal_timing_is_validated(tmp_path):
     path = tmp_path / "bad_signal.json"
-    path.write_text(json.dumps({"signal": {"min_green": 60, "max_green": 10}}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"signal": {"min_green": 60, "max_green": 10}}), encoding="utf-8"
+    )
     with pytest.raises(ConfigError, match="min_green"):
         load_config(path)
 
@@ -58,25 +66,45 @@ def test_redact_hides_secrets():
     assert safe["security"]["api_key"] == "***"
     assert safe["database"]["path"] == "data/traffic.db"
     # the original must not be mutated
-    assert config["camera_source"] == "rtsp://camuser:super-rtsp-pass@127.0.0.1:554/live"
+    assert (
+        config["camera_source"] == "rtsp://camuser:super-rtsp-pass@127.0.0.1:554/live"
+    )
     assert config["security"]["secret_key"] == "super-secret"
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("rtsp://camuser:secret@127.0.0.1:554/live", "rtsp://camuser:***@127.0.0.1:554/live"),
-        ("http://admin:pass123@10.0.0.5:8080/video?subtype=1#main", "http://admin:***@10.0.0.5:8080/video?subtype=1#main"),
-        ("https://user:secret@cam.example.com/stream", "https://user:***@cam.example.com/stream"),
+        (
+            "rtsp://camuser:secret@127.0.0.1:554/live",
+            "rtsp://camuser:***@127.0.0.1:554/live",
+        ),
+        (
+            "http://admin:pass123@10.0.0.5:8080/video?subtype=1#main",
+            "http://admin:***@10.0.0.5:8080/video?subtype=1#main",
+        ),
+        (
+            "https://user:secret@cam.example.com/stream",
+            "https://user:***@cam.example.com/stream",
+        ),
         ("rtsp://user:pass@[::1]:554/live", "rtsp://user:***@[::1]:554/live"),
         ("rtsp://user:p@ss@127.0.0.1:554/live", "rtsp://user:***@127.0.0.1:554/live"),
-        ("rtsp://user:p:a:s:s@127.0.0.1:554/live", "rtsp://user:***@127.0.0.1:554/live"),
-        ("rtsp://user:pa%2Fss%401@127.0.0.1:554/live", "rtsp://user:***@127.0.0.1:554/live"),
+        (
+            "rtsp://user:p:a:s:s@127.0.0.1:554/live",
+            "rtsp://user:***@127.0.0.1:554/live",
+        ),
+        (
+            "rtsp://user:pa%2Fss%401@127.0.0.1:554/live",
+            "rtsp://user:***@127.0.0.1:554/live",
+        ),
         ("rtsp://user:pa/ss@127.0.0.1:554/live", "rtsp://user:***@127.0.0.1:554/live"),
         ("rtsp://camuser@127.0.0.1:554/live", "rtsp://***@127.0.0.1:554/live"),
         ("rtsp://:secret@127.0.0.1:554/live", "rtsp://***@127.0.0.1:554/live"),
         ("rtsp://127.0.0.1:554/live", "rtsp://127.0.0.1:554/live"),
-        ("http://127.0.0.1:8080/users/@alice/feed", "http://127.0.0.1:8080/users/@alice/feed"),
+        (
+            "http://127.0.0.1:8080/users/@alice/feed",
+            "http://127.0.0.1:8080/users/@alice/feed",
+        ),
         (0, 0),
         ("0", "0"),
         ("data/demo.mp4", "data/demo.mp4"),

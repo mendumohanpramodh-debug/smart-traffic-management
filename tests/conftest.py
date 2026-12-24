@@ -89,7 +89,11 @@ def _csrf_from_login(client) -> str:
 def login(client, username: str = "admin", password: str = "ChangeMe!123"):
     response = client.post(
         "/login",
-        data={"username": username, "password": password, "csrf_token": _csrf_from_login(client)},
+        data={
+            "username": username,
+            "password": password,
+            "csrf_token": _csrf_from_login(client),
+        },
     )
     assert response.status_code == 302, response.get_data(as_text=True)
     return client
@@ -112,11 +116,15 @@ def tiny_video(tmp_path):
     """A short, valid MP4 used to exercise upload → job → output end to end."""
     path = tmp_path / "tiny.mp4"
     width, height = 320, 240
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (width, height))
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (width, height)
+    )
     assert writer.isOpened(), "video writer unavailable"
     for index in range(8):
         frame = np.zeros((height, width, 3), dtype=np.uint8)
-        cv2.rectangle(frame, (10 + index * 12, 80), (70 + index * 12, 160), (230, 230, 230), -1)
+        cv2.rectangle(
+            frame, (10 + index * 12, 80), (70 + index * 12, 160), (230, 230, 230), -1
+        )
         writer.write(frame)
     writer.release()
     return path

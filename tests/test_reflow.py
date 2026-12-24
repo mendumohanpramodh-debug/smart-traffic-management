@@ -60,7 +60,9 @@ def test_dashboard_reflow_at_320px(app):
         with sync_api.sync_playwright() as playwright:
             try:
                 browser = playwright.chromium.launch(headless=True)
-            except Exception as exc:  # pragma: no cover - skip when browser binary is unavailable
+            except (
+                Exception
+            ) as exc:  # pragma: no cover - skip when browser binary is unavailable
                 pytest.skip(f"Playwright Chromium browser unavailable: {exc}")
 
             try:
@@ -72,7 +74,9 @@ def test_dashboard_reflow_at_320px(app):
                 login_dims = page.evaluate(
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
-                assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
+                assert login_dims["sw"] <= login_dims["cw"], (
+                    f"/login overflowed at 320px: {login_dims}"
+                )
 
                 # Sign in as admin to exercise all 7 panels including .panel-audit
                 page.fill('input[name="username"]', "admin")
@@ -136,27 +140,41 @@ def test_dashboard_reflow_at_320px(app):
 
                 assert len(home_metrics["panels"]) == 7
                 for panel in home_metrics["panels"]:
-                    assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
-                    assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
+                    assert panel["width"] <= home_metrics["docCw"], (
+                        f"Panel widened past viewport: {panel}"
+                    )
+                    assert panel["right"] <= home_metrics["docCw"] + 1, (
+                        f"Panel overflows right edge: {panel}"
+                    )
 
                 for wrap in home_metrics["tableWraps"]:
-                    assert wrap["panelWidth"] <= home_metrics["docCw"], f"Table widened parent panel: {wrap}"
-                    assert wrap["wrapWidth"] <= wrap["panelWidth"], f".table-wrap wider than .panel: {wrap}"
+                    assert wrap["panelWidth"] <= home_metrics["docCw"], (
+                        f"Table widened parent panel: {wrap}"
+                    )
+                    assert wrap["wrapWidth"] <= wrap["panelWidth"], (
+                        f".table-wrap wider than .panel: {wrap}"
+                    )
                     assert wrap["wrapScrollWidth"] > wrap["wrapClientWidth"], (
                         f"Expected {wrap['sel']} .table-wrap to contain horizontal table overflow: {wrap}"
                     )
 
-                assert home_metrics["densityRows"], "Expected density rows to be rendered"
+                assert home_metrics["densityRows"], (
+                    "Expected density rows to be rendered"
+                )
                 for row in home_metrics["densityRows"]:
                     assert row["trackWidth"] > 0, f"Density bar track collapsed: {row}"
-                    assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1, f"Density row overflowed: {row}"
+                    assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1, (
+                        f"Density row overflowed: {row}"
+                    )
 
                 # 3. /upload at 320x800
                 page.goto(f"{base_url}/upload", wait_until="domcontentloaded")
                 upload_dims = page.evaluate(
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
-                assert upload_dims["sw"] <= upload_dims["cw"], f"/upload overflowed at 320px: {upload_dims}"
+                assert upload_dims["sw"] <= upload_dims["cw"], (
+                    f"/upload overflowed at 320px: {upload_dims}"
+                )
             finally:
                 browser.close()
     finally:

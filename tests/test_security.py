@@ -56,8 +56,13 @@ def test_csrf_token_roundtrip(app):
 
 
 def test_user_store_authenticates_and_respects_active_flag(system):
-    store = UserStore(system.db, bootstrap_user="root", bootstrap_password="ChangeMe!123")
-    assert store.authenticate("root", "ChangeMe!123") == {"username": "root", "role": "admin"}
+    store = UserStore(
+        system.db, bootstrap_user="root", bootstrap_password="ChangeMe!123"
+    )
+    assert store.authenticate("root", "ChangeMe!123") == {
+        "username": "root",
+        "role": "admin",
+    }
     assert store.authenticate("root", "wrong") is None
 
     system.db.create_user("viewer1", hash_password("ViewerPass!123"), "viewer")
@@ -177,7 +182,9 @@ def test_login_preserves_valid_relative_next(client, valid_next):
     assert post_resp.headers["Location"] == valid_next
 
 
-def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, monkeypatch, caplog):
+def test_camera_source_credentials_redacted_in_endpoints_and_logs(
+    config_file, monkeypatch, caplog
+):
     import logging
 
     import cv2
@@ -216,7 +223,9 @@ def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, m
         index_html = index_resp.get_data(as_text=True)
 
         api_client = application.test_client()
-        api_status_resp = api_client.get("/api/status", headers={"X-API-Key": "test-api-key"})
+        api_status_resp = api_client.get(
+            "/api/status", headers={"X-API-Key": "test-api-key"}
+        )
         assert api_status_resp.status_code == 200
         api_status_json = api_status_resp.get_json()
 
@@ -224,7 +233,9 @@ def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, m
         assert secret not in stats_json["worker"]["source"]
         assert secret not in index_html
         assert secret not in api_status_json["worker"]["source"]
-        assert status_json["worker"]["source"] == "rtsp://camuser:***@127.0.0.1:554/live"
+        assert (
+            status_json["worker"]["source"] == "rtsp://camuser:***@127.0.0.1:554/live"
+        )
 
         # Verify worker._open() passes raw URL to cv2.VideoCapture, while errors and logs stay redacted
         seen_sources: list[str] = []
@@ -283,7 +294,9 @@ def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, m
         application.extensions["traffic"]["worker"].stop()
 
 
-def test_current_user_rejects_revoked_expired_deactivated_and_reflects_role_updates(app):
+def test_current_user_rejects_revoked_expired_deactivated_and_reflects_role_updates(
+    app,
+):
     db = app.extensions["traffic"]["system"].db
     db.create_user("op_role", hash_password("OperatorPass!123"), "viewer")
 
@@ -294,7 +307,9 @@ def test_current_user_rejects_revoked_expired_deactivated_and_reflects_role_upda
         assert current_user() == {"username": "op_role", "role": "viewer"}
 
     with db._connect() as conn:
-        conn.execute("UPDATE users SET role=? WHERE username=?", ("operator", "op_role"))
+        conn.execute(
+            "UPDATE users SET role=? WHERE username=?", ("operator", "op_role")
+        )
     with app.test_request_context("/"):
         session["sid"] = sid
         assert current_user() == {"username": "op_role", "role": "operator"}
@@ -347,13 +362,23 @@ def test_role_change_takes_effect_immediately_on_next_request(app):
     token = page_csrf(client)
 
     # Viewer cannot override
-    resp = client.post("/api/override", json={"lane": "north", "duration": 10}, headers={"X-CSRF-Token": token})
+    resp = client.post(
+        "/api/override",
+        json={"lane": "north", "duration": 10},
+        headers={"X-CSRF-Token": token},
+    )
     assert resp.status_code == 403
 
     # Promote to operator in SQLite -> takes effect on next request without re-login
     with db._connect() as conn:
-        conn.execute("UPDATE users SET role=? WHERE username=?", ("operator", "promoted"))
-    resp = client.post("/api/override", json={"lane": "north", "duration": 10}, headers={"X-CSRF-Token": token})
+        conn.execute(
+            "UPDATE users SET role=? WHERE username=?", ("operator", "promoted")
+        )
+    resp = client.post(
+        "/api/override",
+        json={"lane": "north", "duration": 10},
+        headers={"X-CSRF-Token": token},
+    )
     assert resp.status_code == 200
 
 
@@ -464,5 +489,6 @@ def test_acceptance_password_change_logout_and_deactivation_revoke_sessions(app)
 
     # 5. X-API-Key authentication continues working without a session cookie
     anon = app.test_client()
-    assert anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
-
+    assert (
+        anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
+    )

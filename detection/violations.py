@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
@@ -23,7 +24,8 @@ class ViolationDetector:
         self.stopline_lane = stopline.get("lane", "south")
         # Optional per-approach calibration: {"north": 0.61, "east": 0.55, ...}
         self.stopline_by_lane = {
-            str(lane): float(value) for lane, value in (stopline.get("y_by_lane") or {}).items()
+            str(lane): float(value)
+            for lane, value in (stopline.get("y_by_lane") or {}).items()
         }
         violations = config.get("violations", {})
         self.red_light_enabled = bool(violations.get("red_light", True))
@@ -31,13 +33,17 @@ class ViolationDetector:
         self.cooldown = float(violations.get("cooldown_seconds", 8))
         self.min_confidence = float(violations.get("min_confidence", 0.4))
         self._last_seen: dict[str, float] = {}
-        self._poly_cache: dict[tuple[str, int, int], object | None] = {}
+        self._poly_cache: dict[tuple[str, int, int], Any] = {}
 
     def _to_pixels(self, value: float, height: int) -> float:
         return value * height if 0 <= value <= 1 else value
 
     def _line_y(self, height: int, lane: str | None = None) -> float:
-        value = self.stopline_by_lane.get(lane, self.stopline_y) if lane else self.stopline_y
+        value = (
+            self.stopline_by_lane.get(lane, self.stopline_y)
+            if lane
+            else self.stopline_y
+        )
         return self._to_pixels(value, height)
 
     def _cooldown_ok(self, key: str, now: float) -> bool:
@@ -52,7 +58,7 @@ class ViolationDetector:
             import cv2
 
             self.snapshot_dir.mkdir(parents=True, exist_ok=True)
-            name = f"violation_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{track_id}.jpg"
+            name = f"violation_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}_{track_id}.jpg"
             path = self.snapshot_dir / name
             cv2.imwrite(str(path), frame)
             return str(path)
@@ -76,7 +82,7 @@ class ViolationDetector:
         red_light: list[dict] = []
         footpath: list[dict] = []
 
-        footpath_polys: list[tuple[str, object]] = []
+        footpath_polys: list[tuple[str, Any]] = []
         if self.footpath_enabled:
             regions = self.config.get("footpath_regions", {}) or {}
             for region_name, region in regions.items():
@@ -93,7 +99,11 @@ class ViolationDetector:
             lane = mapped_lane or self.stopline_lane
             line_y = self._line_y(height, lane)
 
-            if self.red_light_enabled and prev is not None and (mapped_lane or lane_for_point is None):
+            if (
+                self.red_light_enabled
+                and prev is not None
+                and (mapped_lane or lane_for_point is None)
+            ):
                 crossed = prev[1] < line_y <= current[1]
                 if crossed and signal_states.get(lane) == "RED":
                     key = f"red:{track.track_id}"
@@ -126,17 +136,23 @@ class ViolationDetector:
                                     "vehicle_class": track.name,
                                     "confidence": round(track.confidence, 4),
                                     "bbox": track.bbox,
-                                    "snapshot": self._save_snapshot(frame, track.track_id),
+                                    "snapshot": self._save_snapshot(
+                                        frame, track.track_id
+                                    ),
                                 }
                             )
 
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "total_violations": len(red_light) + len(footpath),
             "red_light_violations": red_light,
             "footpath_violations": footpath,
             "helmet_violations": [],
-            "counts": {"red_light": len(red_light), "footpath": len(footpath), "helmet": 0},
+            "counts": {
+                "red_light": len(red_light),
+                "footpath": len(footpath),
+                "helmet": 0,
+            },
         }
 
     def _prepared_polygon(self, region_name: str, region, width: int, height: int):
