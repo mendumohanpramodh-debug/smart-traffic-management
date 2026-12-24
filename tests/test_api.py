@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -352,15 +353,20 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     original_connect = db._connect
     selects: list[str] = []
 
+    @contextmanager
     def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
-        return conn
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
     monkeypatch.setattr(db, "_connect", traced_connect)
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/stats").status_code == 200
     default_stats_queries = len(selects)
@@ -370,9 +376,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
+    # Uncached db.summary() runs 4 SELECTs; compact /api/stats runs 1 SELECT for violation_count().
+    assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
@@ -381,7 +389,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 
@@ -554,3 +562,77 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'aria-valuemax="100"' in upload_html
     assert 'aria-valuenow="0"' in upload_html
     assert 'aria-valuetext="0%"' in upload_html
+
+
+def test_api_stats_propagates_live_emergency_override_and_clear(admin_client, app):
+    system = app.extensions["traffic"]["system"]
+    # Seed stale cached signal state in latest_results to verify /api/stats reads live state.
+    system.latest_results = {
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "density": {"total_vehicles": 0, "lane_counts": {}, "density_levels": {}},
+        "signals": {
+            "signals": {"north": {"state": "RED", "remaining": 0.0, "demand": 0}},
+            "green_lane": "east",
+            "phase": "GREEN",
+            "emergency": False,
+            "emergency_lane": None,
+            "emergency_remaining": 0.0,
+        },
+    }
+
+    # Initial dashboard HTML has Clear priority disabled by default.
+    index_html = admin_client.get("/").get_data(as_text=True)
+    clear_btn = re.search(r'<button\b[^>]*\bid="clear-emergency-2"[^>]*>', index_html)
+    assert clear_btn is not None
+    assert re.search(r'\bdisabled\b', clear_btn.group(0))
+
+    # Baseline /api/stats has no active emergency.
+    before = admin_client.get("/api/stats")
+    assert before.status_code == 200
+    assert before.json["emergency"] is False
+    assert before.json["emergency_lane"] is None
+    assert before.json["emergency_remaining"] == 0.0
+
+    token = page_csrf(admin_client)
+    override = admin_client.post(
+        "/api/override",
+        json={"lane": "north", "duration": 30, "reason": "ambulance"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert override.status_code == 200
+    override_signals = override.json["signals"]
+    assert override_signals["emergency"] is True
+    assert override_signals["emergency_lane"] == "north"
+    assert 27.0 <= override_signals["emergency_remaining"] <= 30.0
+    assert 27.0 <= override_signals["signals"]["north"]["remaining"] <= 30.0
+
+    # /api/stats must reflect live override state rather than stale latest_results.
+    during = admin_client.get("/api/stats")
+    assert during.status_code == 200
+    assert during.json["emergency"] is True
+    assert during.json["emergency_lane"] == "north"
+    assert 27.0 <= during.json["emergency_remaining"] <= 30.0
+    assert during.json["signal"]["north"]["state"] == "GREEN"
+    assert 27.0 <= during.json["signal"]["north"]["remaining"] <= 30.0
+
+    # Clearing the override transitions north to YELLOW and clears emergency fields.
+    cleared = admin_client.post(
+        "/api/override/clear",
+        json={},
+        headers={"X-CSRF-Token": token},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json["signals"]["emergency"] is False
+    assert cleared.json["signals"]["emergency_lane"] is None
+    assert cleared.json["signals"]["emergency_remaining"] == 0.0
+    assert cleared.json["signals"]["phase"] == "YELLOW"
+    assert cleared.json["signals"]["signals"]["north"]["state"] == "YELLOW"
+
+    after = admin_client.get("/api/stats")
+    assert after.status_code == 200
+    assert after.json["emergency"] is False
+    assert after.json["emergency_lane"] is None
+    assert after.json["emergency_remaining"] == 0.0
+    assert after.json["phase"] == "YELLOW"
+    assert after.json["signal"]["north"]["state"] == "YELLOW"
+

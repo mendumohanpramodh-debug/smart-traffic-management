@@ -31,7 +31,7 @@
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
-  <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+  <button id="clear-emergency" class="btn btn-small btn-ghost" type="button" disabled>Clear</button>
 </div>
 
 <section class="grid">
@@ -76,7 +76,7 @@
   <article class="panel panel-signals">
     <header class="panel-head">
       <h2>Adaptive signals</h2>
-      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button" disabled>Clear priority</button>
     </header>
     <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
     <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
