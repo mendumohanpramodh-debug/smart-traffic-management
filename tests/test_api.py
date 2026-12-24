@@ -392,6 +392,27 @@ def test_concurrent_uploads_respect_max_workers_and_queue(admin_client, tiny_vid
     assert max_active == app.extensions["traffic"]["jobs"].max_workers == 1
 
 
+def test_upload_page_file_input_is_keyboard_accessible(admin_client):
+    page = admin_client.get("/upload")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+
+    input_match = re.search(r'<input\b[^>]*\bid="video-input"[^>]*>', html)
+    assert input_match is not None
+    assert re.search(r'\bclass="[^"]*\bsr-only\b[^"]*"', input_match.group(0))
+    assert re.search(
+        r'<span\b[^>]*\bclass="[^"]*\bdrop-icon\b[^"]*"[^>]*\baria-hidden="true"[^>]*>',
+        html,
+    )
+
+    css_resp = admin_client.get("/static/css/style.css")
+    assert css_resp.status_code == 200
+    css = css_resp.get_data(as_text=True)
+    assert ".sr-only" in css
+    assert ".dropzone:focus-within" in css
+    assert not re.search(r"\.dropzone\s+input\s*\{[^}]*display\s*:\s*none", css)
+
+
 def test_compact_stats_skips_db_summary_and_preserves_default(admin_client, client, app, monkeypatch):
     system = app.extensions["traffic"]["system"]
     system.db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.88)
