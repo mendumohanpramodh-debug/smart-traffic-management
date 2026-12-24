@@ -102,7 +102,3 @@ class JobManager:
         with self._lock:
             job = self._jobs.get(job_id)
             return dict(job) if job else None
-
-    def list(self) -> list[dict]:
-        with self._lock:
-            return [dict(j) for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)]

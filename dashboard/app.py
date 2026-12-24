@@ -44,8 +44,7 @@ from flask import (
 )
 from werkzeug.utils import secure_filename
 
-from core.config import load_config, project_path, redact
-from core.db import Database
+from core.config import load_config, project_path
 from core.logging_setup import setup_logging
 from core.security import (
     RateLimiter,
@@ -379,7 +378,6 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def index():
         return render_template(
             "index.html",
-            config=redact(config),
             lanes=list(system.signal_controller.lanes),
             worker=worker.status(),
         )

@@ -121,8 +121,6 @@ class SmartSignalController:
             shortlist = [lane for lane in candidates if self.demand.get(lane, 0) == best_demand]
         else:
             shortlist = candidates
-        if not shortlist:
-            shortlist = candidates
         # round-robin among the shortlist
         indexed = sorted(shortlist, key=lambda lane: self.lanes.index(lane))
         next_lane = indexed[(self._last_index + 1) % len(indexed)]
@@ -233,11 +231,6 @@ class SmartSignalController:
                 finally:
                     events = self._drain_events()
         self._dispatch_events(events)
-
-    @property
-    def emergency_active(self) -> bool:
-        with self._lock:
-            return bool(self._emergency_lane and time.monotonic() < self._emergency_until)
 
     # ------------------------------------------------------------------
     def get_signal_status(self, now: float | None = None) -> dict:

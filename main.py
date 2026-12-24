@@ -453,10 +453,6 @@ class SmartTrafficManagementSystem:
         logger.info("final statistics saved: %s", out)
 
 
-# Compatibility alias used by the dashboard and older tests.
-SmartTrafficApp = SmartTrafficManagementSystem
-
-
 def main() -> None:
     print("SMART TRAFFIC MANAGEMENT SYSTEM")
     print("=" * 50)
