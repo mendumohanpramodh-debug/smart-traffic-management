@@ -38,8 +38,19 @@
   <article class="panel panel-live">
     <header class="panel-head">
       <h2>Live intersection</h2>
-      <span id="live-badge" class="badge badge-live">LIVE</span>
+      <div class="panel-actions">
+        {% if user and user.role in ('operator', 'admin') %}
+        <button id="reconnect-worker" class="btn btn-small btn-ghost" type="button">Reconnect</button>
+        {% endif %}
+        <span id="live-badge" class="badge badge-live">LIVE</span>
+      </div>
     </header>
+    <div id="diagnostic-banner" class="banner banner-diagnostic{% if not worker.last_error and not detector.error %} hidden{% endif %}" role="alert" aria-live="off">
+      <div class="banner-body">
+        <strong id="diagnostic-title">Feed diagnostic</strong>
+        <span id="diagnostic-text">{% if worker.last_error %}Video source: {{ worker.last_error }}{% endif %}{% if worker.last_error and detector.error %} · {% endif %}{% if detector.error %}Detector: {{ detector.error }}{% endif %}</span>
+      </div>
+    </div>
     <div class="video-wrap">
       <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
       <div class="video-meta">

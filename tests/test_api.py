@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -352,15 +353,20 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     original_connect = db._connect
     selects: list[str] = []
 
+    @contextmanager
     def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
-        return conn
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
     monkeypatch.setattr(db, "_connect", traced_connect)
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/stats").status_code == 200
     default_stats_queries = len(selects)
@@ -370,9 +376,10 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
+    assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
@@ -381,7 +388,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 
@@ -554,3 +561,107 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'aria-valuemax="100"' in upload_html
     assert 'aria-valuenow="0"' in upload_html
     assert 'aria-valuetext="0%"' in upload_html
+
+
+def test_worker_reconnect_rbac_csrf_and_audit(app, client, monkeypatch):
+    worker = app.extensions["traffic"]["worker"]
+    calls = []
+    monkeypatch.setattr(worker, "reconnect", lambda: calls.append(True))
+
+    # Unauthenticated request is rejected with 401.
+    unauth = client.post("/api/worker/reconnect", json={})
+    assert unauth.status_code == 401
+    assert calls == []
+
+    # Viewer cannot trigger reconnect even with valid CSRF.
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer_rc", hash_password("ViewerPass!123"), "viewer"
+    )
+    viewer = app.test_client()
+    login(viewer, "viewer_rc", "ViewerPass!123")
+    viewer_resp = viewer.post(
+        "/api/worker/reconnect",
+        json={},
+        headers={"X-CSRF-Token": page_csrf(viewer)},
+    )
+    assert viewer_resp.status_code == 403
+    assert calls == []
+
+    # Operator without CSRF is rejected with 403.
+    app.extensions["traffic"]["system"].db.create_user(
+        "operator_rc", hash_password("OperatorPass!123"), "operator"
+    )
+    operator = app.test_client()
+    login(operator, "operator_rc", "OperatorPass!123")
+    no_csrf = operator.post("/api/worker/reconnect", json={})
+    assert no_csrf.status_code == 403
+    assert calls == []
+
+    # Operator with valid CSRF succeeds and writes a worker_reconnect audit entry.
+    ok = operator.post(
+        "/api/worker/reconnect",
+        json={},
+        headers={"X-CSRF-Token": page_csrf(operator)},
+    )
+    assert ok.status_code == 200
+    assert ok.json["status"] == "ok"
+    assert "worker" in ok.json
+    assert "state" in ok.json["worker"]
+    assert len(calls) == 1
+
+    audit_rows = app.extensions["traffic"]["system"].db.recent_audit(10)
+    assert any(
+        row["action"] == "worker_reconnect" and row["username"] == "operator_rc"
+        for row in audit_rows
+    )
+
+
+def test_readyz_and_metrics_reflect_worker_states(app, client, monkeypatch):
+    system = app.extensions["traffic"]["system"]
+    worker = app.extensions["traffic"]["worker"]
+    monkeypatch.setattr(type(system.density_detector), "available", property(lambda self: True))
+
+    # Disabled worker: /readyz is 200 even when worker is offline; metric reports 0.
+    app.extensions["traffic"]["worker_enabled"] = False
+    worker.state = "offline"
+    worker.running = False
+    ready_disabled = client.get("/readyz")
+    assert ready_disabled.status_code == 200
+    assert ready_disabled.json["status"] == "ready"
+    assert ready_disabled.json["worker"] is True
+    assert ready_disabled.json["worker_state"] == "offline"
+    metrics_disabled = client.get("/metrics", headers={"X-API-Key": "test-api-key"}).get_data(as_text=True)
+    assert "traffic_worker_up 0" in metrics_disabled
+
+    # Enabled worker while reconnecting: /readyz is 503 and metric reports 0 even if running=True.
+    app.extensions["traffic"]["worker_enabled"] = True
+    worker.running = True
+    worker.state = "reconnecting"
+    worker.connected = False
+    ready_reconnecting = client.get("/readyz")
+    assert ready_reconnecting.status_code == 503
+    assert ready_reconnecting.json["status"] == "not_ready"
+    assert ready_reconnecting.json["worker"] is False
+    assert ready_reconnecting.json["worker_state"] == "reconnecting"
+    metrics_reconnecting = client.get("/metrics", headers={"X-API-Key": "test-api-key"}).get_data(as_text=True)
+    assert "traffic_worker_up 0" in metrics_reconnecting
+
+    # Enabled worker while offline: /readyz is 503.
+    worker.running = False
+    worker.state = "offline"
+    ready_offline = client.get("/readyz")
+    assert ready_offline.status_code == 503
+    assert ready_offline.json["worker"] is False
+    assert ready_offline.json["worker_state"] == "offline"
+
+    # Enabled worker while live: /readyz is 200 and metric reports 1.
+    worker.running = True
+    worker.state = "live"
+    worker.connected = True
+    ready_live = client.get("/readyz")
+    assert ready_live.status_code == 200
+    assert ready_live.json["status"] == "ready"
+    assert ready_live.json["worker"] is True
+    assert ready_live.json["worker_state"] == "live"
+    metrics_live = client.get("/metrics", headers={"X-API-Key": "test-api-key"}).get_data(as_text=True)
+    assert "traffic_worker_up 1" in metrics_live
