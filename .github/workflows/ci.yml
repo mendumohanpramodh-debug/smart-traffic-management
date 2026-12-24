@@ -75,14 +75,17 @@ jobs:
 
       - name: Smoke-test image
         run: |
+          cleanup() {
+            docker logs traffic-ci || true
+            docker rm -f traffic-ci || true
+          }
+          trap cleanup EXIT
           docker run -d --name traffic-ci -p 5000:5000 \
             -e TRAFFIC_ADMIN_PASSWORD='ChangeMe!123' \
             -e TRAFFIC_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
             smart-traffic:ci
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:5000/healthz >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:5000/readyz >/dev/null; then break; fi
             sleep 2
           done
-          curl -fsS http://127.0.0.1:5000/healthz
-          docker logs traffic-ci
-          docker rm -f traffic-ci
+          curl -fsS http://127.0.0.1:5000/readyz
