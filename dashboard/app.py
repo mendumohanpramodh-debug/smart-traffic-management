@@ -58,6 +58,7 @@ from core.security import (
     validate_csrf,
 )
 from dashboard.jobs import JobManager
+from dashboard.metrics_routes import metrics_bp
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
@@ -341,39 +342,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             200 if ready else 503,
         )
 
-    @app.route("/metrics")
-    @api_auth
-    def metrics():
-        stats = system.stats()
-        worker_status = worker.status()
-        summary = system.db.summary()
-        lines = [
-            "# HELP traffic_vehicles_current Vehicles in the current frame",
-            "# TYPE traffic_vehicles_current gauge",
-            f"traffic_vehicles_current {stats.get('current_vehicles', 0)}",
-            "# HELP traffic_vehicles_unique Unique tracked vehicles since start",
-            "# TYPE traffic_vehicles_unique counter",
-            f"traffic_vehicles_unique {stats.get('unique_vehicles', 0)}",
-            "# HELP traffic_violations_total Violations since start",
-            "# TYPE traffic_violations_total counter",
-            f"traffic_violations_total {stats.get('total_violations', 0)}",
-            "# HELP traffic_signal_changes_total Signal phase changes since start",
-            "# TYPE traffic_signal_changes_total counter",
-            f"traffic_signal_changes_total {stats.get('signal_changes', 0)}",
-            "# HELP traffic_fps Processing throughput",
-            "# TYPE traffic_fps gauge",
-            f"traffic_fps {stats.get('fps', 0)}",
-            "# HELP traffic_worker_up Live worker state",
-            "# TYPE traffic_worker_up gauge",
-            f"traffic_worker_up {1 if worker_status.get('running') else 0}",
-            "# HELP traffic_violations_24h Violations recorded in the last 24h",
-            "# TYPE traffic_violations_24h gauge",
-            f"traffic_violations_24h {summary.get('violations', 0)}",
-            "# HELP traffic_uptime_seconds Dashboard uptime",
-            "# TYPE traffic_uptime_seconds gauge",
-            f"traffic_uptime_seconds {round(time.time() - app.extensions['traffic']['started_at'], 1)}",
-        ]
-        return Response("\n".join(lines) + "\n", mimetype="text/plain; version=0.0.4")
+    app.register_blueprint(metrics_bp)
 
     # ------------------------------------------------------------------
     @app.route("/api/status")
