@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from shapely.geometry import Point, Polygon
-from shapely.prepared import prep
+
+from .geometry import PreparedPolygonCache, scale_region
 
 logger = logging.getLogger("traffic.violations")
 
@@ -31,7 +32,8 @@ class ViolationDetector:
         self.cooldown = float(violations.get("cooldown_seconds", 8))
         self.min_confidence = float(violations.get("min_confidence", 0.4))
         self._last_seen: dict[str, float] = {}
-        self._poly_cache: dict[tuple[str, int, int], object | None] = {}
+        self._prepared_polys = PreparedPolygonCache()
+        self._poly_cache = self._prepared_polys.entries
 
     def _to_pixels(self, value: float, height: int) -> float:
         return value * height if 0 <= value <= 1 else value
@@ -140,25 +142,18 @@ class ViolationDetector:
         }
 
     def _prepared_polygon(self, region_name: str, region, width: int, height: int):
-        key = (region_name, width, height)
-        if key in self._poly_cache:
-            return self._poly_cache[key]
-        poly = self._polygon(region, width, height)
-        prepared = prep(poly) if poly is not None else None
-        self._poly_cache[key] = prepared
-        return prepared
+        return self._prepared_polys.get(
+            region_name,
+            region,
+            width,
+            height,
+            polygon_builder=self._polygon,
+        )
 
     def _polygon(self, region, width: int, height: int):
         if not region or len(region) < 3:
             return None
-
-        normalized = all(0 <= float(v) <= 1 for point in region for v in point)
-        points = (
-            [(float(x) * width, float(y) * height) for x, y in region]
-            if normalized
-            else [(float(x), float(y)) for x, y in region]
-        )
-        return Polygon(points)
+        return Polygon(scale_region(region, width, height))
 
     # ------------------------------------------------------------------
     def draw_violations(self, frame, violations: dict):
