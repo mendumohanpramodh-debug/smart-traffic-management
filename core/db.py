@@ -99,6 +99,101 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS hourly_lane_metrics (
+    hour_ts TEXT NOT NULL,
+    lane_id TEXT NOT NULL,
+    vehicle_count_sum INTEGER NOT NULL DEFAULT 0,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour_ts, lane_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly_violations (
+    hour_ts TEXT NOT NULL,
+    type TEXT NOT NULL,
+    violation_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour_ts, type)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly_signal_events (
+    hour_ts TEXT PRIMARY KEY,
+    event_count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly_uploads (
+    hour_ts TEXT PRIMARY KEY,
+    upload_count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS trg_violations_after_update
+AFTER UPDATE OF ts, type ON violations
+WHEN OLD.ts != NEW.ts OR OLD.type != NEW.type
+BEGIN
+    UPDATE hourly_violations
+    SET violation_count = violation_count - 1
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND type = OLD.type;
+    DELETE FROM hourly_violations
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND type = OLD.type
+      AND violation_count <= 0;
+    INSERT INTO hourly_violations (hour_ts, type, violation_count)
+    VALUES (substr(NEW.ts, 1, 13) || ':00:00+00:00', NEW.type, 1)
+    ON CONFLICT(hour_ts, type) DO UPDATE
+    SET violation_count = violation_count + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_signal_events_after_update
+AFTER UPDATE OF ts ON signal_events
+WHEN OLD.ts != NEW.ts
+BEGIN
+    UPDATE hourly_signal_events
+    SET event_count = event_count - 1
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00';
+    DELETE FROM hourly_signal_events
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND event_count <= 0;
+    INSERT INTO hourly_signal_events (hour_ts, event_count)
+    VALUES (substr(NEW.ts, 1, 13) || ':00:00+00:00', 1)
+    ON CONFLICT(hour_ts) DO UPDATE
+    SET event_count = event_count + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_uploads_after_update
+AFTER UPDATE OF ts ON uploads
+WHEN OLD.ts != NEW.ts
+BEGIN
+    UPDATE hourly_uploads
+    SET upload_count = upload_count - 1
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00';
+    DELETE FROM hourly_uploads
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND upload_count <= 0;
+    INSERT INTO hourly_uploads (hour_ts, upload_count)
+    VALUES (substr(NEW.ts, 1, 13) || ':00:00+00:00', 1)
+    ON CONFLICT(hour_ts) DO UPDATE
+    SET upload_count = upload_count + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_lane_metrics_after_update
+AFTER UPDATE OF ts, lane_id, vehicle_count ON lane_metrics
+WHEN OLD.ts != NEW.ts OR OLD.lane_id != NEW.lane_id OR OLD.vehicle_count != NEW.vehicle_count
+BEGIN
+    UPDATE hourly_lane_metrics
+    SET vehicle_count_sum = vehicle_count_sum - OLD.vehicle_count,
+        sample_count = sample_count - 1
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND lane_id = OLD.lane_id;
+    DELETE FROM hourly_lane_metrics
+    WHERE hour_ts = substr(OLD.ts, 1, 13) || ':00:00+00:00'
+      AND lane_id = OLD.lane_id
+      AND sample_count <= 0;
+    INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count)
+    VALUES (substr(NEW.ts, 1, 13) || ':00:00+00:00', NEW.lane_id, NEW.vehicle_count, 1)
+    ON CONFLICT(hour_ts, lane_id) DO UPDATE
+    SET vehicle_count_sum = vehicle_count_sum + excluded.vehicle_count_sum,
+        sample_count = sample_count + excluded.sample_count;
+END;
 """
 
 
@@ -108,6 +203,15 @@ def _hash_session_id(session_id: str) -> str:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _hour_bucket(ts: str) -> str:
+    return f"{ts[:13]}:00:00+00:00"
+
+
+def _next_hour_bucket(ts: str) -> str:
+    dt = datetime.fromisoformat(_hour_bucket(ts)) + timedelta(hours=1)
+    return dt.isoformat(timespec="seconds")
 
 
 class _ManagedConnection:
@@ -195,6 +299,81 @@ class Database:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            self._backfill_rollups(conn)
+
+    def _backfill_rollups(self, conn: sqlite3.Connection) -> None:
+        """Idempotently populate hourly rollup tables when upgrading an existing DB."""
+        if (
+            conn.execute("SELECT 1 FROM hourly_lane_metrics LIMIT 1").fetchone() is None
+            and conn.execute("SELECT 1 FROM lane_metrics LIMIT 1").fetchone() is not None
+        ):
+            conn.execute(
+                "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, lane_id, "
+                "SUM(vehicle_count), COUNT(*) "
+                "FROM lane_metrics GROUP BY hour_ts, lane_id "
+                "ON CONFLICT(hour_ts, lane_id) DO NOTHING"
+            )
+        if (
+            conn.execute("SELECT 1 FROM hourly_violations LIMIT 1").fetchone() is None
+            and conn.execute("SELECT 1 FROM violations LIMIT 1").fetchone() is not None
+        ):
+            conn.execute(
+                "INSERT INTO hourly_violations (hour_ts, type, violation_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, type, COUNT(*) "
+                "FROM violations GROUP BY hour_ts, type "
+                "ON CONFLICT(hour_ts, type) DO NOTHING"
+            )
+        if (
+            conn.execute("SELECT 1 FROM hourly_signal_events LIMIT 1").fetchone() is None
+            and conn.execute("SELECT 1 FROM signal_events LIMIT 1").fetchone() is not None
+        ):
+            conn.execute(
+                "INSERT INTO hourly_signal_events (hour_ts, event_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, COUNT(*) "
+                "FROM signal_events GROUP BY hour_ts "
+                "ON CONFLICT(hour_ts) DO NOTHING"
+            )
+        if (
+            conn.execute("SELECT 1 FROM hourly_uploads LIMIT 1").fetchone() is None
+            and conn.execute("SELECT 1 FROM uploads LIMIT 1").fetchone() is not None
+        ):
+            conn.execute(
+                "INSERT INTO hourly_uploads (hour_ts, upload_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, COUNT(*) "
+                "FROM uploads GROUP BY hour_ts "
+                "ON CONFLICT(hour_ts) DO NOTHING"
+            )
+
+    def rebuild_rollups(self) -> None:
+        """Atomically rebuild all hourly rollup tables from raw rows."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM hourly_lane_metrics")
+            conn.execute(
+                "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, lane_id, "
+                "SUM(vehicle_count), COUNT(*) "
+                "FROM lane_metrics GROUP BY hour_ts, lane_id"
+            )
+            conn.execute("DELETE FROM hourly_violations")
+            conn.execute(
+                "INSERT INTO hourly_violations (hour_ts, type, violation_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, type, COUNT(*) "
+                "FROM violations GROUP BY hour_ts, type"
+            )
+            conn.execute("DELETE FROM hourly_signal_events")
+            conn.execute(
+                "INSERT INTO hourly_signal_events (hour_ts, event_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, COUNT(*) "
+                "FROM signal_events GROUP BY hour_ts"
+            )
+            conn.execute("DELETE FROM hourly_uploads")
+            conn.execute(
+                "INSERT INTO hourly_uploads (hour_ts, upload_count) "
+                "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, COUNT(*) "
+                "FROM uploads GROUP BY hour_ts"
+            )
+        self._invalidate_summary_cache()
 
     def _invalidate_summary_cache(self) -> None:
         with self._cache_lock:
@@ -222,12 +401,14 @@ class Database:
         snapshot: str | None = None,
         camera_id: str = "cam-1",
     ) -> int:
+        ts = utc_now()
+        hour_ts = _hour_bucket(ts)
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO violations (ts, camera_id, lane_id, type, vehicle_class, "
                 "confidence, bbox, details, snapshot) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
-                    utc_now(),
+                    ts,
                     camera_id,
                     lane_id,
                     violation_type,
@@ -237,6 +418,11 @@ class Database:
                     json.dumps(details or {}),
                     snapshot,
                 ),
+            )
+            conn.execute(
+                "INSERT INTO hourly_violations (hour_ts, type, violation_count) VALUES (?, ?, 1) "
+                "ON CONFLICT(hour_ts, type) DO UPDATE SET violation_count = violation_count + 1",
+                (hour_ts, violation_type),
             )
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
@@ -251,11 +437,18 @@ class Database:
         reason: str = "",
         duration: float | None = None,
     ) -> None:
+        ts = utc_now()
+        hour_ts = _hour_bucket(ts)
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO signal_events (ts, lane_id, previous_state, new_state, reason, duration) "
                 "VALUES (?,?,?,?,?,?)",
-                (utc_now(), lane_id, previous_state, new_state, reason, duration),
+                (ts, lane_id, previous_state, new_state, reason, duration),
+            )
+            conn.execute(
+                "INSERT INTO hourly_signal_events (hour_ts, event_count) VALUES (?, 1) "
+                "ON CONFLICT(hour_ts) DO UPDATE SET event_count = event_count + 1",
+                (hour_ts,),
             )
         self._invalidate_summary_cache()
 
@@ -264,10 +457,20 @@ class Database:
         rows = [(ts, lane, int(count), levels.get(lane, "")) for lane, count in lane_counts.items()]
         if not rows:
             return
+        hour_ts = _hour_bucket(ts)
+        rollup_rows = [(hour_ts, lane, int(count)) for lane, count in lane_counts.items()]
         with self._connect() as conn:
             conn.executemany(
                 "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
                 rows,
+            )
+            conn.executemany(
+                "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
+                "VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(hour_ts, lane_id) DO UPDATE SET "
+                "vehicle_count_sum = vehicle_count_sum + excluded.vehicle_count_sum, "
+                "sample_count = sample_count + excluded.sample_count",
+                rollup_rows,
             )
         self._invalidate_summary_cache()
 
@@ -281,10 +484,17 @@ class Database:
     def log_upload(self, **kwargs: Any) -> int:
         fields = ("filename", "original_name", "frames", "detections", "violations", "output_path", "username")
         values = [kwargs.get(f) for f in fields]
+        ts = utc_now()
+        hour_ts = _hour_bucket(ts)
         with self._connect() as conn:
             cur = conn.execute(
                 f"INSERT INTO uploads (ts, {', '.join(fields)}) VALUES (?, {', '.join('?' for _ in fields)})",
-                [utc_now(), *values],
+                [ts, *values],
+            )
+            conn.execute(
+                "INSERT INTO hourly_uploads (hour_ts, upload_count) VALUES (?, 1) "
+                "ON CONFLICT(hour_ts) DO UPDATE SET upload_count = upload_count + 1",
+                (hour_ts,),
             )
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
@@ -426,27 +636,94 @@ class Database:
                 return _copy_summary(cached[1])
             version = self._summary_cache_version
 
-        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
-        with self._connect() as conn:
-            signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
-            uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
-            by_type = conn.execute(
-                "SELECT type, COUNT(*) AS n FROM violations WHERE ts>=? GROUP BY type ORDER BY n DESC",
-                (since,),
-            ).fetchall()
-            by_lane = conn.execute(
-                "SELECT lane_id, AVG(vehicle_count) AS avg_count FROM lane_metrics WHERE ts>=? GROUP BY lane_id",
-                (since,),
-            ).fetchall()
+        since_dt = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=hours)
+        since = since_dt.isoformat(timespec="seconds")
+        has_partial_hour = since_dt.minute != 0 or since_dt.second != 0
+        if has_partial_hour:
+            first_full_hour = (
+                since_dt.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            ).isoformat(timespec="seconds")
+        else:
+            first_full_hour = since
 
-        violations_by_type = {r["type"]: r["n"] for r in by_type}
+        with self._connect() as conn:
+            signals = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(event_count), 0) FROM hourly_signal_events WHERE hour_ts >= ?",
+                    (first_full_hour,),
+                ).fetchone()[0]
+            )
+            uploads = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(upload_count), 0) FROM hourly_uploads WHERE hour_ts >= ?",
+                    (first_full_hour,),
+                ).fetchone()[0]
+            )
+            violation_counts: dict[str, int] = {}
+            for row in conn.execute(
+                "SELECT type, SUM(violation_count) AS n FROM hourly_violations "
+                "WHERE hour_ts >= ? GROUP BY type",
+                (first_full_hour,),
+            ).fetchall():
+                violation_counts[row["type"]] = int(row["n"])
+
+            lane_totals: dict[str, list[int]] = {}
+            for row in conn.execute(
+                "SELECT lane_id, SUM(vehicle_count_sum) AS total_count, SUM(sample_count) AS n "
+                "FROM hourly_lane_metrics WHERE hour_ts >= ? GROUP BY lane_id",
+                (first_full_hour,),
+            ).fetchall():
+                lane_totals[row["lane_id"]] = [int(row["total_count"]), int(row["n"])]
+
+            if has_partial_hour:
+                signals += int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM signal_events WHERE ts >= ? AND ts < ?",
+                        (since, first_full_hour),
+                    ).fetchone()[0]
+                )
+                uploads += int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM uploads WHERE ts >= ? AND ts < ?",
+                        (since, first_full_hour),
+                    ).fetchone()[0]
+                )
+                for row in conn.execute(
+                    "SELECT type, COUNT(*) AS n FROM violations WHERE ts >= ? AND ts < ? GROUP BY type",
+                    (since, first_full_hour),
+                ).fetchall():
+                    violation_counts[row["type"]] = violation_counts.get(row["type"], 0) + int(row["n"])
+
+                for row in conn.execute(
+                    "SELECT lane_id, SUM(vehicle_count) AS total_count, COUNT(*) AS n "
+                    "FROM lane_metrics WHERE ts >= ? AND ts < ? GROUP BY lane_id",
+                    (since, first_full_hour),
+                ).fetchall():
+                    lane_id = row["lane_id"]
+                    if lane_id in lane_totals:
+                        lane_totals[lane_id][0] += int(row["total_count"])
+                        lane_totals[lane_id][1] += int(row["n"])
+                    else:
+                        lane_totals[lane_id] = [int(row["total_count"]), int(row["n"])]
+
+        violations_by_type = dict(
+            sorted(
+                ((vtype, count) for vtype, count in violation_counts.items() if count > 0),
+                key=lambda item: (-item[1], item[0]),
+            )
+        )
+        average_lane_counts = {
+            lane_id: round(total_count / sample_count, 2)
+            for lane_id, (total_count, sample_count) in lane_totals.items()
+            if sample_count > 0
+        }
         result = {
             "window_hours": hours,
             "violations": sum(violations_by_type.values()),
             "signal_changes": signals,
             "uploads": uploads,
             "violations_by_type": violations_by_type,
-            "average_lane_counts": {r["lane_id"]: round(r["avg_count"] or 0, 2) for r in by_lane},
+            "average_lane_counts": average_lane_counts,
         }
 
         if self._summary_cache_ttl > 0:
@@ -458,12 +735,47 @@ class Database:
 
     def purge_older_than(self, days: int = 90) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        cutoff_hour = _hour_bucket(cutoff)
+        next_cutoff_hour = _next_hour_bucket(cutoff)
         now = utc_now()
         removed = 0
         with self._connect() as conn:
             for table in ("violations", "signal_events", "lane_metrics", "audit_log", "uploads"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
+
+            conn.execute("DELETE FROM hourly_violations WHERE hour_ts < ?", (cutoff_hour,))
+            conn.execute("DELETE FROM hourly_signal_events WHERE hour_ts < ?", (cutoff_hour,))
+            conn.execute("DELETE FROM hourly_lane_metrics WHERE hour_ts < ?", (cutoff_hour,))
+            conn.execute("DELETE FROM hourly_uploads WHERE hour_ts < ?", (cutoff_hour,))
+
+            if cutoff != cutoff_hour:
+                conn.execute("DELETE FROM hourly_violations WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "INSERT INTO hourly_violations (hour_ts, type, violation_count) "
+                    "SELECT ?, type, COUNT(*) FROM violations WHERE ts >= ? AND ts < ? GROUP BY type",
+                    (cutoff_hour, cutoff_hour, next_cutoff_hour),
+                )
+                conn.execute("DELETE FROM hourly_signal_events WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "INSERT INTO hourly_signal_events (hour_ts, event_count) "
+                    "SELECT ?, COUNT(*) FROM signal_events WHERE ts >= ? AND ts < ? HAVING COUNT(*) > 0",
+                    (cutoff_hour, cutoff_hour, next_cutoff_hour),
+                )
+                conn.execute("DELETE FROM hourly_lane_metrics WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
+                    "SELECT ?, lane_id, SUM(vehicle_count), COUNT(*) "
+                    "FROM lane_metrics WHERE ts >= ? AND ts < ? GROUP BY lane_id",
+                    (cutoff_hour, cutoff_hour, next_cutoff_hour),
+                )
+                conn.execute("DELETE FROM hourly_uploads WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "INSERT INTO hourly_uploads (hour_ts, upload_count) "
+                    "SELECT ?, COUNT(*) FROM uploads WHERE ts >= ? AND ts < ? HAVING COUNT(*) > 0",
+                    (cutoff_hour, cutoff_hour, next_cutoff_hour),
+                )
+
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             removed += cur.rowcount
         self._invalidate_summary_cache()
