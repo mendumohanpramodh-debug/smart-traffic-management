@@ -1,0 +1,19 @@
+apiVersion: v2
+name: smart-traffic
+description: Production-grade Kubernetes Helm chart for Smart Traffic Management
+type: application
+version: 0.1.0
+appVersion: "2.0.0"
+kubeVersion: ">=1.24.0-0"
+home: https://github.com/mendumohanpramodh-debug/smart-traffic-management
+sources:
+  - https://github.com/mendumohanpramodh-debug/smart-traffic-management
+keywords:
+  - smart-traffic
+  - computer-vision
+  - yolo
+  - traffic-management
+  - flask
+maintainers:
+  - name: Smart Traffic Management Maintainers
+    url: https://github.com/mendumohanpramodh-debug/smart-traffic-management
