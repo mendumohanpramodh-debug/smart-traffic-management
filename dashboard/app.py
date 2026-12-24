@@ -59,6 +59,7 @@ from core.security import (
     validate_csrf,
 )
 from dashboard.jobs import JobManager, JobQueueFullError
+from dashboard.query_routes import query_bp
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
@@ -271,6 +272,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "stream_semaphore": stream_semaphore,
         "started_at": time.time(),
     }
+
+    app.register_blueprint(query_bp)
 
     if worker_enabled:
         worker.start()
