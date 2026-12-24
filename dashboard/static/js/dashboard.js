@@ -29,7 +29,12 @@
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
     auditBody: document.getElementById("audit-body"),
+    toggleLive: document.getElementById("toggle-live-updates"),
+    liveBadge: document.getElementById("live-badge"),
+    liveFeed: document.getElementById("live-feed"),
   };
+
+  let isPaused = false;
 
   const cards = {};
   const densityRows = {};
@@ -209,10 +214,12 @@
       const stats = await T.fetchJSON("/api/stats?compact=1");
       const worker = stats.worker || {};
       const nextConnectionState = worker.running ? "live" : "worker stopped";
-      if (el.statusDot) {
-        el.statusDot.className = "dot " + (worker.running ? "live" : "down");
+      if (!isPaused) {
+        if (el.statusDot) {
+          el.statusDot.className = "dot " + (worker.running ? "live" : "down");
+        }
+        if (el.statusText) el.statusText.textContent = nextConnectionState;
       }
-      if (el.statusText) el.statusText.textContent = nextConnectionState;
       if (nextConnectionState !== prevConnectionState) {
         if (nextConnectionState === "worker stopped") {
           T.announce("Live telemetry stopped: worker stopped.", "assertive");
@@ -235,8 +242,10 @@
       updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
-      if (el.statusDot) el.statusDot.className = "dot down";
-      if (el.statusText) el.statusText.textContent = "connection lost";
+      if (!isPaused) {
+        if (el.statusDot) el.statusDot.className = "dot down";
+        if (el.statusText) el.statusText.textContent = "connection lost";
+      }
       if (prevConnectionState !== "connection lost") {
         prevConnectionState = "connection lost";
         T.announce("Connection to live traffic API lost.", "assertive");
@@ -280,12 +289,12 @@
 
     function schedule() {
       clearTimer();
-      if (document.hidden) return;
+      if (document.hidden || isPaused) return;
       timerId = setTimeout(tick, intervalMs);
     }
 
-    async function tick() {
-      if (document.hidden) return;
+    async function tick(force) {
+      if (document.hidden || (isPaused && !force)) return;
       if (inFlight) {
         rerun = true;
         return;
@@ -296,7 +305,7 @@
         await fn();
       } finally {
         inFlight = false;
-        if (rerun && !document.hidden) {
+        if (rerun && !document.hidden && !isPaused) {
           rerun = false;
           tick();
         } else {
@@ -308,17 +317,17 @@
 
     return {
       start: function () {
-        if (!document.hidden) tick();
+        if (!document.hidden && !isPaused) tick();
       },
       pause: function () {
         rerun = false;
         clearTimer();
       },
       resume: function () {
-        if (!document.hidden) tick();
+        if (!document.hidden && !isPaused) tick();
       },
       trigger: function () {
-        return tick();
+        return tick(true);
       },
     };
   }
@@ -337,10 +346,57 @@
     pollers.push(createPoller(refreshAudit, 5000));
   }
 
+  function setPaused(paused) {
+    isPaused = Boolean(paused);
+    if (el.toggleLive) {
+      el.toggleLive.setAttribute("aria-pressed", isPaused ? "true" : "false");
+    }
+    if (isPaused) {
+      pollers.forEach(function (p) { p.pause(); });
+      if (el.statusDot) el.statusDot.className = "dot paused";
+      if (el.statusText) el.statusText.textContent = "paused";
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "PAUSED";
+        el.liveBadge.className = "badge badge-paused";
+      }
+      if (el.liveFeed) {
+        const snapshotUrl = el.liveFeed.dataset.snapshotUrl || "/snapshot.jpg";
+        el.liveFeed.alt = "Live traffic feed (paused)";
+        el.liveFeed.src = snapshotUrl + "?t=" + Date.now();
+      }
+    } else {
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "LIVE";
+        el.liveBadge.className = "badge badge-live";
+      }
+      if (el.liveFeed) {
+        const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl;
+      }
+      pollers.forEach(function (p) { p.resume(); });
+    }
+  }
+
+  if (el.liveFeed) {
+    el.liveFeed.addEventListener("error", function () {
+      if (isPaused) {
+        el.liveFeed.removeAttribute("src");
+        el.liveFeed.alt = "Live traffic feed paused (no snapshot available)";
+      }
+    });
+  }
+
+  if (el.toggleLive) {
+    el.toggleLive.addEventListener("click", function () {
+      setPaused(!isPaused);
+    });
+  }
+
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) {
       pollers.forEach(function (p) { p.pause(); });
-    } else {
+    } else if (!isPaused) {
       pollers.forEach(function (p) { p.resume(); });
     }
   });
