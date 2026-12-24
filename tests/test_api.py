@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import http.cookiejar
 import io
+import json
 import re
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from werkzeug.serving import make_server
 
 from core.security import hash_password
 from tests.conftest import login, page_csrf
@@ -238,3 +246,153 @@ def test_upload_processes_video_and_serves_output(admin_client, tiny_video, app)
 def test_output_path_traversal_is_blocked(admin_client):
     assert admin_client.get("/output/../../config/system_config.json").status_code == 404
     assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
+
+
+def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
+    system = app.extensions["traffic"]["system"]
+    system.set_latest_jpeg(b"frame-1")
+
+    response = admin_client.get("/stream", buffered=False)
+    assert response.status_code == 200
+    assert response.mimetype == "multipart/x-mixed-replace"
+
+    chunks: list[bytes] = []
+    chunk_event = threading.Event()
+    stop_event = threading.Event()
+    iterator = iter(response.response)
+
+    def reader() -> None:
+        try:
+            for chunk in iterator:
+                if stop_event.is_set():
+                    break
+                chunks.append(chunk)
+                chunk_event.set()
+        finally:
+            response.close()
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        assert chunk_event.wait(timeout=1.0), "expected initial frame"
+        assert len(chunks) == 1
+        assert b"frame-1" in chunks[0]
+
+        # Pause for 1s without publishing a new frame: 0 duplicate chunks should be yielded.
+        chunk_event.clear()
+        time.sleep(1.05)
+        assert len(chunks) == 1
+
+        # set_latest_jpeg(None) updates the field without yielding empty chunks.
+        system.set_latest_jpeg(None)
+        assert system.latest_frame_jpeg is None
+        time.sleep(0.1)
+        assert len(chunks) == 1
+
+        # Publishing a new unique frame wakes the stream and yields exactly one chunk.
+        chunk_event.clear()
+        system.set_latest_jpeg(b"frame-2")
+        assert chunk_event.wait(timeout=1.0), "expected second frame"
+        time.sleep(0.1)
+        assert len(chunks) == 2
+        assert b"frame-2" in chunks[1]
+    finally:
+        stop_event.set()
+        system.set_latest_jpeg(b"frame-close")
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+
+
+def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
+    system = app.extensions["traffic"]["system"]
+    limit = app.extensions["traffic"]["max_stream_clients"]
+    assert limit == 6
+    system.set_latest_jpeg(b"frame-cap")
+
+    opened = []
+    try:
+        for _ in range(limit):
+            resp = admin_client.get("/stream", buffered=False)
+            assert resp.status_code == 200
+            opened.append(resp)
+
+        # One more stream beyond the cap must be rejected with 503 + Retry-After.
+        rejected = admin_client.get("/stream", buffered=False)
+        assert rejected.status_code == 503
+        assert rejected.headers.get("Retry-After")
+        rejected.close()
+
+        # Closing an un-iterated stream releases its slot via call_on_close.
+        opened.pop().close()
+        reopened = admin_client.get("/stream", buffered=False)
+        assert reopened.status_code == 200
+        # Iterating one chunk then closing exercises both finally and call_on_close idempotently.
+        assert b"frame-cap" in next(iter(reopened.response))
+        reopened.close()
+
+        # Slot must be available again after idempotent close.
+        reopened_again = admin_client.get("/stream", buffered=False)
+        assert reopened_again.status_code == 200
+        opened.append(reopened_again)
+    finally:
+        for resp in opened:
+            resp.close()
+
+
+def test_healthz_stays_responsive_at_max_stream_concurrency(app):
+    system = app.extensions["traffic"]["system"]
+    limit = app.extensions["traffic"]["max_stream_clients"]
+    system.set_latest_jpeg(b"frame-live")
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+    streams = []
+    try:
+        # Authenticate over HTTP so /stream accepts the session cookie.
+        login_html = opener.open(f"{base_url}/login", timeout=5).read().decode("utf-8")
+        token = re.search(r'name="csrf_token" value="([^"]+)"', login_html).group(1)
+        form = urllib.parse.urlencode(
+            {"username": "admin", "password": "ChangeMe!123", "csrf_token": token}
+        ).encode("utf-8")
+        opener.open(urllib.request.Request(f"{base_url}/login", data=form), timeout=5).read()
+
+        # Hold all max_stream_clients slots open concurrently.
+        for _ in range(limit):
+            conn = opener.open(f"{base_url}/stream", timeout=5)
+            assert conn.status == 200
+            first_bytes = conn.read(len(b"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-live\r\n"))
+            assert b"frame-live" in first_bytes
+            streams.append(conn)
+
+        # Next /stream request must fail fast with 503 + Retry-After.
+        try:
+            opener.open(f"{base_url}/stream", timeout=5)
+            raise AssertionError("expected HTTP 503 when all stream slots are occupied")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+            assert exc.headers.get("Retry-After")
+            exc.close()
+
+        # /healthz must remain responsive (< 50 ms) while all stream slots are active.
+        started = time.perf_counter()
+        with urllib.request.urlopen(f"{base_url}/healthz", timeout=2) as health_resp:
+            elapsed = time.perf_counter() - started
+            assert health_resp.status == 200
+            payload = json.loads(health_resp.read().decode("utf-8"))
+            assert payload["status"] == "ok"
+        assert elapsed < 0.05, f"/healthz took {elapsed * 1000:.1f} ms (>= 50 ms)"
+    finally:
+        for conn in streams:
+            conn.close()
+        system.set_latest_jpeg(b"frame-shutdown")
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=2.0)
+
