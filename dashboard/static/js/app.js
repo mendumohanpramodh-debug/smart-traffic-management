@@ -32,5 +32,29 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  window.Traffic = { csrf: csrf, fetchJSON: fetchJSON, esc: esc, time: time };
+  const lastAnnounced = { polite: "", assertive: "" };
+  const announceTimers = { polite: null, assertive: null };
+
+  function announce(message, priority, options) {
+    const text = String(message == null ? "" : message).trim();
+    if (!text) return;
+    const level = priority === "assertive" ? "assertive" : "polite";
+    const force = Boolean(options === true || (options && options.force));
+    const region = document.getElementById(
+      level === "assertive" ? "live-region-assertive" : "live-region-polite"
+    );
+    if (!region) return;
+    if (!force && lastAnnounced[level] === text) return;
+    lastAnnounced[level] = text;
+    if (announceTimers[level] !== null) {
+      clearTimeout(announceTimers[level]);
+    }
+    region.textContent = "";
+    announceTimers[level] = setTimeout(function () {
+      region.textContent = text;
+      announceTimers[level] = null;
+    }, 30);
+  }
+
+  window.Traffic = { csrf: csrf, fetchJSON: fetchJSON, esc: esc, time: time, announce: announce };
 })();

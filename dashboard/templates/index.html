@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% from "_alerts.html" import alert %}
 {% block title %}Live · {{ app_name }}{% endblock %}
 {% block content %}
 <section class="statusbar">
   <div class="status-item">
     <span id="status-dot" class="dot"></span>
-    <strong id="status-text">connecting…</strong>
+    <strong id="status-text" role="status" aria-live="off">connecting…</strong>
   </div>
   <div class="status-item"><span class="muted">Detector</span> <span id="detector-name">{{ detector.name or 'unavailable' }}</span></div>
   <div class="status-item"><span class="muted">Source</span> <span id="worker-source">{{ worker.source }}</span></div>
@@ -14,14 +15,14 @@
 </section>
 
 {% if request.args.get('password') == 'changed' %}
-<div class="alert alert-success">Password changed.</div>
+{{ alert('Password changed.', 'success') }}
 {% elif request.args.get('password') == 'wrong' %}
-<div class="alert alert-error">Current password is incorrect.</div>
+{{ alert('Current password is incorrect.', 'error') }}
 {% elif request.args.get('password') == 'invalid' %}
-<div class="alert alert-error">New password must be at least 10 characters and match the confirmation.</div>
+{{ alert('New password must be at least 10 characters and match the confirmation.', 'error') }}
 {% endif %}
 
-<div id="emergency-banner" class="banner hidden">
+<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
