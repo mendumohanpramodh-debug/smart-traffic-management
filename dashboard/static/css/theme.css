@@ -1,0 +1,135 @@
+/* Zero-CDN semantic Dark/Light theme tokens and toggle styles for the
+ * Smart Traffic Management command-center dashboard.
+ *
+ * All foreground, accent, status, and focus tokens are calibrated to meet
+ * WCAG 2.2 AA contrast ratios (>= 4.5:1 for normal text against all surface
+ * backgrounds) in both dark and light themes.
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-primary: #0b1220;
+  --bg-surface: #131f35;
+  --bg-elevated: #17243d;
+  --text-primary: #e6edf7;
+  --text-muted: #94a9c9;
+  --border-subtle: #647ea6;
+  --accent-primary: #2dd4bf;
+  --status-green: #4ade80;
+  --status-yellow: #fbbf24;
+  --status-red: #f87171;
+  --focus-ring: #2dd4bf;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-primary: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --border-subtle: #64748b;
+  --accent-primary: #0f766e;
+  --status-green: #15803d;
+  --status-yellow: #92400e;
+  --status-red: #b91c1c;
+  --focus-ring: #0f766e;
+}
+
+/* Theme toggle button */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.25rem;
+  min-width: 2.25rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5625rem;
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.12s ease;
+}
+
+.theme-toggle:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.theme-toggle:active {
+  transform: translateY(1px);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--bg-primary);
+}
+
+.theme-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.theme-toggle__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  color: var(--accent-primary);
+  transition: transform 0.2s ease, opacity 0.18s ease;
+}
+
+.theme-toggle__icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Dark theme (default): show sun icon to indicate switching to light mode */
+.theme-toggle__icon--sun {
+  display: inline-flex;
+}
+
+.theme-toggle__icon--moon {
+  display: none;
+}
+
+/* Light theme: show moon icon to indicate switching to dark mode */
+[data-theme="light"] .theme-toggle__icon--sun {
+  display: none;
+}
+
+[data-theme="light"] .theme-toggle__icon--moon {
+  display: inline-flex;
+}
+
+.theme-toggle__label {
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle,
+  .theme-toggle__icon {
+    transition: none;
+    animation: none;
+  }
+
+  .theme-toggle:active {
+    transform: none;
+  }
+}
