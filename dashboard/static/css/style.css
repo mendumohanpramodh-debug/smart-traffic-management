@@ -246,12 +246,37 @@ h2 { font-size: 1.02rem; }
 .dropzone input:focus-visible { outline: none; box-shadow: none; }
 .drop-icon { font-size: 1.6rem; color: var(--accent); }
 .upload-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
-.progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 14px; }
+.progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 14px; position: relative; }
 .progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
+.progress.progress-indeterminate .progress-bar {
+  width: 35%;
+  animation: progress-indeterminate 1.4s ease-in-out infinite;
+  transition: none;
+}
+@keyframes progress-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress.progress-indeterminate .progress-bar {
+    width: 100%;
+    animation: none;
+    opacity: .65;
+  }
+}
 .panel > p:first-child { margin-top: 0; }
 .result { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
 .result h2 { margin-bottom: 12px; }
 .result .btn { margin-top: 14px; }
+.job-row-clickable { cursor: pointer; }
+.job-row-clickable:hover td { background: rgba(45, 212, 191, .05); }
+.job-clip { display: flex; flex-direction: column; gap: 2px; }
+.job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.badge-done, .badge-running, .badge-queued, .badge-error { display: inline-block; white-space: nowrap; }
+.badge-done { background: rgba(34, 197, 94, .16); border-color: #166534; color: #86efac; }
+.badge-running { background: rgba(56, 189, 248, .16); border-color: #0369a1; color: #7dd3fc; }
+.badge-queued { background: rgba(245, 158, 11, .16); border-color: #92400e; color: #fcd34d; }
+.badge-error { background: rgba(239, 68, 68, .16); border-color: #7f1d1d; color: #fca5a5; }
 
 .center-panel { text-align: center; padding: 60px 20px; }
 .error-code { font-size: 4rem; color: var(--accent); }

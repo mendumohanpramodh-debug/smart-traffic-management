@@ -161,7 +161,17 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
 
     _assert_shared_shell(parsed)
     _assert_sequential_headings(parsed.headings)
-    assert parsed.headings == [(1, "Analyse a recorded video"), (2, "Analysis complete")]
+    assert parsed.headings == [
+        (1, "Analyse a recorded video"),
+        (2, "Analysis complete"),
+        (2, "Recent analyses"),
+    ]
+
+    assert len(parsed.tables) == 1
+    assert parsed.tables[0]["caption"] == "Recent video analyses"
+    assert "sr-only" in (parsed.tables[0]["caption_class"] or "").split()
+    assert len(parsed.tables[0]["ths"]) == 4
+    assert all(th.get("scope") == "col" for th in parsed.tables[0]["ths"])
 
     by_text = {link["text"]: link for link in parsed.nav_links}
     assert by_text["Live"]["aria-current"] is None

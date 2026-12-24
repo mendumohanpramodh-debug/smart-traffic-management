@@ -11,11 +11,13 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import cv2
 
@@ -282,6 +284,7 @@ class SmartTrafficManagementSystem:
         *,
         max_frames: int | None = None,
         detection_interval: int | None = None,
+        progress_callback: Callable[[int, int | None, int], None] | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
         cap = cv2.VideoCapture(video_path)
@@ -302,16 +305,25 @@ class SmartTrafficManagementSystem:
         fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
-        writer = None
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
-
         if max_frames is None:
             configured_max = self.config.get("uploads", {}).get("max_frames")
             effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
         else:
             effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
+        raw_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        expected_total: int | None = None
+        if raw_count is not None and math.isfinite(raw_count) and int(raw_count) > 0:
+            expected_total = int(raw_count)
+            if effective_max_frames:
+                expected_total = min(expected_total, effective_max_frames)
+        elif max_frames and int(max_frames) > 0:
+            expected_total = int(max_frames)
+
+        writer = None
+        if output_path:
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
         frame_total = 0
         processed = 0
@@ -320,6 +332,10 @@ class SmartTrafficManagementSystem:
         peak = {lane: 0 for lane in worker.signal_controller.lanes}
         interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
         last_results = None
+        last_reported = -1
+        if progress_callback:
+            progress_callback(0, expected_total, 0)
+            last_reported = 0
         try:
             while True:
                 ok, frame = cap.read()
@@ -336,8 +352,13 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
+                if progress_callback and frame_total % interval == 0:
+                    progress_callback(frame_total, expected_total, processed)
+                    last_reported = frame_total
                 if effective_max_frames and frame_total >= effective_max_frames:
                     break
+            if progress_callback and frame_total != last_reported:
+                progress_callback(frame_total, expected_total, processed)
         finally:
             cap.release()
             if writer:
