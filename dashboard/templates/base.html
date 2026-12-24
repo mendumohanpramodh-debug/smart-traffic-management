@@ -10,7 +10,7 @@
 <body data-role="{{ user.role if user else '' }}">
   <header class="topbar">
     <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark">◈</span>
+      <span class="brand-mark" aria-hidden="true">◈</span>
       <span>Smart Traffic</span>
       <span class="tag">v{{ version }}</span>
     </a>

@@ -21,6 +21,8 @@ from flask import current_app, g, jsonify, redirect, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from core.db import utc_now
+
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
 
 
@@ -68,10 +70,15 @@ class UserStore:
         user = self.db.get_user(username)
         if not user:
             return False
+        now = utc_now()
         with self.db._connect() as conn:
             conn.execute(
                 "UPDATE users SET password_hash=? WHERE username=?",
                 (hash_password(new_password), username),
+            )
+            conn.execute(
+                "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
+                (now, username),
             )
         return True
 
@@ -134,9 +141,20 @@ def validate_csrf(token: str | None) -> bool:
 
 def current_user() -> dict | None:
     if "user" not in g:
-        username = session.get("username")
-        role = session.get("role")
-        g.user = {"username": username, "role": role} if username and role else None
+        sid = session.get("sid")
+        if not sid:
+            if "username" in session or "role" in session:
+                session.clear()
+            g.user = None
+            return None
+        traffic_ext = current_app.extensions.get("traffic")
+        db = traffic_ext["system"].db if traffic_ext and "system" in traffic_ext else None
+        row = db.get_active_session(sid) if db is not None else None
+        if row is None:
+            session.clear()
+            g.user = None
+        else:
+            g.user = {"username": row["username"], "role": row["role"]}
     return g.user
 
 

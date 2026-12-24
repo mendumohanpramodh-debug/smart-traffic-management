@@ -32,6 +32,7 @@
   };
 
   const cards = {};
+  const densityRows = {};
   let prevConnectionState = null;
   let prevEmergency = null;
   let prevEmergencyLane = null;
@@ -102,20 +103,43 @@
     }
   }
 
-  function updateDensity(counts, levels) {
+  function buildDensity() {
     if (!el.density) return;
-    const max = Math.max(20, ...Object.values(counts || {}));
     el.density.innerHTML = "";
     lanes.forEach(function (lane) {
-      const count = (counts && counts[lane]) || 0;
-      const level = (levels && levels[lane] && levels[lane].level) || "CLEAR";
       const row = document.createElement("div");
       row.className = "density-row";
       row.innerHTML =
         '<span>' + T.esc(lane) + '</span>' +
-        '<div class="density-track"><div class="density-fill ' + T.esc(level) + '" style="width:' + Math.min(100, (count / max) * 100) + '%"></div></div>' +
-        '<span class="density-value">' + count + ' · ' + T.esc(level) + '</span>';
+        '<div class="density-track" role="meter" aria-label="' + T.esc(lane) + ' lane density" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0" aria-valuetext="0 vehicles, CLEAR">' +
+          '<div class="density-fill CLEAR"></div>' +
+        '</div>' +
+        '<span class="density-value">0 · CLEAR</span>';
       el.density.appendChild(row);
+      densityRows[lane] = {
+        row: row,
+        track: row.querySelector(".density-track"),
+        fill: row.querySelector(".density-fill"),
+        value: row.querySelector(".density-value"),
+      };
+    });
+  }
+
+  function updateDensity(counts, levels) {
+    if (!el.density) return;
+    const countValues = Object.values(counts || {}).map(function (v) {
+      return Number(v) || 0;
+    });
+    const max = Math.max(20, ...countValues);
+    lanes.forEach(function (lane) {
+      const d = densityRows[lane];
+      if (!d) return;
+      const count = (counts && counts[lane]) || 0;
+      const level = (levels && levels[lane] && levels[lane].level) || "CLEAR";
+      const valueText = count + (count === 1 ? " vehicle, " : " vehicles, ") + level;
+      d.fill.className = "density-fill " + level;
+      T.setMeterValue(d.track, d.fill, count, max, valueText);
+      d.value.textContent = count + " · " + level;
     });
   }
 
@@ -224,6 +248,7 @@
   }
 
   buildSignals();
+  buildDensity();
   const clear1 = document.getElementById("clear-emergency");
   const clear2 = document.getElementById("clear-emergency-2");
   if (clear1) clear1.addEventListener("click", clearEmergency);

@@ -56,5 +56,33 @@
     }, 30);
   }
 
-  window.Traffic = { csrf: csrf, fetchJSON: fetchJSON, esc: esc, time: time, announce: announce };
+  function setMeterValue(trackEl, fillEl, value, max, valueText) {
+    const safeMax = Number(max) > 0 ? Number(max) : 100;
+    const numericValue = Number(value);
+    const safeValue = Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
+    const pct = Math.min(100, Math.max(0, (safeValue / safeMax) * 100));
+    if (fillEl) {
+      fillEl.style.width = pct + "%";
+    }
+    if (trackEl) {
+      if (!trackEl.hasAttribute("aria-valuemin")) {
+        trackEl.setAttribute("aria-valuemin", "0");
+      }
+      trackEl.setAttribute("aria-valuemax", String(safeMax));
+      trackEl.setAttribute("aria-valuenow", String(safeValue));
+      trackEl.setAttribute(
+        "aria-valuetext",
+        valueText != null ? String(valueText) : Math.round(pct) + "%"
+      );
+    }
+  }
+
+  window.Traffic = {
+    csrf: csrf,
+    fetchJSON: fetchJSON,
+    esc: esc,
+    time: time,
+    announce: announce,
+    setMeterValue: setMeterValue,
+  };
 })();
