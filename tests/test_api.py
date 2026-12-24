@@ -194,6 +194,49 @@ def test_user_can_change_own_password(admin_client, app):
     assert store.authenticate("admin", "BrandNewPass!123")["role"] == "admin"
 
 
+def test_account_page_accessible_to_all_roles_and_redirects_to_account(client, app):
+    unauth = client.get("/account")
+    assert unauth.status_code == 302
+    assert "/login" in unauth.headers["Location"]
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("acct_viewer", hash_password("ViewerPass!123"), "viewer")
+    db.create_user("acct_operator", hash_password("OperatorPass!123"), "operator")
+
+    for username, password in (
+        ("acct_viewer", "ViewerPass!123"),
+        ("acct_operator", "OperatorPass!123"),
+        ("admin", "ChangeMe!123"),
+    ):
+        user_client = app.test_client()
+        login(user_client, username, password)
+
+        index_html = user_client.get("/").get_data(as_text=True)
+        assert 'href="/account"' in index_html
+        assert 'id="account"' not in index_html
+        assert 'type="password"' not in index_html
+
+        account_resp = user_client.get("/account")
+        assert account_resp.status_code == 200
+        account_html = account_resp.get_data(as_text=True)
+        assert 'id="account"' in account_html
+        assert 'action="/account/password"' in account_html
+        assert f">{username}<" in account_html
+
+        token = page_csrf(user_client)
+        bad_pw = user_client.post(
+            "/account/password",
+            data={
+                "current_password": "wrong-password",
+                "new_password": "ValidNewPass!123",
+                "confirm_password": "ValidNewPass!123",
+                "csrf_token": token,
+            },
+        )
+        assert bad_pw.status_code == 302
+        assert bad_pw.headers["Location"].endswith("/account?password=wrong")
+
+
 def test_upload_rejects_non_video(admin_client):
     token = page_csrf(admin_client)
     response = admin_client.post(
@@ -349,40 +392,52 @@ def test_audit_limit_parameter(admin_client, app):
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
     db = app.extensions["traffic"]["system"].db
-    original_connect = db._connect
+    original_get_connection = db._get_connection
     selects: list[str] = []
+    traced_conns: set[int] = set()
+    conns: list = []
 
-    def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
+    def traced_get_connection():
+        conn = original_get_connection()
+        if id(conn) not in traced_conns:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            traced_conns.add(id(conn))
+            conns.append(conn)
         return conn
 
-    monkeypatch.setattr(db, "_connect", traced_connect)
+    monkeypatch.setattr(db, "_get_connection", traced_get_connection)
 
-    selects.clear()
-    assert admin_client.get("/api/stats").status_code == 200
-    default_stats_queries = len(selects)
+    try:
+        db._invalidate_summary_cache()
+        selects.clear()
+        assert admin_client.get("/api/stats").status_code == 200
+        default_stats_queries = len(selects)
 
-    selects.clear()
-    assert admin_client.get("/api/stats?compact=1").status_code == 200
-    compact_stats_queries = len(selects)
+        selects.clear()
+        assert admin_client.get("/api/stats?compact=1").status_code == 200
+        compact_stats_queries = len(selects)
 
-    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
-    assert compact_stats_queries == 2
+        # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
+        # Uncached summary() executes 4 SELECTs; compact /api/stats executes 1 SELECT (violation_count).
+        assert default_stats_queries == 5
+        assert compact_stats_queries == 2
 
-    selects.clear()
-    assert admin_client.get("/api/violations").status_code == 200
-    default_violations_queries = len(selects)
+        db._invalidate_summary_cache()
+        selects.clear()
+        assert admin_client.get("/api/violations").status_code == 200
+        default_violations_queries = len(selects)
 
-    selects.clear()
-    assert admin_client.get("/api/violations?compact=1").status_code == 200
-    compact_violations_queries = len(selects)
+        selects.clear()
+        assert admin_client.get("/api/violations?compact=1").status_code == 200
+        compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
-    assert compact_violations_queries == 2
+        assert default_violations_queries == 6
+        assert compact_violations_queries == 2
+    finally:
+        for conn in conns:
+            conn.set_trace_callback(None)
 
 
 def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):

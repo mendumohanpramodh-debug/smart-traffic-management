@@ -31,7 +31,7 @@ def test_panel_css_allows_grid_shrinking():
 
 
 def test_dashboard_reflow_at_320px(app):
-    """Verify /, /upload, and /login reflow cleanly at 320x800 without horizontal page scroll."""
+    """Verify /login, /, /upload, and /account reflow cleanly at 320x800 without horizontal page scroll."""
     sync_api = pytest.importorskip("playwright.sync_api")
 
     db = app.extensions["traffic"]["system"].db
@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 7 panels including .panel-audit
+                # Sign in as admin to exercise all 6 panels on / including .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -124,6 +124,8 @@ def test_dashboard_reflow_at_320px(app):
                             densityRows,
                             topbarRight: topbar.right,
                             statusbarRight: statusbar.right,
+                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                            hasAccountPanel: Boolean(document.querySelector('#account')),
                         };
                     }"""
                 )
@@ -133,8 +135,10 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
+                assert home_metrics["passwordInputs"] == 0
+                assert home_metrics["hasAccountPanel"] is False
 
-                assert len(home_metrics["panels"]) == 7
+                assert len(home_metrics["panels"]) == 6
                 for panel in home_metrics["panels"]:
                     assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
                     assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
@@ -157,6 +161,138 @@ def test_dashboard_reflow_at_320px(app):
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
                 assert upload_dims["sw"] <= upload_dims["cw"], f"/upload overflowed at 320px: {upload_dims}"
+
+                # 4. /account at 320x800
+                page.goto(f"{base_url}/account", wait_until="domcontentloaded")
+                account_metrics = page.evaluate(
+                    """() => {
+                        const panel = document.querySelector('#account');
+                        const rect = panel ? panel.getBoundingClientRect() : null;
+                        return {
+                            sw: document.documentElement.scrollWidth,
+                            cw: document.documentElement.clientWidth,
+                            hasAccount: Boolean(panel),
+                            panelWidth: rect ? rect.width : 0,
+                            panelRight: rect ? rect.right : 0,
+                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                        };
+                    }"""
+                )
+                assert account_metrics["hasAccount"] is True
+                assert account_metrics["passwordInputs"] == 3
+                assert account_metrics["sw"] <= account_metrics["cw"], (
+                    f"/account overflowed at 320px: {account_metrics}"
+                )
+                assert account_metrics["panelWidth"] <= account_metrics["cw"]
+                assert account_metrics["panelRight"] <= account_metrics["cw"] + 1
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+
+
+def test_desktop_top_row_balance_and_signal_strip_breakpoints(app):
+    """Verify balanced top row at 1280x800, readable density tracks at 1051px, and signal strip breakpoints."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        with sync_api.sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(headless=True)
+            except Exception as exc:  # pragma: no cover - skip when browser binary is unavailable
+                pytest.skip(f"Playwright Chromium browser unavailable: {exc}")
+
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 800})
+                page = context.new_page()
+
+                page.goto(f"{base_url}/login", wait_until="domcontentloaded")
+                page.fill('input[name="username"]', "admin")
+                page.fill('input[name="password"]', "ChangeMe!123")
+                page.click('button[type="submit"]')
+                page.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
+                page.wait_for_selector("#signal-grid .signal-card")
+                page.wait_for_selector("#density-bars .density-row")
+
+                desktop = page.evaluate(
+                    """() => {
+                        const grid = document.querySelector('.grid').getBoundingClientRect();
+                        const live = document.querySelector('.panel-live').getBoundingClientRect();
+                        const sidebar = document.querySelector('.sidebar-stack').getBoundingClientRect();
+                        const kpis = document.querySelector('.panel-kpis').getBoundingClientRect();
+                        const density = document.querySelector('.panel-density').getBoundingClientRect();
+                        const signals = document.querySelector('.panel-signals').getBoundingClientRect();
+                        const cards = Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(el => {
+                            const r = el.getBoundingClientRect();
+                            return { top: Math.round(r.top), left: Math.round(r.left), width: Math.round(r.width) };
+                        });
+                        const tracks = Array.from(document.querySelectorAll('.density-track')).map(
+                            el => el.getBoundingClientRect().width
+                        );
+                        return {
+                            gridWidth: grid.width,
+                            live: { top: live.top, bottom: live.bottom, height: live.height, right: live.right },
+                            sidebar: { top: sidebar.top, bottom: sidebar.bottom, height: sidebar.height, left: sidebar.left },
+                            kpisBottom: kpis.bottom,
+                            densityTop: density.top,
+                            signals: { top: signals.top, width: signals.width },
+                            cards,
+                            minTrackWidth: Math.min(...tracks),
+                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                        };
+                    }"""
+                )
+
+                assert desktop["passwordInputs"] == 0
+                assert abs(desktop["live"]["top"] - desktop["sidebar"]["top"]) <= 2
+                assert desktop["sidebar"]["left"] >= desktop["live"]["right"]
+                assert desktop["densityTop"] > desktop["kpisBottom"]
+                assert abs(desktop["live"]["height"] - desktop["sidebar"]["height"]) < 80, (
+                    f"Top row columns unbalanced: live={desktop['live']}, sidebar={desktop['sidebar']}"
+                )
+                assert desktop["signals"]["width"] >= desktop["gridWidth"] - 2
+                assert len(desktop["cards"]) == 4
+                assert len({c["top"] for c in desktop["cards"]}) == 1, (
+                    f"Expected 4 signal cards in one horizontal row at 1280px: {desktop['cards']}"
+                )
+                assert desktop["minTrackWidth"] >= 100
+
+                # Narrowest desktop viewport before breakpoint: 1051px
+                page.set_viewport_size({"width": 1051, "height": 800})
+                narrow_desktop = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('.density-row')).map(row => ({
+                        rowScrollWidth: row.scrollWidth,
+                        rowClientWidth: row.clientWidth,
+                        trackWidth: row.querySelector('.density-track').getBoundingClientRect().width,
+                    }))"""
+                )
+                for row in narrow_desktop:
+                    assert row["trackWidth"] >= 80, f"Density track too narrow at 1051px: {row}"
+                    assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1
+
+                # Tablet breakpoint: 1050px -> 2 columns for .signal-grid
+                page.set_viewport_size({"width": 1050, "height": 800})
+                tablet_tops = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(
+                        el => Math.round(el.getBoundingClientRect().top)
+                    )"""
+                )
+                assert len(set(tablet_tops)) == 2, f"Expected 2x2 signal cards at 1050px: {tablet_tops}"
+
+                # Mobile breakpoint: 640px -> 1 column for .signal-grid
+                page.set_viewport_size({"width": 640, "height": 800})
+                mobile_tops = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(
+                        el => Math.round(el.getBoundingClientRect().top)
+                    )"""
+                )
+                assert len(set(mobile_tops)) == 4, f"Expected 1-column signal cards at 640px: {mobile_tops}"
             finally:
                 browser.close()
     finally:
