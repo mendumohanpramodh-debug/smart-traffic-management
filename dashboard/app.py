@@ -40,6 +40,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 
 from core.config import load_config, project_path, redact
@@ -76,6 +77,23 @@ def _ext(filename: str) -> str:
     return Path(filename).suffix.lower()
 
 
+def _trusted_proxy_hops() -> int:
+    if os.environ.get("TRAFFIC_TRUST_PROXY") != "1":
+        return 0
+    raw = os.environ.get("TRAFFIC_TRUST_PROXY_HOPS")
+    if raw is None or not raw.strip():
+        return 1
+    try:
+        hops = int(raw.strip())
+    except ValueError:
+        logger.warning("Invalid TRAFFIC_TRUST_PROXY_HOPS=%r; disabling ProxyFix", raw)
+        return 0
+    if hops <= 0:
+        logger.warning("Non-positive TRAFFIC_TRUST_PROXY_HOPS=%r; disabling ProxyFix", raw)
+        return 0
+    return hops
+
+
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
     config = load_config(config_path)
     setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
@@ -95,6 +113,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
         JSON_SORT_KEYS=False,
     )
+    proxy_hops = _trusted_proxy_hops()
+    if proxy_hops > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=proxy_hops,
+            x_proto=proxy_hops,
+            x_host=0,
+            x_port=0,
+            x_prefix=0,
+        )
 
     system = processor or SmartTrafficManagementSystem(config=config)
     retention = config.get("retention", {})
@@ -173,6 +201,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
+            if not validate_csrf(request.form.get("csrf_token")):
+                return render_template("login.html", error="Session expired. Try again."), 403
             ip = client_ip()
             if not limiter.allow(
                 f"login:{ip}",
@@ -181,8 +211,6 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             ):
                 logger.warning("login rate limit hit for %s", ip)
                 return render_template("login.html", error="Too many attempts. Try again later."), 429
-            if not validate_csrf(request.form.get("csrf_token")):
-                return render_template("login.html", error="Session expired. Try again."), 403
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
             user = users.authenticate(username, password)
