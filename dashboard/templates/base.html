@@ -18,6 +18,7 @@
     <nav class="topnav" aria-label="Primary">
       <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' %} class="active" aria-current="page"{% endif %}>Live</a>
       {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
+      {% if user and user.role == 'admin' %}<a href="{{ url_for('calibration') }}"{% if request.endpoint == 'calibration' %} class="active" aria-current="page"{% endif %}>Calibration</a>{% endif %}
       {% if user and user.role == 'admin' %}<a href="{{ url_for('index') }}#audit">Audit</a>{% endif %}
     </nav>
     <div class="userbox">

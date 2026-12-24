@@ -21,17 +21,25 @@ from datetime import datetime, timezone
 logger = logging.getLogger("traffic.signal")
 
 
+def _extract_active_lanes(cfg: dict) -> list[str]:
+    lanes_raw = cfg.get("lanes", ["north", "east", "south", "west"])
+    if isinstance(lanes_raw, dict):
+        active = [
+            lane
+            for lane, info in lanes_raw.items()
+            if not isinstance(info, dict) or info.get("enabled", True)
+        ]
+        return active if active else list(lanes_raw.keys())
+    if isinstance(lanes_raw, list) and lanes_raw:
+        return list(lanes_raw)
+    return ["north", "east", "south", "west"]
+
+
 class SmartSignalController:
     def __init__(self, config: dict | None = None, on_change=None, lock: threading.RLock | None = None):
         cfg = config or {}
         signal_cfg = cfg.get("signal", cfg)
-        lanes_raw = cfg.get("lanes", ["north", "east", "south", "west"])
-        if isinstance(lanes_raw, dict):
-            self.lanes = list(lanes_raw.keys())
-        elif isinstance(lanes_raw, list) and lanes_raw:
-            self.lanes = list(lanes_raw)
-        else:
-            self.lanes = ["north", "east", "south", "west"]
+        self.lanes = _extract_active_lanes(cfg)
 
         self.min_green = float(signal_cfg.get("min_green", 8))
         self.max_green = float(signal_cfg.get("max_green", 45))
@@ -52,6 +60,29 @@ class SmartSignalController:
         self._emergency_lane: str | None = None
         self._emergency_until = 0.0
         self._initialized = False
+
+    def reload_zones(self, config: dict) -> None:
+        """Refresh active lane list while preserving valid in-flight signal state."""
+        new_lanes = _extract_active_lanes(config or {})
+        with self._lock:
+            self.lanes = new_lanes
+            self.state = {
+                lane: self.state.get(lane, {"state": "RED", "remaining": 0.0})
+                for lane in new_lanes
+            }
+            self.demand = {lane: self.demand.get(lane, 0) for lane in new_lanes}
+            if self.green_lane not in new_lanes:
+                self.green_lane = None
+                self.phase_state = "ALL_RED"
+                self.phase_until = 0.0
+                self._initialized = False
+                for lane in new_lanes:
+                    self.state[lane] = {"state": "RED", "remaining": 0.0}
+            if self._emergency_lane not in new_lanes:
+                self._emergency_lane = None
+                self._emergency_until = 0.0
+            if self._last_index >= len(new_lanes):
+                self._last_index = -1
 
     # ------------------------------------------------------------------
     def _now(self, now: float | None) -> float:

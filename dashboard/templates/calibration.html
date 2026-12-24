@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Calibration · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header page-header-row">
+  <div>
+    <h1>Zone calibration</h1>
+    <p class="muted small">Draw and adjust normalized lane polygons, stop lines, and footpath regions over the live camera frame. Changes hot-reload without restarting.</p>
+  </div>
+  <div class="cal-header-actions">
+    <span id="cal-dirty-badge" class="badge hidden">Unsaved changes</span>
+    <a class="btn btn-ghost btn-small" href="{{ url_for('index') }}">Back to live view</a>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<div id="cal-alert" class="alert hidden" role="status" aria-live="polite"></div>
+
+<section class="cal-grid" id="calibration-root"
+         data-zones-url="{{ url_for('api_config_zones_get') }}"
+         data-raw-snapshot-url="{{ url_for('snapshot', raw=1) }}"
+         data-overlay-snapshot-url="{{ url_for('snapshot') }}"
+         data-resolution='{{ resolution|tojson }}'>
+
+  <article class="panel panel-canvas">
+    <header class="panel-head cal-toolbar">
+      <div class="cal-toolbar-group">
+        <button id="btn-refresh-frame" class="btn btn-small btn-ghost" type="button">Refresh frame</button>
+        <button id="btn-toggle-overlay" class="btn btn-small btn-ghost" type="button" aria-pressed="false">Live overlay</button>
+        <span id="frame-mode-badge" class="badge">Raw snapshot</span>
+      </div>
+      <div class="cal-toolbar-group">
+        <button id="btn-new-lane" class="btn btn-small" type="button">+ New lane</button>
+        <button id="btn-new-footpath" class="btn btn-small" type="button">+ New footpath</button>
+        <button id="btn-finish-draw" class="btn btn-small btn-primary hidden" type="button">Finish polygon</button>
+        <button id="btn-cancel-draw" class="btn btn-small btn-ghost hidden" type="button">Cancel</button>
+      </div>
+      <div class="cal-toolbar-group cal-toolbar-save">
+        <button id="btn-reset" class="btn btn-small btn-ghost" type="button">Reset</button>
+        <button id="btn-save" class="btn btn-small btn-primary" type="button">Save &amp; apply</button>
+      </div>
+    </header>
+
+    <div class="cal-canvas-wrap" id="cal-canvas-wrap">
+      <canvas id="zone-canvas" width="{{ resolution[0] }}" height="{{ resolution[1] }}" tabindex="0" aria-label="Interactive zone calibration canvas"></canvas>
+      <div class="cal-canvas-bar">
+        <span id="cal-hint">Drag vertices to reshape · Drag + midpoint handles to insert · Right-click vertex to remove · Drag stop line vertically</span>
+        <span id="cal-coords" class="cal-coords">x: —, y: —</span>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span><i class="swatch cal-swatch-lane" aria-hidden="true"></i> Active lane</span>
+      <span><i class="swatch cal-swatch-footpath" aria-hidden="true"></i> Footpath region</span>
+      <span><i class="swatch cal-swatch-stopline" aria-hidden="true"></i> Stop line</span>
+      <span><i class="swatch cal-swatch-disabled" aria-hidden="true"></i> Disabled zone (preserved)</span>
+    </div>
+  </article>
+
+  <aside class="panel panel-zones">
+    <section class="cal-section">
+      <header class="cal-section-head">
+        <h2>Lanes</h2>
+        <span id="lane-count-badge" class="badge">0 active</span>
+      </header>
+      <div id="lane-list" class="zone-list"></div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="cal-section">
+      <header class="cal-section-head">
+        <h2>Stop lines</h2>
+        <label class="zone-toggle">
+          <input type="checkbox" id="stopline-enabled" checked>
+          <span>Enabled</span>
+        </label>
+      </header>
+      <div class="stopline-controls">
+        <label class="field field-compact">
+          <span>Default lane</span>
+          <select id="stopline-lane"></select>
+        </label>
+        <label class="field field-compact">
+          <span>Default Y (0.0 – 1.0)</span>
+          <input type="number" id="stopline-y" min="0" max="1" step="0.005" value="0.6">
+        </label>
+      </div>
+      <div class="stopline-overrides">
+        <div class="cal-section-subhead">
+          <span class="muted small">Per-lane overrides</span>
+          <button id="btn-add-stopline-override" class="btn btn-small btn-ghost" type="button">+ Add override</button>
+        </div>
+        <div id="stopline-by-lane-list" class="zone-list"></div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="cal-section">
+      <header class="cal-section-head">
+        <h2>Footpath regions</h2>
+        <span id="footpath-count-badge" class="badge">0</span>
+      </header>
+      <div id="footpath-list" class="zone-list"></div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="cal-section" id="selected-inspector">
+      <header class="cal-section-head">
+        <h2>Selected zone</h2>
+        <span id="selected-zone-type" class="badge">None</span>
+      </header>
+      <div id="selected-zone-body" class="muted small">Click a polygon on the canvas or select a zone from the list above to edit vertices.</div>
+    </section>
+  </aside>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/calibration.js') }}"></script>{% endblock %}
