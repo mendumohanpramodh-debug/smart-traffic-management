@@ -1,0 +1,5 @@
+# CPU-only runtime dependencies. The extra index provides prebuilt CPU wheels for torch.
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements.in
+torch>=2.2,<3
+torchvision>=0.17,<1

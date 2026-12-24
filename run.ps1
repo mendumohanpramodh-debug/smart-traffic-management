@@ -4,7 +4,7 @@ Set-Location $PSScriptRoot
 if (-not (Test-Path ".venv")) { python -m venv .venv }
 . .\.venv\Scripts\Activate.ps1
 
-python -m pip install --upgrade pip
+# Install locked runtime dependencies only (for tests, also install requirements-dev.txt).
 pip install -r requirements-cpu.txt
 python scripts\download_models.py --model yolo11m
 
