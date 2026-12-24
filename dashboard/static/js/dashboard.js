@@ -30,9 +30,13 @@
     bannerText: document.getElementById("emergency-text"),
     degradedBanner: document.getElementById("degraded-banner"),
     degradedText: document.getElementById("degraded-text"),
-    liveBadge: document.getElementById("live-badge"),
     auditBody: document.getElementById("audit-body"),
+    toggleLive: document.getElementById("toggle-live-updates"),
+    liveBadge: document.getElementById("live-badge"),
+    liveFeed: document.getElementById("live-feed"),
   };
+
+  let isPaused = false;
 
   const cards = {};
   const densityRows = {};
@@ -51,6 +55,7 @@
 
   function buildSignals() {
     if (!signalGrid) return;
+    const overrideLabel = "Priority 30s";
     signalGrid.innerHTML = "";
     lanes.forEach(function (lane) {
       const card = document.createElement("div");
@@ -60,7 +65,7 @@
         '<span class="signal-state RED">RED</span></div>' +
         '<div class="signal-timer">--</div>' +
         '<div class="signal-meta"><span class="demand">0 waiting</span><span class="phase">--</span></div>' +
-        (canOperate ? '<button class="btn btn-small btn-ghost override" type="button" data-lane="' + T.esc(lane) + '">Priority 30s</button>' : "");
+        (canOperate ? '<button class="btn btn-small btn-ghost override" type="button" data-lane="' + T.esc(lane) + '" aria-label="' + overrideLabel + ' for ' + T.esc(lane) + ' lane">' + overrideLabel + '</button>' : "");
       signalGrid.appendChild(card);
       cards[lane] = {
         card: card,
@@ -232,11 +237,13 @@
         badgeClass = "badge badge-live";
         badgeText = "LIVE";
       }
-      if (el.statusDot) el.statusDot.className = dotClass;
-      if (el.statusText) el.statusText.textContent = nextConnectionState;
-      if (el.liveBadge) {
-        el.liveBadge.className = badgeClass;
-        el.liveBadge.textContent = badgeText;
+      if (!isPaused) {
+        if (el.statusDot) el.statusDot.className = dotClass;
+        if (el.statusText) el.statusText.textContent = nextConnectionState;
+        if (el.liveBadge) {
+          el.liveBadge.className = badgeClass;
+          el.liveBadge.textContent = badgeText;
+        }
       }
       if (el.degradedBanner) {
         el.degradedBanner.classList.toggle("hidden", detectorAvailable);
@@ -274,11 +281,13 @@
       updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
-      if (el.statusDot) el.statusDot.className = "dot down";
-      if (el.statusText) el.statusText.textContent = "connection lost";
-      if (el.liveBadge) {
-        el.liveBadge.className = "badge";
-        el.liveBadge.textContent = "OFFLINE";
+      if (!isPaused) {
+        if (el.statusDot) el.statusDot.className = "dot down";
+        if (el.statusText) el.statusText.textContent = "connection lost";
+        if (el.liveBadge) {
+          el.liveBadge.className = "badge";
+          el.liveBadge.textContent = "OFFLINE";
+        }
       }
       if (prevConnectionState !== "connection lost") {
         prevConnectionState = "connection lost";
@@ -323,12 +332,12 @@
 
     function schedule() {
       clearTimer();
-      if (document.hidden) return;
+      if (document.hidden || isPaused) return;
       timerId = setTimeout(tick, intervalMs);
     }
 
-    async function tick() {
-      if (document.hidden) return;
+    async function tick(force) {
+      if (document.hidden || (isPaused && !force)) return;
       if (inFlight) {
         rerun = true;
         return;
@@ -339,7 +348,7 @@
         await fn();
       } finally {
         inFlight = false;
-        if (rerun && !document.hidden) {
+        if (rerun && !document.hidden && !isPaused) {
           rerun = false;
           tick();
         } else {
@@ -351,17 +360,17 @@
 
     return {
       start: function () {
-        if (!document.hidden) tick();
+        if (!document.hidden && !isPaused) tick();
       },
       pause: function () {
         rerun = false;
         clearTimer();
       },
       resume: function () {
-        if (!document.hidden) tick();
+        if (!document.hidden && !isPaused) tick();
       },
       trigger: function () {
-        return tick();
+        return tick(true);
       },
     };
   }
@@ -380,10 +389,57 @@
     pollers.push(createPoller(refreshAudit, 5000));
   }
 
+  function setPaused(paused) {
+    isPaused = Boolean(paused);
+    if (el.toggleLive) {
+      el.toggleLive.setAttribute("aria-pressed", isPaused ? "true" : "false");
+    }
+    if (isPaused) {
+      pollers.forEach(function (p) { p.pause(); });
+      if (el.statusDot) el.statusDot.className = "dot paused";
+      if (el.statusText) el.statusText.textContent = "paused";
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "PAUSED";
+        el.liveBadge.className = "badge badge-paused";
+      }
+      if (el.liveFeed) {
+        const snapshotUrl = el.liveFeed.dataset.snapshotUrl || "/snapshot.jpg";
+        el.liveFeed.alt = "Live traffic feed (paused)";
+        el.liveFeed.src = snapshotUrl + "?t=" + Date.now();
+      }
+    } else {
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "LIVE";
+        el.liveBadge.className = "badge badge-live";
+      }
+      if (el.liveFeed) {
+        const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl;
+      }
+      pollers.forEach(function (p) { p.resume(); });
+    }
+  }
+
+  if (el.liveFeed) {
+    el.liveFeed.addEventListener("error", function () {
+      if (isPaused) {
+        el.liveFeed.removeAttribute("src");
+        el.liveFeed.alt = "Live traffic feed paused (no snapshot available)";
+      }
+    });
+  }
+
+  if (el.toggleLive) {
+    el.toggleLive.addEventListener("click", function () {
+      setPaused(!isPaused);
+    });
+  }
+
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) {
       pollers.forEach(function (p) { p.pause(); });
-    } else {
+    } else if (!isPaused) {
       pollers.forEach(function (p) { p.resume(); });
     }
   });
