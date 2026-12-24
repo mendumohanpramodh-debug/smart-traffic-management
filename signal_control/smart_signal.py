@@ -243,17 +243,19 @@ class SmartSignalController:
     def get_signal_status(self, now: float | None = None) -> dict:
         with self._lock:
             now = time.monotonic() if now is None else now
+            emergency = bool(self._emergency_lane and now < self._emergency_until)
             signals = {}
             for lane, info in self.state.items():
                 remaining = info["remaining"]
-                if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
+                if emergency and lane == self._emergency_lane:
+                    remaining = max(0.0, self._emergency_until - now)
+                elif lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
                     remaining = max(0.0, self.phase_until - now)
                 signals[lane] = {
                     "state": info["state"],
                     "remaining": round(float(remaining), 1),
                     "demand": self.demand.get(lane, 0),
                 }
-            emergency = bool(self._emergency_lane and now < self._emergency_until)
             return {
                 "signals": signals,
                 "green_lane": self.green_lane,

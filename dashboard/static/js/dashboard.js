@@ -28,6 +28,7 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    clearEmergency2: document.getElementById("clear-emergency-2"),
     auditBody: document.getElementById("audit-body"),
   };
 
@@ -38,6 +39,45 @@
   let prevConnectionState = null;
   let prevEmergency = null;
   let prevEmergencyLane = null;
+  let emergencyCountdownTimer = null;
+  let emergencyCountdownLane = null;
+  let emergencyCountdownRemaining = 0;
+
+  function stopEmergencyCountdown() {
+    if (emergencyCountdownTimer !== null) {
+      clearInterval(emergencyCountdownTimer);
+      emergencyCountdownTimer = null;
+    }
+    emergencyCountdownLane = null;
+    emergencyCountdownRemaining = 0;
+  }
+
+  function syncEmergencyCountdown(isEmergency, lane, remaining) {
+    stopEmergencyCountdown();
+    if (!isEmergency || !lane || remaining == null || document.hidden) {
+      return;
+    }
+    const seconds = Number(remaining);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      return;
+    }
+    emergencyCountdownLane = lane;
+    emergencyCountdownRemaining = seconds;
+    emergencyCountdownTimer = setInterval(function () {
+      if (document.hidden || !emergencyCountdownLane) {
+        stopEmergencyCountdown();
+        return;
+      }
+      emergencyCountdownRemaining = Math.max(0, emergencyCountdownRemaining - 1);
+      const card = cards[emergencyCountdownLane];
+      if (card) {
+        card.timer.textContent = Math.ceil(emergencyCountdownRemaining) + "s";
+      }
+      if (emergencyCountdownRemaining <= 0) {
+        stopEmergencyCountdown();
+      }
+    }, 1000);
+  }
 
   function rowsKey(items) {
     if (!items || !items.length) return "0";
@@ -115,9 +155,12 @@
     if (el.green) el.green.textContent = signals.green_lane || "—";
     if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
     if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
+    if (el.clearEmergency2) el.clearEmergency2.classList.toggle("hidden", !signals.emergency);
     if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
     const isEmergency = Boolean(signals.emergency);
     const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
+    const emergencyInfo = emergencyLane ? signals.signals[emergencyLane] : null;
+    syncEmergencyCountdown(isEmergency, emergencyLane, emergencyInfo ? emergencyInfo.remaining : null);
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
       if (isEmergency) {
         T.announce(
@@ -179,11 +222,14 @@
 
   async function override(lane) {
     try {
-      await T.fetchJSON("/api/override", {
+      const data = await T.fetchJSON("/api/override", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
       });
+      if (data && data.signals) {
+        updateSignals(data.signals);
+      }
       await statsPoller.trigger();
     } catch (err) {
       const message = "Override failed: " + err.message;
@@ -194,7 +240,10 @@
 
   async function clearEmergency() {
     try {
-      await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (data && data.signals) {
+        updateSignals(data.signals);
+      }
       await statsPoller.trigger();
     } catch (err) {
       const message = "Clear failed: " + err.message;
@@ -231,7 +280,13 @@
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
       if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
-      updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
+      updateSignals({
+        signals: stats.signal,
+        green_lane: stats.green_lane,
+        phase: stats.phase,
+        emergency: stats.emergency,
+        emergency_lane: stats.emergency_lane,
+      });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
       if (el.statusDot) el.statusDot.className = "dot down";
@@ -325,7 +380,7 @@
   buildSignals();
   buildDensity();
   const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
+  const clear2 = el.clearEmergency2;
   if (clear1) clear1.addEventListener("click", clearEmergency);
   if (clear2) clear2.addEventListener("click", clearEmergency);
 
@@ -338,6 +393,7 @@
 
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) {
+      stopEmergencyCountdown();
       pollers.forEach(function (p) { p.pause(); });
     } else {
       pollers.forEach(function (p) { p.resume(); });
