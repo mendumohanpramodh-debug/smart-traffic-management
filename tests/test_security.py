@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+from flask import session
+
+from core.db import Database
 from core.security import (
     RateLimiter,
     UserStore,
+    current_user,
     generate_csrf,
     hash_password,
     role_allows,
     validate_csrf,
     verify_password,
 )
+from tests.conftest import login, page_csrf
 
 
 def test_password_hash_roundtrip():
@@ -57,3 +62,188 @@ def test_user_store_authenticates_and_respects_active_flag(system):
     assert store.change_password("viewer1", "AnotherPass!123")
     system.db.set_user_active("viewer1", True)
     assert store.authenticate("viewer1", "AnotherPass!123") is not None
+
+
+def test_current_user_rejects_revoked_expired_deactivated_and_reflects_role_updates(app):
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("op_role", hash_password("OperatorPass!123"), "viewer")
+
+    # Active session returns live user and reflects DB role updates immediately
+    sid = db.create_session("op_role", ttl=3600)
+    with app.test_request_context("/"):
+        session["sid"] = sid
+        assert current_user() == {"username": "op_role", "role": "viewer"}
+
+    with db._connect() as conn:
+        conn.execute("UPDATE users SET role=? WHERE username=?", ("operator", "op_role"))
+    with app.test_request_context("/"):
+        session["sid"] = sid
+        assert current_user() == {"username": "op_role", "role": "operator"}
+
+    # Revoked session is rejected and clears stale cookie state
+    db.revoke_session(sid)
+    with app.test_request_context("/"):
+        session["sid"] = sid
+        assert current_user() is None
+        assert "sid" not in session
+
+    # Expired session is rejected and clears stale cookie state
+    expired_sid = db.create_session("op_role", ttl=-5)
+    with app.test_request_context("/"):
+        session["sid"] = expired_sid
+        assert current_user() is None
+        assert "sid" not in session
+
+    # Deactivated user session is rejected
+    active_sid = db.create_session("op_role", ttl=3600)
+    db.set_user_active("op_role", False)
+    with app.test_request_context("/"):
+        session["sid"] = active_sid
+        assert current_user() is None
+        assert "sid" not in session
+
+    # Legacy cookie without sid is rejected and cleared
+    with app.test_request_context("/"):
+        session["username"] = "op_role"
+        session["role"] = "admin"
+        assert current_user() is None
+        assert "username" not in session
+        assert "role" not in session
+
+
+def test_session_cookie_stores_only_sid_and_csrf(app):
+    client = app.test_client()
+    login(client, "admin", "ChangeMe!123")
+    with client.session_transaction() as sess:
+        assert "sid" in sess
+        assert "username" not in sess
+        assert "role" not in sess
+
+
+def test_role_change_takes_effect_immediately_on_next_request(app):
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("promoted", hash_password("PromotedPass!123"), "viewer")
+    client = app.test_client()
+    login(client, "promoted", "PromotedPass!123")
+    token = page_csrf(client)
+
+    # Viewer cannot override
+    resp = client.post("/api/override", json={"lane": "north", "duration": 10}, headers={"X-CSRF-Token": token})
+    assert resp.status_code == 403
+
+    # Promote to operator in SQLite -> takes effect on next request without re-login
+    with db._connect() as conn:
+        conn.execute("UPDATE users SET role=? WHERE username=?", ("operator", "promoted"))
+    resp = client.post("/api/override", json={"lane": "north", "duration": 10}, headers={"X-CSRF-Token": token})
+    assert resp.status_code == 200
+
+
+def test_logout_revokes_only_current_session_and_blocks_cookie_replay(app):
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("op_logout", hash_password("OperatorPass!123"), "operator")
+
+    client_a = app.test_client()
+    client_b = app.test_client()
+    login(client_a, "op_logout", "OperatorPass!123")
+    login(client_b, "op_logout", "OperatorPass!123")
+
+    token_b = page_csrf(client_b)
+    captured_cookie_b = client_b.get_cookie("session")
+    assert captured_cookie_b is not None
+
+    # Logout Session B
+    logout_resp = client_b.post("/logout", data={"csrf_token": token_b})
+    assert logout_resp.status_code == 302
+    assert "/login" in logout_resp.headers["Location"]
+
+    # Session A remains valid
+    assert client_a.get("/api/stats").status_code == 200
+
+    # Replaying Session B's captured cookie fails with 401 on API and 302 on HTML
+    replay_client = app.test_client()
+    replay_client.set_cookie("session", captured_cookie_b.value)
+    assert replay_client.get("/api/stats").status_code == 401
+    replay_client.set_cookie("session", captured_cookie_b.value)
+    html_resp = replay_client.get("/")
+    assert html_resp.status_code == 302
+    assert "/login" in html_resp.headers["Location"]
+
+
+def test_acceptance_password_change_logout_and_deactivation_revoke_sessions(app):
+    db_path = app.extensions["traffic"]["system"].db.path
+    db = Database(db_path)
+    db.create_user("op_test", hash_password("InitialPass!123"), "operator")
+
+    # 1. Log in as op_test in Session A and Session B
+    client_a = app.test_client()
+    client_b = app.test_client()
+    login(client_a, "op_test", "InitialPass!123")
+    login(client_b, "op_test", "InitialPass!123")
+
+    csrf_a = page_csrf(client_a)
+    csrf_b = page_csrf(client_b)
+    assert client_a.get("/api/stats").status_code == 200
+    assert client_b.get("/api/stats").status_code == 200
+
+    # 2. Call POST /account/password from Session B
+    pw_resp = client_b.post(
+        "/account/password",
+        data={
+            "current_password": "InitialPass!123",
+            "new_password": "RotatedPass!456",
+            "confirm_password": "RotatedPass!456",
+            "csrf_token": csrf_b,
+        },
+    )
+    assert pw_resp.status_code == 302
+    assert "password=changed" in pw_resp.headers["Location"]
+
+    # Session B gets a fresh session and stays authenticated
+    assert client_b.get("/api/stats").status_code == 200
+
+    # Session A's stale cookie is rejected with 401 on GET /api/stats and POST /api/override
+    cookie_a = client_a.get_cookie("session")
+    assert cookie_a is not None
+    assert client_a.get("/api/stats").status_code == 401
+    # Re-attach stale cookie A to test POST /api/override explicitly
+    client_a.set_cookie("session", cookie_a.value)
+    override_a = client_a.post(
+        "/api/override",
+        json={"lane": "north", "duration": 10},
+        headers={"X-CSRF-Token": csrf_a},
+    )
+    assert override_a.status_code == 401
+
+    # 3. Capture Session B's cookie, call POST /logout on Session B, replay captured cookie
+    csrf_b_new = page_csrf(client_b)
+    cookie_b = client_b.get_cookie("session")
+    assert cookie_b is not None
+    logout_b = client_b.post("/logout", data={"csrf_token": csrf_b_new})
+    assert logout_b.status_code == 302
+
+    replay_b = app.test_client()
+    replay_b.set_cookie("session", cookie_b.value)
+    assert replay_b.get("/api/stats").status_code == 401
+
+    # 4. Log in fresh, deactivate op_test via Database(db_path).set_user_active("op_test", False)
+    client_c = app.test_client()
+    login(client_c, "op_test", "RotatedPass!456")
+    csrf_c = page_csrf(client_c)
+    cookie_c = client_c.get_cookie("session")
+    assert cookie_c is not None
+    assert client_c.get("/api/stats").status_code == 200
+
+    assert Database(db_path).set_user_active("op_test", False) is True
+    assert client_c.get("/api/stats").status_code == 401
+    client_c.set_cookie("session", cookie_c.value)
+    override_c = client_c.post(
+        "/api/override",
+        json={"lane": "north", "duration": 10},
+        headers={"X-CSRF-Token": csrf_c},
+    )
+    assert override_c.status_code == 401
+
+    # 5. X-API-Key authentication continues working without a session cookie
+    anon = app.test_client()
+    assert anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
+

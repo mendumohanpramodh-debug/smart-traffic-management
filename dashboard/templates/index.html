@@ -8,7 +8,7 @@
 {% block content %}
 <section class="statusbar">
   <div class="status-item">
-    <span id="status-dot" class="dot"></span>
+    <span id="status-dot" class="dot" aria-hidden="true"></span>
     <strong id="status-text">connecting…</strong>
   </div>
   <div class="status-item"><span class="muted">Detector</span> <span id="detector-name">{{ detector.name or 'unavailable' }}</span></div>
@@ -46,11 +46,11 @@
       </div>
     </div>
     <div class="legend">
-      <span><i class="swatch clear"></i> Clear</span>
-      <span><i class="swatch light"></i> Light</span>
-      <span><i class="swatch moderate"></i> Moderate</span>
-      <span><i class="swatch heavy"></i> Heavy</span>
-      <span><i class="swatch congested"></i> Congested</span>
+      <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
+      <span><i class="swatch light" aria-hidden="true"></i> Light</span>
+      <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
+      <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
+      <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
     </div>
   </article>
 
