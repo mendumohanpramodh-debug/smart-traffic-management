@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -21,7 +22,7 @@ logger = logging.getLogger("traffic.signal")
 
 
 class SmartSignalController:
-    def __init__(self, config: dict | None = None, on_change=None):
+    def __init__(self, config: dict | None = None, on_change=None, lock: threading.RLock | None = None):
         cfg = config or {}
         signal_cfg = cfg.get("signal", cfg)
         lanes_raw = cfg.get("lanes", ["north", "east", "south", "west"])
@@ -38,6 +39,8 @@ class SmartSignalController:
         self.all_red = float(signal_cfg.get("all_red", 1))
         self.adaptive = bool(signal_cfg.get("adaptive", True))
         self.on_change = on_change
+        self._lock = lock if lock is not None else threading.RLock()
+        self._pending_events: list[tuple[str, str, str, str, float | None]] = []
 
         self.state = {lane: {"state": "RED", "remaining": 0.0} for lane in self.lanes}
         self.demand = {lane: 0 for lane in self.lanes}
@@ -57,7 +60,17 @@ class SmartSignalController:
     def _emit(self, lane: str, previous: str, new: str, reason: str, duration: float | None = None) -> None:
         if previous == new:
             return
-        if self.on_change:
+        self._pending_events.append((lane, previous, new, reason, duration))
+
+    def _drain_events(self) -> list[tuple[str, str, str, str, float | None]]:
+        events = self._pending_events
+        self._pending_events = []
+        return events
+
+    def _dispatch_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
+        if not events or not self.on_change:
+            return
+        for lane, previous, new, reason, duration in events:
             try:
                 self.on_change(lane, previous, new, reason, duration)
             except Exception as exc:  # pragma: no cover - persistence must not break control
@@ -117,7 +130,7 @@ class SmartSignalController:
         self._start_phase(next_lane, now, "adaptive demand" if self.adaptive else "round-robin")
 
     # ------------------------------------------------------------------
-    def update(self, density_analysis: dict | None = None, now: float | None = None) -> None:
+    def _update_locked(self, density_analysis: dict | None = None, now: float | None = None) -> None:
         now = self._now(now)
         if density_analysis:
             counts = density_analysis.get("lane_counts")
@@ -170,6 +183,14 @@ class SmartSignalController:
             if now >= self.phase_until:
                 self._pick_next(now)
 
+    def update(self, density_analysis: dict | None = None, now: float | None = None) -> None:
+        with self._lock:
+            try:
+                self._update_locked(density_analysis, now)
+            finally:
+                events = self._drain_events()
+        self._dispatch_events(events)
+
     # ------------------------------------------------------------------
     def force_green(
         self,
@@ -178,13 +199,18 @@ class SmartSignalController:
         reason: str = "manual override",
         now: float | None = None,
     ) -> None:
-        if lane not in self.lanes:
-            raise ValueError(f"unknown lane {lane!r}")
-        now = time.monotonic() if now is None else now
-        self._emergency_lane = lane
-        self._emergency_until = now + max(1.0, float(duration))
-        self._start_phase(lane, now, reason)
+        with self._lock:
+            if lane not in self.lanes:
+                raise ValueError(f"unknown lane {lane!r}")
+            now = time.monotonic() if now is None else now
+            try:
+                self._emergency_lane = lane
+                self._emergency_until = now + max(1.0, float(duration))
+                self._start_phase(lane, now, reason)
+            finally:
+                events = self._drain_events()
         logger.info("priority green forced for %s for %.0fs", lane, duration)
+        self._dispatch_events(events)
 
     def handle_emergency_vehicle(
         self,
@@ -196,49 +222,59 @@ class SmartSignalController:
         self.force_green(lane, duration, reason=f"emergency: {vehicle_type}", now=now)
 
     def clear_emergency(self, now: float | None = None) -> None:
-        if self._emergency_lane:
-            logger.info("emergency priority cleared by operator")
-            self._emergency_lane = None
-            self._emergency_until = 0.0
-            self._to_yellow(time.monotonic() if now is None else now)
+        events: list[tuple[str, str, str, str, float | None]] = []
+        with self._lock:
+            if self._emergency_lane:
+                logger.info("emergency priority cleared by operator")
+                try:
+                    self._emergency_lane = None
+                    self._emergency_until = 0.0
+                    self._to_yellow(time.monotonic() if now is None else now)
+                finally:
+                    events = self._drain_events()
+        self._dispatch_events(events)
 
     @property
     def emergency_active(self) -> bool:
-        return bool(self._emergency_lane and time.monotonic() < self._emergency_until)
+        with self._lock:
+            return bool(self._emergency_lane and time.monotonic() < self._emergency_until)
 
     # ------------------------------------------------------------------
     def get_signal_status(self, now: float | None = None) -> dict:
-        now = time.monotonic() if now is None else now
-        signals = {}
-        for lane, info in self.state.items():
-            remaining = info["remaining"]
-            if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
-                remaining = max(0.0, self.phase_until - now)
-            signals[lane] = {
-                "state": info["state"],
-                "remaining": round(float(remaining), 1),
-                "demand": self.demand.get(lane, 0),
+        with self._lock:
+            now = time.monotonic() if now is None else now
+            signals = {}
+            for lane, info in self.state.items():
+                remaining = info["remaining"]
+                if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
+                    remaining = max(0.0, self.phase_until - now)
+                signals[lane] = {
+                    "state": info["state"],
+                    "remaining": round(float(remaining), 1),
+                    "demand": self.demand.get(lane, 0),
+                }
+            emergency = bool(self._emergency_lane and now < self._emergency_until)
+            return {
+                "signals": signals,
+                "green_lane": self.green_lane,
+                "phase": self.phase_state,
+                "emergency": emergency,
+                "emergency_lane": self._emergency_lane if emergency else None,
+                "min_green": self.min_green,
+                "max_green": self.max_green,
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
-        emergency = bool(self._emergency_lane and now < self._emergency_until)
-        return {
-            "signals": signals,
-            "green_lane": self.green_lane,
-            "phase": self.phase_state,
-            "emergency": emergency,
-            "emergency_lane": self._emergency_lane if emergency else None,
-            "min_green": self.min_green,
-            "max_green": self.max_green,
-            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
 
     def draw_signal_status(self, frame):
         import cv2
 
+        with self._lock:
+            snapshot = [(lane, info["state"], info["remaining"]) for lane, info in self.state.items()]
+
         y = 24
-        for lane, info in self.state.items():
-            state = info["state"]
+        for lane, state, remaining_val in snapshot:
             color = {"GREEN": (0, 220, 0), "YELLOW": (0, 220, 255), "RED": (0, 0, 255)}.get(state, (200, 200, 200))
-            remaining = int(math.ceil(self.state[lane]["remaining"]))
+            remaining = int(math.ceil(remaining_val))
             cv2.putText(
                 frame,
                 f"{lane.upper():5s} {state:6s} {remaining:02d}s",
