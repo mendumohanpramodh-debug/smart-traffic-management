@@ -1,0 +1,67 @@
+services:
+  smart-traffic-edge:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${TRAFFIC_IMAGE:-smart-traffic:2.0.0}
+    container_name: smart-traffic-edge
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:${TRAFFIC_PORT:-5000}:5000"
+    environment:
+      TRAFFIC_HOST: "0.0.0.0"
+      TRAFFIC_PORT: "5000"
+      TRAFFIC_DEVICE: "${TRAFFIC_DEVICE:-cpu}"
+      TRAFFIC_MODEL: "${TRAFFIC_MODEL:-models/yolo11n.pt}"
+      TRAFFIC_CONFIDENCE: "${TRAFFIC_CONFIDENCE:-0.35}"
+      TRAFFIC_DETECTION_INTERVAL: "${TRAFFIC_DETECTION_INTERVAL:-2}"
+      TRAFFIC_CAMERA_SOURCE: "${TRAFFIC_CAMERA_SOURCE:-data/demo.mp4}"
+      TRAFFIC_DB_PATH: "/app/data/traffic.db"
+      TRAFFIC_LOG_LEVEL: "${TRAFFIC_LOG_LEVEL:-INFO}"
+      TRAFFIC_COOKIE_SECURE: "${TRAFFIC_COOKIE_SECURE:-0}"
+      TRAFFIC_TRUST_PROXY: "${TRAFFIC_TRUST_PROXY:-0}"
+      TRAFFIC_ADMIN_USER: "${TRAFFIC_ADMIN_USER:-admin}"
+      TRAFFIC_ADMIN_PASSWORD: "${TRAFFIC_ADMIN_PASSWORD:-}"
+      TRAFFIC_SECRET_KEY: "${TRAFFIC_SECRET_KEY:?Set TRAFFIC_SECRET_KEY in .env}"
+      TRAFFIC_API_KEY: "${TRAFFIC_API_KEY:-}"
+      OMP_NUM_THREADS: "${OMP_NUM_THREADS:-2}"
+      OPENBLAS_NUM_THREADS: "${OPENBLAS_NUM_THREADS:-2}"
+    volumes:
+      - edge-data:/app/data
+      - edge-logs:/app/logs
+      - edge-uploads:/app/uploads
+      - edge-output:/app/output
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      - /var/tmp:rw,noexec,nosuid,nodev,size=64m
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: "768M"
+        reservations:
+          cpus: "0.5"
+          memory: "256M"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  edge-data:
+  edge-logs:
+  edge-uploads:
+  edge-output:
