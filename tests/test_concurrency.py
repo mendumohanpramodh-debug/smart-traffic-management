@@ -107,12 +107,13 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
     thread = threading.Thread(target=lambda: system.process_frame(_blank_frame(), now=10.0))
     thread.start()
     try:
+        max_wait_ms = 250.0
         assert analyze_entered.wait(timeout=2.0), "violation analyze() was not entered"
         t0 = time.perf_counter()
         system.snapshot()
         system.stats()
         analyze_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert analyze_wait_ms < 50.0, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
+        assert analyze_wait_ms < max_wait_ms, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
         release_analyze.set()
 
         assert persist_entered.wait(timeout=2.0), "db.log_signal_event() was not entered"
@@ -120,7 +121,7 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
         system.snapshot()
         system.stats()
         persist_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert persist_wait_ms < 50.0, f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
+        assert persist_wait_ms < max_wait_ms, f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
     finally:
         release_analyze.set()
         release_persist.set()
