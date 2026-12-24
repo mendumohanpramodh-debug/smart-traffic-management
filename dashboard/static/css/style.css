@@ -144,7 +144,7 @@ h2 { font-size: 1.02rem; }
 .panel-signals { grid-column: 2; }
 .panel-violations { grid-column: 1 / -1; }
 .panel-account { grid-column: 1 / -1; }
-.panel-audit { grid-column: 1 / -1; }
+.panel-audit { grid-column: 1 / -1; scroll-margin-top: 84px; }
 
 .badge { font-size: .72rem; padding: 3px 9px; border-radius: 999px; background: #1e2d4a; color: var(--muted); border: 1px solid var(--line); }
 .badge-live { color: #052e16; background: var(--green); border-color: transparent; font-weight: 700; }
@@ -275,4 +275,5 @@ h2 { font-size: 1.02rem; }
   .layout { padding: 14px; }
   .kpis, .signal-grid { grid-template-columns: 1fr; }
   .userbox { margin-left: 0; width: 100%; justify-content: flex-end; }
+  .panel-audit { scroll-margin-top: 136px; }
 }
