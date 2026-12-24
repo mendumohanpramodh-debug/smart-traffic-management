@@ -49,10 +49,11 @@
       try {
         const job = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId));
         status.textContent = job.status + " · " + elapsed + "s";
-        progressBar.style.width = Math.min(95, 10 + elapsed * 2) + "%";
+        const pct = Math.min(95, 10 + elapsed * 2);
+        T.setMeterValue(progressWrap, progressBar, pct, 100, pct + "%");
         if (job.status === "done") {
           clearInterval(timer);
-          progressBar.style.width = "100%";
+          T.setMeterValue(progressWrap, progressBar, 100, 100, "100%");
           status.textContent = "complete";
           button.disabled = false;
           const result = job.result || {};
@@ -87,7 +88,7 @@
     button.disabled = true;
     status.textContent = "uploading…";
     progressWrap.classList.remove("hidden");
-    progressBar.style.width = "8%";
+    T.setMeterValue(progressWrap, progressBar, 8, 100, "8%");
     const data = new FormData();
     data.append("video", input.files[0]);
     try {
@@ -99,12 +100,13 @@
       const payload = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(payload.error || ("HTTP " + res.status));
       status.textContent = "queued";
-      progressBar.style.width = "12%";
+      T.setMeterValue(progressWrap, progressBar, 12, 100, "12%");
       poll(payload.job_id);
     } catch (err) {
       button.disabled = false;
       showError(err.message);
       status.textContent = "failed";
+      T.setMeterValue(progressWrap, progressBar, 0, 100, "0%");
       progressWrap.classList.add("hidden");
     }
   });
