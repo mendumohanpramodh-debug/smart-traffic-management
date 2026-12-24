@@ -106,7 +106,10 @@
 
   function updateDensity(counts, levels) {
     if (!el.density) return;
-    const max = Math.max(20, ...Object.values(counts || {}));
+    const countValues = Object.values(counts || {}).map(function (v) {
+      return Number(v) || 0;
+    });
+    const max = Math.max(20, ...countValues);
     lanes.forEach(function (lane) {
       const entry = densityRows[lane];
       if (!entry) return;

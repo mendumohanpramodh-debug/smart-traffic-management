@@ -246,11 +246,12 @@ def test_templates_accessibility_semantics(client, admin_client):
 
     index_html = admin_client.get("/").get_data(as_text=True)
     assert '<span class="brand-mark" aria-hidden="true">' in index_html
-    assert '<span id="status-dot" class="dot" aria-hidden="true">' in index_html
+    assert '<span id="status-dot" class="dot" aria-hidden="true"></span>' in index_html
     for level in ("clear", "light", "moderate", "heavy", "congested"):
         assert f'<i class="swatch {level}" aria-hidden="true"></i>' in index_html
 
     upload_html = admin_client.get("/upload").get_data(as_text=True)
+    assert '<span class="brand-mark" aria-hidden="true">' in upload_html
     assert '<span class="drop-icon" aria-hidden="true">' in upload_html
     assert 'id="progress-wrap"' not in upload_html
     assert '<progress id="progress-bar"' in upload_html
