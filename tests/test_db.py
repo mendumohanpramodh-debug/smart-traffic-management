@@ -129,3 +129,60 @@ def test_get_upload_by_output_name_matches_relative_absolute_and_rejects_travers
     assert db.get_upload_by_output_name("../annotated_1234_clip.mp4") is None
     assert db.get_upload_by_output_name("sub/annotated_1234_clip.mp4") is None
     assert db.get_upload_by_output_name("..") is None
+
+
+def test_session_lifecycle_revocation_and_purge(tmp_path):
+    db = Database(tmp_path / "traffic.db")
+    db.create_user("alice", "hash", "operator")
+    db.create_user("bob", "hash", "viewer")
+
+    sid1 = db.create_session("alice", ttl=3600)
+    sid2 = db.create_session("alice", ttl=3600)
+    bob_sid = db.create_session("bob", ttl=3600)
+    expired_sid = db.create_session("alice", ttl=-10)
+
+    # Raw session ID is hashed before storage
+    with db._connect() as conn:
+        stored_ids = {r["session_id"] for r in conn.execute("SELECT session_id FROM sessions").fetchall()}
+    assert sid1 not in stored_ids
+    assert sid2 not in stored_ids
+
+    active = db.get_active_session(sid1)
+    assert active is not None
+    assert active["username"] == "alice"
+    assert active["role"] == "operator"
+    assert db.get_active_session(expired_sid) is None
+    assert db.get_active_session("nonexistent") is None
+    assert db.get_active_session(None) is None
+
+    # Revoking one session leaves other sessions untouched
+    assert db.revoke_session(sid1) is True
+    assert db.revoke_session(sid1) is False
+    assert db.get_active_session(sid1) is None
+    assert db.get_active_session(sid2) is not None
+    assert db.get_active_session(bob_sid) is not None
+
+    # Deactivating a user revokes all their active sessions in the same transaction
+    assert db.set_user_active("alice", False) is True
+    assert db.get_active_session(sid2) is None
+    # Re-activating does not resurrect previously revoked sessions
+    assert db.set_user_active("alice", True) is True
+    assert db.get_active_session(sid2) is None
+    # Bob's session is unaffected
+    assert db.get_active_session(bob_sid) is not None
+
+    # Revoking all sessions for a user
+    sid3 = db.create_session("alice", ttl=3600)
+    sid4 = db.create_session("alice", ttl=3600)
+    assert db.revoke_user_sessions("alice") == 2
+    assert db.get_active_session(sid3) is None
+    assert db.get_active_session(sid4) is None
+
+    # Purging expired sessions removes expired rows only
+    assert db.purge_expired_sessions() == 1
+    assert db.get_active_session(bob_sid) is not None
+
+    # purge_older_than also purges expired sessions
+    db.create_session("bob", ttl=-5)
+    assert db.purge_older_than(days=30) == 1
+    assert db.get_active_session(bob_sid) is not None

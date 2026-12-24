@@ -7,7 +7,9 @@ readers from blocking the writer.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -79,7 +81,22 @@ CREATE TABLE IF NOT EXISTS uploads (
     output_path TEXT,
     username TEXT
 );
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY (username) REFERENCES users(username) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 """
+
+
+def _hash_session_id(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 def utc_now() -> str:
@@ -210,7 +227,67 @@ class Database:
     def set_user_active(self, username: str, active: bool) -> bool:
         with self._connect() as conn:
             cur = conn.execute("UPDATE users SET active=? WHERE username=?", (1 if active else 0, username))
+            if cur.rowcount > 0 and not active:
+                conn.execute(
+                    "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
+                    (utc_now(), username),
+                )
             return cur.rowcount > 0
+
+    # -- sessions -------------------------------------------------------
+    def create_session(self, username: str, ttl: int | float | timedelta = 8 * 3600) -> str:
+        raw_sid = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        delta = ttl if isinstance(ttl, timedelta) else timedelta(seconds=float(ttl))
+        created_at = now.isoformat(timespec="seconds")
+        expires_at = (now + delta).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions (session_id, username, created_at, expires_at, revoked_at) "
+                "VALUES (?,?,?,?,NULL)",
+                (_hash_session_id(raw_sid), username, created_at, expires_at),
+            )
+        return raw_sid
+
+    def get_active_session(self, session_id: str | None) -> dict | None:
+        if not session_id or not isinstance(session_id, str):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT s.session_id, s.username, s.created_at, s.expires_at, s.revoked_at, "
+                "u.role, u.active "
+                "FROM sessions s "
+                "JOIN users u ON u.username = s.username "
+                "WHERE s.session_id = ? "
+                "AND s.revoked_at IS NULL "
+                "AND s.expires_at > ? "
+                "AND u.active = 1",
+                (_hash_session_id(session_id), utc_now()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def revoke_session(self, session_id: str | None) -> bool:
+        if not session_id or not isinstance(session_id, str):
+            return False
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE sessions SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL",
+                (utc_now(), _hash_session_id(session_id)),
+            )
+            return cur.rowcount > 0
+
+    def revoke_user_sessions(self, username: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
+                (utc_now(), username),
+            )
+            return cur.rowcount
+
+    def purge_expired_sessions(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),))
+            return cur.rowcount
 
     # -- reads ----------------------------------------------------------
     def recent_violations(self, limit: int = 50) -> list[dict]:
@@ -298,9 +375,12 @@ class Database:
 
     def purge_older_than(self, days: int = 90) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        now = utc_now()
         removed = 0
         with self._connect() as conn:
             for table in ("violations", "signal_events", "lane_metrics", "audit_log"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
+            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            removed += cur.rowcount
         return removed
