@@ -10,7 +10,7 @@
 <body data-role="{{ user.role if user else '' }}">
   <header class="topbar">
     <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark">◈</span>
+      <span class="brand-mark" aria-hidden="true">◈</span>
       <span>Smart Traffic</span>
       <span class="tag">v{{ version }}</span>
     </a>
@@ -37,6 +37,8 @@
     <span>{{ app_name }} · detector: {{ detector.name or 'unavailable' }} · {{ detector.device }}</span>
     <span>All actions are audited.</span>
   </footer>
+  <div id="live-region-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="live-region-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <script src="{{ url_for('static', filename='js/app.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>

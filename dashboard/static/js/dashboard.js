@@ -32,6 +32,19 @@
   };
 
   const cards = {};
+  const densityRows = {};
+  let lastViolationsKey = null;
+  let lastAuditKey = null;
+  let prevConnectionState = null;
+  let prevEmergency = null;
+  let prevEmergencyLane = null;
+
+  function rowsKey(items) {
+    if (!items || !items.length) return "0";
+    return items.length + ":" + items.map(function (item) {
+      return item && item.id != null ? item.id : (item && item.ts ? item.ts : "");
+    }).join(",");
+  }
 
   function buildSignals() {
     if (!signalGrid) return;
@@ -63,6 +76,28 @@
     }
   }
 
+  function buildDensity() {
+    if (!el.density) return;
+    el.density.innerHTML = "";
+    lanes.forEach(function (lane) {
+      const row = document.createElement("div");
+      row.className = "density-row";
+      row.innerHTML =
+        '<span>' + T.esc(lane) + '</span>' +
+        '<div class="density-track" role="meter" aria-label="' + T.esc(lane) + ' lane density" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0" aria-valuetext="0 vehicles, CLEAR">' +
+          '<div class="density-fill CLEAR" style="width:0%"></div>' +
+        '</div>' +
+        '<span class="density-value">0 · CLEAR</span>';
+      el.density.appendChild(row);
+      densityRows[lane] = {
+        row: row,
+        track: row.querySelector(".density-track"),
+        fill: row.querySelector(".density-fill"),
+        value: row.querySelector(".density-value"),
+      };
+    });
+  }
+
   function updateSignals(signals) {
     if (!signals || !signals.signals) return;
     Object.keys(signals.signals).forEach(function (lane) {
@@ -81,34 +116,57 @@
     if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
     if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
     if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
+    const isEmergency = Boolean(signals.emergency);
+    const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
+    if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
+      if (isEmergency) {
+        T.announce(
+          emergencyLane
+            ? ("Emergency priority active. Lane " + emergencyLane + " has priority.")
+            : "Emergency priority active.",
+          "assertive"
+        );
+      } else if (prevEmergency === true) {
+        T.announce("Emergency priority cleared.", "polite");
+      }
+      prevEmergency = isEmergency;
+      prevEmergencyLane = emergencyLane;
+    }
   }
 
   function updateDensity(counts, levels) {
     if (!el.density) return;
-    const max = Math.max(20, ...Object.values(counts || {}));
-    el.density.innerHTML = "";
+    const countValues = Object.values(counts || {}).map(function (v) {
+      return Number(v) || 0;
+    });
+    const max = Math.max(20, ...countValues);
     lanes.forEach(function (lane) {
+      const d = densityRows[lane];
+      if (!d) return;
       const count = (counts && counts[lane]) || 0;
       const level = (levels && levels[lane] && levels[lane].level) || "CLEAR";
-      const row = document.createElement("div");
-      row.className = "density-row";
-      row.innerHTML =
-        '<span>' + T.esc(lane) + '</span>' +
-        '<div class="density-track"><div class="density-fill ' + T.esc(level) + '" style="width:' + Math.min(100, (count / max) * 100) + '%"></div></div>' +
-        '<span class="density-value">' + count + ' · ' + T.esc(level) + '</span>';
-      el.density.appendChild(row);
+      const fillClass = "density-fill " + level;
+      const label = count + " · " + level;
+      const valueText = count + (count === 1 ? " vehicle, " : " vehicles, ") + level;
+      if (d.fill.className !== fillClass) d.fill.className = fillClass;
+      T.setMeterValue(d.track, d.fill, count, max, valueText);
+      if (d.value.textContent !== label) d.value.textContent = label;
     });
   }
 
   function renderViolations(items) {
     if (!el.violationsBody) return;
-    if (!items || !items.length) {
+    const list = items || [];
+    const key = rowsKey(list);
+    if (key === lastViolationsKey) return;
+    lastViolationsKey = key;
+    if (!list.length) {
       el.violationsBody.innerHTML = '<tr><td colspan="5" class="muted">No violations recorded yet.</td></tr>';
       if (el.violationCount) el.violationCount.textContent = "0";
       return;
     }
-    if (el.violationCount) el.violationCount.textContent = String(items.length);
-    el.violationsBody.innerHTML = items.map(function (v) {
+    if (el.violationCount) el.violationCount.textContent = String(list.length);
+    el.violationsBody.innerHTML = list.map(function (v) {
       return '<tr>' +
         '<td>' + T.esc(T.time(v.ts)) + '</td>' +
         '<td>' + T.esc(v.lane_id || "—") + '</td>' +
@@ -126,29 +184,42 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
       });
-      await refresh();
+      await statsPoller.trigger();
     } catch (err) {
-      if (el.statusText) el.statusText.textContent = "Override failed: " + err.message;
+      const message = "Override failed: " + err.message;
+      if (el.statusText) el.statusText.textContent = message;
+      T.announce(message, "assertive", { force: true });
     }
   }
 
   async function clearEmergency() {
     try {
       await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      await refresh();
+      await statsPoller.trigger();
     } catch (err) {
-      if (el.statusText) el.statusText.textContent = "Clear failed: " + err.message;
+      const message = "Clear failed: " + err.message;
+      if (el.statusText) el.statusText.textContent = message;
+      T.announce(message, "assertive", { force: true });
     }
   }
 
   async function refresh() {
     try {
-      const stats = await T.fetchJSON("/api/stats");
+      const stats = await T.fetchJSON("/api/stats?compact=1");
       const worker = stats.worker || {};
+      const nextConnectionState = worker.running ? "live" : "worker stopped";
       if (el.statusDot) {
         el.statusDot.className = "dot " + (worker.running ? "live" : "down");
       }
-      if (el.statusText) el.statusText.textContent = worker.running ? "live" : "worker stopped";
+      if (el.statusText) el.statusText.textContent = nextConnectionState;
+      if (nextConnectionState !== prevConnectionState) {
+        if (nextConnectionState === "worker stopped") {
+          T.announce("Live telemetry stopped: worker stopped.", "assertive");
+        } else if (prevConnectionState !== null) {
+          T.announce("Live traffic telemetry restored.", "polite");
+        }
+        prevConnectionState = nextConnectionState;
+      }
       if (el.detector) el.detector.textContent = (stats.detector && stats.detector.name) || "unavailable";
       if (el.source) el.source.textContent = worker.source || "—";
       if (el.updated) el.updated.textContent = T.time(stats.updated_at);
@@ -165,12 +236,16 @@
     } catch (err) {
       if (el.statusDot) el.statusDot.className = "dot down";
       if (el.statusText) el.statusText.textContent = "connection lost";
+      if (prevConnectionState !== "connection lost") {
+        prevConnectionState = "connection lost";
+        T.announce("Connection to live traffic API lost.", "assertive");
+      }
     }
   }
 
   async function refreshViolations() {
     try {
-      const data = await T.fetchJSON("/api/violations");
+      const data = await T.fetchJSON("/api/violations?compact=1");
       renderViolations(data.recent || []);
     } catch (err) { /* handled by refresh */ }
   }
@@ -178,8 +253,11 @@
   async function refreshAudit() {
     if (!el.auditBody) return;
     try {
-      const data = await T.fetchJSON("/api/audit");
+      const data = await T.fetchJSON("/api/audit?limit=30");
       const rows = (data.recent || []).slice(0, 30);
+      const key = rowsKey(rows);
+      if (key === lastAuditKey) return;
+      lastAuditKey = key;
       el.auditBody.innerHTML = rows.length ? rows.map(function (a) {
         return '<tr><td>' + T.esc(T.time(a.ts)) + '</td><td>' + T.esc(a.username || "—") + '</td>' +
           '<td>' + T.esc(a.action) + '</td><td>' + T.esc(a.detail || "") + '</td><td>' + T.esc(a.ip || "") + '</td></tr>';
@@ -187,15 +265,84 @@
     } catch (err) { /* admin only */ }
   }
 
+  function createPoller(fn, intervalMs) {
+    let timerId = null;
+    let inFlight = false;
+    let rerun = false;
+
+    function clearTimer() {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    }
+
+    function schedule() {
+      clearTimer();
+      if (document.hidden) return;
+      timerId = setTimeout(tick, intervalMs);
+    }
+
+    async function tick() {
+      if (document.hidden) return;
+      if (inFlight) {
+        rerun = true;
+        return;
+      }
+      clearTimer();
+      inFlight = true;
+      try {
+        await fn();
+      } finally {
+        inFlight = false;
+        if (rerun && !document.hidden) {
+          rerun = false;
+          tick();
+        } else {
+          rerun = false;
+          schedule();
+        }
+      }
+    }
+
+    return {
+      start: function () {
+        if (!document.hidden) tick();
+      },
+      pause: function () {
+        rerun = false;
+        clearTimer();
+      },
+      resume: function () {
+        if (!document.hidden) tick();
+      },
+      trigger: function () {
+        return tick();
+      },
+    };
+  }
+
   buildSignals();
+  buildDensity();
   const clear1 = document.getElementById("clear-emergency");
   const clear2 = document.getElementById("clear-emergency-2");
   if (clear1) clear1.addEventListener("click", clearEmergency);
   if (clear2) clear2.addEventListener("click", clearEmergency);
 
-  refresh();
-  refreshViolations();
-  setInterval(refresh, 1000);
-  setInterval(refreshViolations, 3000);
-  if (el.auditBody) { refreshAudit(); setInterval(refreshAudit, 5000); }
+  const statsPoller = createPoller(refresh, 1000);
+  const violationsPoller = createPoller(refreshViolations, 3000);
+  const pollers = [statsPoller, violationsPoller];
+  if (el.auditBody) {
+    pollers.push(createPoller(refreshAudit, 5000));
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      pollers.forEach(function (p) { p.pause(); });
+    } else {
+      pollers.forEach(function (p) { p.resume(); });
+    }
+  });
+
+  pollers.forEach(function (p) { p.start(); });
 })();
