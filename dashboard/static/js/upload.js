@@ -16,6 +16,7 @@
   function showError(message) {
     errorBox.textContent = message;
     errorBox.classList.remove("hidden");
+    T.announce(message, "assertive", { force: true });
   }
 
   function clearError() {
@@ -44,6 +45,7 @@
 
   function poll(jobId) {
     let elapsed = 0;
+    let lastPhase = "queued";
     const timer = setInterval(async function () {
       elapsed += 1;
       try {
@@ -57,18 +59,28 @@
           status.textContent = "complete";
           button.disabled = false;
           const result = job.result || {};
+          const processed = result.frames_processed || 0;
+          const violations = result.violations_total || 0;
           document.getElementById("res-frames").textContent = result.frames_total || 0;
-          document.getElementById("res-processed").textContent = result.frames_processed || 0;
+          document.getElementById("res-processed").textContent = processed;
           document.getElementById("res-detections").textContent = result.detections_total || 0;
-          document.getElementById("res-violations").textContent = result.violations_total || 0;
+          document.getElementById("res-violations").textContent = violations;
           const link = document.getElementById("result-link");
           link.href = result.output_url || "#";
           resultPanel.classList.remove("hidden");
+          T.announce(
+            "Analysis complete. Processed " + processed + " frames with " + violations + " violations.",
+            "polite"
+          );
         } else if (job.status === "error") {
           clearInterval(timer);
           button.disabled = false;
           showError(job.error || "analysis failed");
           status.textContent = "failed";
+        } else if (job.status && job.status !== lastPhase) {
+          lastPhase = job.status;
+          const phaseLabel = job.status === "running" ? "processing" : job.status;
+          T.announce("Video analysis " + phaseLabel + ".", "polite");
         }
       } catch (err) {
         clearInterval(timer);
@@ -87,6 +99,7 @@
     }
     button.disabled = true;
     status.textContent = "uploading…";
+    T.announce("Uploading video.", "polite", { force: true });
     progressWrap.classList.remove("hidden");
     T.setMeterValue(progressWrap, progressBar, 8, 100, "8%");
     const data = new FormData();
@@ -100,6 +113,7 @@
       const payload = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(payload.error || ("HTTP " + res.status));
       status.textContent = "queued";
+      T.announce("Upload complete. Video queued for analysis.", "polite");
       T.setMeterValue(progressWrap, progressBar, 12, 100, "12%");
       poll(payload.job_id);
     } catch (err) {

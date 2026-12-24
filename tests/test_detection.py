@@ -97,6 +97,116 @@ def test_iou_and_tracker_identity():
     assert tracker.update([det([12, 12, 32, 32])])[0].track_id != track_id
 
 
+def test_iou_matrix_matches_scalar_iou_and_handles_degenerate_boxes():
+    import warnings
+    from detection.tracker import _iou_matrix
+
+    det_boxes = [
+        [0, 0, 10, 10],
+        [5, 0, 15, 10],
+        [20, 20, 30, 30],
+        [10, 10, 10, 20],  # zero width
+        [10, 10, 20, 10],  # zero height
+        [10, 10, 10, 10],  # zero area
+        [20, 20, 10, 10],  # inverted
+    ]
+    track_boxes = [
+        [0, 0, 10, 10],
+        [5, 5, 15, 15],
+        [10, 10, 10, 10],
+        [100, 100, 120, 120],
+    ]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        matrix = _iou_matrix(det_boxes, track_boxes)
+
+    assert not caught
+    assert matrix.shape == (len(det_boxes), len(track_boxes))
+    for i, db in enumerate(det_boxes):
+        for j, tb in enumerate(track_boxes):
+            assert matrix[i, j] == pytest.approx(iou(db, tb))
+
+    assert _iou_matrix([], track_boxes).shape == (0, len(track_boxes))
+    assert _iou_matrix(det_boxes, []).shape == (len(det_boxes), 0)
+
+
+def test_tracker_multi_vehicle_matching_and_numpy_fallback_equivalence(monkeypatch):
+    import detection.tracker as tracker_mod
+
+    frames = [
+        [det([10, 10, 50, 50]), det([100, 10, 140, 50]), det([200, 100, 250, 140])],
+        [det([12, 12, 52, 52]), det([205, 102, 255, 142]), det([300, 300, 340, 340])],
+        [],  # missed frame retains tracks
+        [det([14, 14, 54, 54]), det([102, 12, 142, 52]), det([208, 104, 258, 144])],
+        [det([400, 400, 440, 440])],  # new vehicle only
+    ]
+
+    def run_sequence():
+        tracker = SimpleTracker(iou_threshold=0.3, max_age=2)
+        snapshots = []
+        for frame_dets in frames:
+            tracks = tracker.update(frame_dets)
+            snapshots.append(
+                ([(t.track_id, t.bbox, t.hits, t.last_seen) for t in tracks], sorted(tracker.tracks.keys()))
+            )
+        return snapshots
+
+    vectorized_result = run_sequence()
+
+    monkeypatch.setattr(tracker_mod, "np", None)
+    fallback_result = run_sequence()
+
+    assert vectorized_result == fallback_result
+    # Vehicle 1 persisted across frames 0, 1, 3 with ID 1
+    assert vectorized_result[0][0][0][0] == 1
+    assert vectorized_result[1][0][0][0] == 1
+    assert vectorized_result[3][0][0][0] == 1
+    assert vectorized_result[3][0][0][2] == 3
+    # Vehicle 2 was missed in frame 1 & 2 (age 2 <= max_age=2) and re-matched in frame 3
+    assert vectorized_result[3][0][1][0] == 2
+
+
+def test_tracker_exact_iou_threshold_and_edge_cases(monkeypatch):
+    import warnings
+    import detection.tracker as tracker_mod
+
+    # [0,0,10,10] vs [5,0,15,10]: inter=50, union=150 -> IoU = 1/3
+    exact_threshold = 50.0 / 150.0
+
+    for use_numpy in (True, False):
+        if not use_numpy:
+            monkeypatch.setattr(tracker_mod, "np", None)
+
+        tracker = SimpleTracker(iou_threshold=exact_threshold, max_age=1)
+        # Empty detections on empty tracker
+        assert tracker.update([]) == []
+        assert tracker.frame_index == 1
+
+        # Create track directly when self.tracks is empty
+        t1 = tracker.update([det([0, 0, 10, 10])])
+        assert len(t1) == 1
+        first_id = t1[0].track_id
+
+        # Score == iou_threshold must match
+        t2 = tracker.update([det([5, 0, 15, 10])])
+        assert t2[0].track_id == first_id
+        assert t2[0].hits == 2
+
+        # Degenerate zero-area boxes must not raise warnings or falsely match
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            t3 = tracker.update([det([5, 0, 5, 10]), det([5, 0, 15, 0])])
+        assert not caught
+        assert len(t3) == 2
+        assert all(t.track_id != first_id for t in t3)
+
+        # Two empty frames prune tracks with max_age=1
+        assert tracker.update([]) == []
+        assert tracker.update([]) == []
+        assert tracker.tracks == {}
+
+
 def _crossing_tracker():
     tracker = SimpleTracker(iou_threshold=0.3, max_age=5)
     tracker.update([det([10, 20, 30, 60])])
