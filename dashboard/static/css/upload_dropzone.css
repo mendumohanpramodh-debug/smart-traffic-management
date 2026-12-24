@@ -1,0 +1,273 @@
+/* Command-center accessible video upload dropzone styles (zero-CDN). */
+
+.upload-dropzone-region {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text, #e6edf7);
+}
+
+.upload-dropzone-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 36px 24px;
+  border: 2px dashed var(--line, #647ea6);
+  border-radius: var(--radius, 14px);
+  background: linear-gradient(
+    180deg,
+    var(--panel, #131f35) 0%,
+    var(--bg-soft, #111b2e) 100%
+  );
+  box-shadow: var(--shadow, 0 18px 40px rgba(0, 0, 0, 0.28));
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+
+.upload-dropzone-surface:hover {
+  border-color: var(--accent, #2dd4bf);
+  background: #10243a;
+}
+
+.upload-dropzone-surface:focus-visible,
+.upload-dropzone-clear:focus-visible {
+  outline: 2px solid var(--accent, #2dd4bf);
+  outline-offset: 3px;
+  box-shadow:
+    0 0 0 4px var(--bg, #0b1220),
+    0 0 0 6px rgba(45, 212, 191, 0.35);
+}
+
+.upload-dropzone-surface.is-dragover,
+.upload-dropzone-surface.dragover,
+.upload-dropzone-region.is-dragover .upload-dropzone-surface {
+  border-style: solid;
+  border-color: var(--accent, #2dd4bf);
+  background: rgba(45, 212, 191, 0.12);
+  box-shadow:
+    0 0 0 3px rgba(45, 212, 191, 0.28),
+    var(--shadow, 0 18px 40px rgba(0, 0, 0, 0.28));
+  transform: translateY(-1px);
+}
+
+.upload-dropzone-region.is-error .upload-dropzone-surface {
+  border-color: var(--red, #ef4444);
+  background: rgba(239, 68, 68, 0.08);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22);
+}
+
+.upload-dropzone-region.is-success .upload-dropzone-surface {
+  border-color: var(--green, #22c55e);
+}
+
+.upload-dropzone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: rgba(45, 212, 191, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  color: var(--accent, #2dd4bf);
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.upload-dropzone-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--text, #e6edf7);
+}
+
+.upload-dropzone-hint {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted, #8ba0bf);
+  max-width: 44ch;
+}
+
+.upload-dropzone-formats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.upload-dropzone-chip {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #647ea6);
+  background: var(--bg-soft, #111b2e);
+  color: var(--muted, #8ba0bf);
+}
+
+.upload-dropzone-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #647ea6);
+  background: var(--bg-soft, #111b2e);
+}
+
+.upload-dropzone-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.upload-dropzone-filetype {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent-2, #38bdf8);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.upload-dropzone-filename {
+  font-weight: 600;
+  color: var(--text, #e6edf7);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-dropzone-filesize {
+  flex-shrink: 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted, #8ba0bf);
+}
+
+.upload-dropzone-clear {
+  border: 1px solid var(--line, #647ea6);
+  background: transparent;
+  color: var(--text, #e6edf7);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.upload-dropzone-clear:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: var(--red, #ef4444);
+  color: #fecaca;
+}
+
+.upload-dropzone-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #647ea6);
+  background: #0a1424;
+}
+
+.upload-dropzone-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  color: var(--muted, #8ba0bf);
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-dropzone-progress-el {
+  width: 100%;
+  height: 10px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: #132238;
+  overflow: hidden;
+}
+
+.upload-dropzone-progress-el::-webkit-progress-bar {
+  background: #132238;
+  border-radius: 999px;
+}
+
+.upload-dropzone-progress-el::-webkit-progress-value {
+  background: linear-gradient(
+    90deg,
+    var(--accent, #2dd4bf),
+    var(--accent-2, #38bdf8)
+  );
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.upload-dropzone-progress-el::-moz-progress-bar {
+  background: linear-gradient(
+    90deg,
+    var(--accent, #2dd4bf),
+    var(--accent-2, #38bdf8)
+  );
+  border-radius: 999px;
+}
+
+.upload-dropzone-message {
+  margin: 0;
+  min-height: 1.25em;
+  font-size: 0.85rem;
+  color: var(--muted, #8ba0bf);
+}
+
+.upload-dropzone-message.is-error {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #7f1d1d;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+  font-weight: 500;
+}
+
+.upload-dropzone-message.is-success {
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid #166534;
+  background: rgba(34, 197, 94, 0.12);
+  color: #bbf7d0;
+}
+
+.upload-dropzone-region .hidden {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upload-dropzone-surface,
+  .upload-dropzone-clear,
+  .upload-dropzone-progress-el::-webkit-progress-value {
+    transition: none;
+    transform: none;
+  }
+}
