@@ -340,8 +340,9 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/stats?compact=1").status_code == 200
     compact_stats_queries = len(selects)
 
-    assert default_stats_queries == 5
-    assert compact_stats_queries == 1
+    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
+    assert default_stats_queries == 6
+    assert compact_stats_queries == 2
 
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
@@ -351,6 +352,6 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 6
-    assert compact_violations_queries == 1
+    assert default_violations_queries == 7
+    assert compact_violations_queries == 2
 
