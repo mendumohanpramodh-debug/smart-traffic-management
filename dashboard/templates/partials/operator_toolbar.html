@@ -1,0 +1,218 @@
+{% set active_window = default_window|default('24h') %}
+{% set window_hours = {'1h': 1, '6h': 6, '24h': 24, '7d': 168} %}
+{% set active_hours = window_hours.get(active_window, 24) %}
+
+<section
+  class="operator-toolbar"
+  role="region"
+  aria-label="Operator command toolbar"
+  data-operator-toolbar
+>
+  <div class="operator-toolbar__section">
+    <span class="operator-toolbar__label" id="operator-window-label">Time window</span>
+    <div
+      class="time-window-group"
+      role="group"
+      aria-labelledby="operator-window-label"
+      aria-label="Time window selector"
+    >
+      <button
+        type="button"
+        class="time-window-btn{% if active_window == '1h' %} is-active{% endif %}"
+        data-window="1h"
+        data-hours="1"
+        aria-pressed="{{ 'true' if active_window == '1h' else 'false' }}"
+        aria-label="Last 1 hour"
+      >1h</button>
+      <button
+        type="button"
+        class="time-window-btn{% if active_window == '6h' %} is-active{% endif %}"
+        data-window="6h"
+        data-hours="6"
+        aria-pressed="{{ 'true' if active_window == '6h' else 'false' }}"
+        aria-label="Last 6 hours"
+      >6h</button>
+      <button
+        type="button"
+        class="time-window-btn{% if active_window == '24h' %} is-active{% endif %}"
+        data-window="24h"
+        data-hours="24"
+        aria-pressed="{{ 'true' if active_window == '24h' else 'false' }}"
+        aria-label="Last 24 hours"
+      >24h</button>
+      <button
+        type="button"
+        class="time-window-btn{% if active_window == '7d' %} is-active{% endif %}"
+        data-window="7d"
+        data-hours="168"
+        aria-pressed="{{ 'true' if active_window == '7d' else 'false' }}"
+        aria-label="Last 7 days"
+      >7d</button>
+    </div>
+    <span class="operator-toolbar__status" data-window-status aria-live="polite">Window: {{ active_window }}</span>
+  </div>
+
+  <div class="operator-toolbar__section">
+    <div class="export-control">
+      <button
+        type="button"
+        class="btn btn-small"
+        data-export-toggle
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-controls="operator-export-menu"
+        aria-label="Export telemetry data"
+      >Export</button>
+
+      <div
+        id="operator-export-menu"
+        class="export-menu"
+        role="region"
+        aria-label="Telemetry export options"
+        data-export-menu
+        hidden
+      >
+        <p class="export-menu__heading">Download dataset</p>
+        <ul class="export-menu__list">
+          <li class="export-menu__row">
+            <span class="export-menu__dataset">Violations</span>
+            <span class="export-menu__actions">
+              <a
+                class="export-menu__link"
+                href="/api/export/violations?format=csv&amp;hours={{ active_hours }}"
+                data-export-dataset="violations"
+                data-export-format="csv"
+                download
+                aria-label="Export violations as CSV"
+              >CSV</a>
+              <a
+                class="export-menu__link"
+                href="/api/export/violations?format=json&amp;hours={{ active_hours }}"
+                data-export-dataset="violations"
+                data-export-format="json"
+                download
+                aria-label="Export violations as JSON"
+              >JSON</a>
+            </span>
+          </li>
+          <li class="export-menu__row">
+            <span class="export-menu__dataset">Signals</span>
+            <span class="export-menu__actions">
+              <a
+                class="export-menu__link"
+                href="/api/export/signals?format=csv&amp;hours={{ active_hours }}"
+                data-export-dataset="signals"
+                data-export-format="csv"
+                download
+                aria-label="Export signals as CSV"
+              >CSV</a>
+              <a
+                class="export-menu__link"
+                href="/api/export/signals?format=json&amp;hours={{ active_hours }}"
+                data-export-dataset="signals"
+                data-export-format="json"
+                download
+                aria-label="Export signals as JSON"
+              >JSON</a>
+            </span>
+          </li>
+          <li class="export-menu__row">
+            <span class="export-menu__dataset">Metrics</span>
+            <span class="export-menu__actions">
+              <a
+                class="export-menu__link"
+                href="/api/export/metrics?format=csv&amp;hours={{ active_hours }}"
+                data-export-dataset="metrics"
+                data-export-format="csv"
+                download
+                aria-label="Export metrics as CSV"
+              >CSV</a>
+              <a
+                class="export-menu__link"
+                href="/api/export/metrics?format=json&amp;hours={{ active_hours }}"
+                data-export-dataset="metrics"
+                data-export-format="json"
+                download
+                aria-label="Export metrics as JSON"
+              >JSON</a>
+            </span>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <button
+      type="button"
+      class="btn btn-small btn-ghost"
+      data-action="refresh"
+      aria-label="Refresh telemetry data (shortcut r)"
+    >
+      <span>Refresh</span>
+      <kbd class="operator-kbd" aria-hidden="true">r</kbd>
+    </button>
+
+    <button
+      type="button"
+      class="btn btn-small btn-ghost"
+      data-action="toggle-shortcuts"
+      aria-haspopup="dialog"
+      aria-expanded="false"
+      aria-controls="operator-shortcuts-dialog"
+      aria-label="Open keyboard shortcuts help (shortcut ?)"
+    >
+      <span>Shortcuts</span>
+      <kbd class="operator-kbd" aria-hidden="true">?</kbd>
+    </button>
+  </div>
+</section>
+
+<dialog
+  id="operator-shortcuts-dialog"
+  class="operator-dialog"
+  aria-labelledby="operator-shortcuts-title"
+  aria-describedby="operator-shortcuts-desc"
+  data-shortcuts-dialog
+>
+  <header class="operator-dialog__head">
+    <h2 id="operator-shortcuts-title" class="operator-dialog__title">Keyboard shortcuts</h2>
+    <button
+      type="button"
+      class="btn btn-small btn-ghost"
+      data-action="close-shortcuts"
+      aria-label="Close keyboard shortcuts dialog"
+    >Close</button>
+  </header>
+  <div class="operator-dialog__body">
+    <p id="operator-shortcuts-desc" class="operator-dialog__note">
+      Shortcuts are automatically ignored while typing in inputs, textareas, selects, or editable fields.
+    </p>
+    <dl class="shortcut-list">
+      <div class="shortcut-list__item">
+        <dt class="shortcut-list__keys">
+          <kbd class="operator-kbd">1</kbd>
+          <span class="muted" aria-hidden="true">–</span>
+          <kbd class="operator-kbd">4</kbd>
+        </dt>
+        <dd class="shortcut-list__desc">Focus lane signal cards 1 through 4</dd>
+      </div>
+      <div class="shortcut-list__item">
+        <dt class="shortcut-list__keys">
+          <kbd class="operator-kbd">r</kbd>
+        </dt>
+        <dd class="shortcut-list__desc">Trigger immediate telemetry refresh</dd>
+      </div>
+      <div class="shortcut-list__item">
+        <dt class="shortcut-list__keys">
+          <kbd class="operator-kbd">?</kbd>
+        </dt>
+        <dd class="shortcut-list__desc">Toggle keyboard shortcuts help dialog</dd>
+      </div>
+      <div class="shortcut-list__item">
+        <dt class="shortcut-list__keys">
+          <kbd class="operator-kbd">Esc</kbd>
+        </dt>
+        <dd class="shortcut-list__desc">Close open dialog or export menu</dd>
+      </div>
+    </dl>
+  </div>
+</dialog>
