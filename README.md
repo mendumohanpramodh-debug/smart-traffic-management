@@ -1,264 +1,296 @@
 # Smart Traffic Management
 
-An end-to-end traffic control and analytics system for a single intersection:
-vehicle detection and tracking, per-approach density, adaptive signal timing,
-red-light and footpath violations, an audited operator console, and offline
-video analysis.
+**Production-grade real-time traffic analytics, adaptive signal control, violation evidence capture, and audited operator console for single-intersection deployments.**
 
-![Annotated demo frame](docs/screenshot.jpg)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)](.github/workflows/ci.yml)
+[![Flask 3](https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white)](requirements.txt)
+[![YOLO11](https://img.shields.io/badge/YOLO11-Ultralytics%208.3-00FFFF?logo=yolo&logoColor=black)](scripts/download_models.py)
+[![OpenCV](https://img.shields.io/badge/OpenCV-Headless-5C3EE8?logo=opencv&logoColor=white)](requirements.txt)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Mode-003B57?logo=sqlite&logoColor=white)](core/db.py)
+[![License](https://img.shields.io/badge/License-See%20Licensing-lightgrey)](#honest-limitations--licensing)
 
-The default demo runs on a real intersection clip and a YOLO11 detector. Every
-number shown below is produced by the code in this repository — nothing is
-mocked.
+[Key Capabilities](#key-capabilities) · [60-Second Quickstart](#60-second-quickstart) · [Architecture](#architecture-at-a-glance) · [API & Security](#api--security-overview) · [Configuration & Deployment](#configuration--deployment) · [Documentation & Contributing](#documentation--contributing)
 
-## What works
+---
 
-- **Detection & tracking** — YOLO11 (`yolo11m` by default, `yolo11n` for CPU),
-  COCO vehicle classes, IoU tracker so a vehicle is counted once.
-- **Lane analytics** — normalized polygons per approach, bottom-centre (ground
-  point) assignment, five density levels, live per-lane counts.
-- **Adaptive signals** — real phase machine `GREEN → YELLOW → ALL_RED → GREEN`,
-  min/max green, demand-based lane selection, busy-lane extension, bounded
-  emergency/operator priority.
-- **Violations** — stop-line crossing while the approach is red, footpath
-  encroachment, cooldown and per-track de-duplication, JPEG evidence snapshots.
-- **Persistence** — SQLite (WAL) for violations, signal transitions, lane
-  metrics, uploads, users and an append-only audit trail.
-- **Dashboard** — live MJPEG feed, KPIs, signal cards, density bars, violation
-  table, admin audit view. No CDN or internet access required.
-- **Video analysis** — upload a clip, process it in the background, download the
-  annotated MP4; jobs are tracked through the API.
-- **Operations** — `/healthz`, `/readyz`, Prometheus-style `/metrics`, structured
-  rotating logs, retention purge, Docker image, CI.
-- **Security** — hashed passwords (PBKDF2), session auth, three roles, CSRF on
-  every mutation, login/upload rate limits, machine API key, security headers,
-  upload validation, path-traversal protection.
+![Annotated live intersection demo frame](docs/screenshot.jpg)
 
-## Quick start
+> Runs out of the box on a real intersection video clip (`data/demo.mp4`) with SHA-256-verified YOLO11 weights (`yolo11m` default, `yolo11n` fallback). Zero mocked metrics, zero external CDN dependencies, and fully offline-capable at runtime.
+
+---
+
+## Key Capabilities
+
+| Domain | Capabilities |
+| :--- | :--- |
+| **Real-Time Multi-Lane Detection & Tracking** | YOLO11 object detection (`yolo11m` default, `yolo11n` CPU fallback) across COCO vehicle classes (`bicycle`, `car`, `motorcycle`, `bus`, `truck`), IoU multi-object tracking (`SimpleTracker`) for deduplicated vehicle counts, normalized Shapely lane polygons with bottom-centre ground-point assignment, and five live congestion density levels per approach. |
+| **Adaptive Traffic Signal Control** | Deterministic `GREEN → YELLOW → ALL_RED → GREEN` phase state machine (`SmartSignalController`) with configurable `min_green`/`max_green`/`yellow`/`all_red`, demand-driven approach selection, busy-lane green extension, bounded emergency vehicle preemption (optional custom weights via `models.emergency`), and audited manual operator overrides (`5–300s`). |
+| **Red-Light & Footpath Violation Detection** | Geometric stop-line crossing detection while an approach is `RED` (global or per-approach `stopline.y_by_lane`), footpath polygon encroachment detection, per-track cooldown/de-duplication, and automatic JPEG evidence snapshot capture to `data/violations/`. |
+| **Offline Video Analysis** | Authenticated background video analysis queue (`JobManager`) accepting `.mp4`, `.avi`, `.mov`, `.mkv`, `.webm` (probed with OpenCV to reject non-video payloads), generating downloadable annotated MP4s with detection and violation summaries. |
+| **Enterprise Security** | PBKDF2-SHA256 (`600,000` iterations) password hashing, SQLite-backed revocable sessions, three-tier RBAC (`viewer` < `operator` < `admin`), timed signed CSRF tokens (`itsdangerous`) on every state-changing session request, sliding-window rate limiting on login & uploads, append-only `audit_log`, strict CSP (`default-src 'self'`, `script-src 'self'`, `frame-ancestors 'none'`) & hardening headers, path-traversal guards, and URL credential redaction. |
+| **Production Observability** | Unauthenticated `/healthz` liveness and `/readyz` readiness probes (verifying detector, SQLite DB, and live worker), Prometheus-format `/metrics` exposition endpoint, rotating structured logs under `logs/`, and configurable data retention purge (`POST /api/purge` or `retention.purge_on_start`). |
+
+---
+
+## 60-Second Quickstart
+
+### 1. Local Python Setup (CPU or GPU)
+
+Requires **Python 3.11 or 3.12**.
 
 ```bash
-git clone <this-repo> smart-traffic-management
+git clone https://github.com/mendumohanpramodh-debug/smart-traffic-management.git
 cd smart-traffic-management
 
-python3.12 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
+
+# CPU installation (default — uses prebuilt PyTorch CPU wheels)
 pip install -r requirements-cpu.txt
 
+# OR GPU installation (CUDA 12.6 — then set TRAFFIC_DEVICE=cuda:0 in .env)
+# pip install -r requirements-gpu.txt
+
+# Download and SHA-256-verify YOLO11 detector weights
 python scripts/download_models.py --model yolo11m
-cp .env.example .env            # then set TRAFFIC_ADMIN_PASSWORD and TRAFFIC_SECRET_KEY
+
+# Create local environment file and configure TRAFFIC_ADMIN_PASSWORD & TRAFFIC_SECRET_KEY
+cp .env.example .env
 ```
 
-Start the server:
+Start the dashboard:
 
 ```bash
+# Development server
 python dashboard/app.py
-# or, for a production-style server:
+
+# Production-style WSGI server (single worker + threads required)
 gunicorn --workers 1 --threads 8 --bind 127.0.0.1:5000 wsgi:app
 ```
 
-Open <http://127.0.0.1:5000> and sign in with the bootstrap admin. If
-`TRAFFIC_ADMIN_PASSWORD` is empty, a random password is generated on first start
-and printed once to the log (`docker compose logs` / the terminal). The demo
-clip at `data/demo.mp4` starts playing automatically.
+Open **<http://127.0.0.1:5000>** and sign in as the bootstrap admin (`TRAFFIC_ADMIN_USER`, default `admin`). If `TRAFFIC_ADMIN_PASSWORD` is left blank on first start, a random one-time password is generated and logged once to stdout.
 
-On Windows use `run.ps1` or `run.bat`; on Linux/macOS `./run.sh`.
+> **One-command launchers:** `./run.sh` on Linux/macOS, or `.\run.ps1` / `run.bat` on Windows (see [`how_to_run_windows.md`](how_to_run_windows.md)).
 
-### First five minutes
-
-1. Sign in, confirm the live feed shows boxes and lane overlays.
-2. Click **Priority 30s** on a lane and watch the signal card turn green.
-3. Upload a clip under **Analyse video** and download the annotated result.
-4. `curl -s localhost:5000/healthz` and `curl -s localhost:5000/readyz`.
-5. Change the admin password (or recreate the database) before exposing the app.
-
-## Configuration
-
-`config/system_config.json` is the single source of truth. Every value can be
-overridden with an environment variable for container/12-factor deployments
-(see `.env.example`), so the image never needs to be edited.
-
-```jsonc
-{
-  "camera_source": "data/demo.mp4",     // 0 = first camera, or a file path
-  "resolution": [1280, 720],
-  "models": {
-    "detector": "models/yolo11m.pt",
-    "fallback": "models/yolo11n.pt",
-    "confidence": 0.35,
-    "imgsz": 640,
-    "device": "auto",                    // "cpu", "cuda:0", ...
-    "allow_download": false              // never download weights implicitly
-  },
-  "lanes": { "north": { "region": [[x, y], ...] }, ... },
-  "stopline": { "enabled": true, "y": 0.6, "y_by_lane": {} },
-  "signal": { "min_green": 8, "max_green": 45, "yellow": 3, "all_red": 1, "adaptive": true },
-  "violations": { "red_light": true, "footpath": true, "cooldown_seconds": 8 },
-  "retention": { "days": 90, "purge_on_start": false }
-}
-```
-
-Lane polygons are normalized `[x, y]` pairs in `0..1`, so they survive a
-resolution change. Pixel coordinates are also accepted.
-
-### Calibrate lanes for a new camera
-
-A polygon drawn for the wrong camera silently produces zero counts. After
-editing the lane regions, render them onto a real frame:
+### 2. Run the Test Suite
 
 ```bash
-python scripts/preview_lanes.py                       # first frame of camera_source
-python scripts/preview_lanes.py --at 12.5             # seconds into the video
-python scripts/preview_lanes.py --image frame.jpg     # a still you captured
-# -> output/lane_preview.jpg
+# Byte-compile check (matches CI)
+python -m compileall -q core detection signal_control dashboard scripts main.py wsgi.py
+
+# Run full pytest suite (91 tests; integration tests auto-skip if weights/sample clip are absent)
+pytest -q
 ```
 
-Repeat until every approach polygon covers its road and nothing else. Then set
-`stopline.y` (or per-approach `stopline.y_by_lane`) so the line sits at the
-painted stop line. Both values are normalized fractions of frame height.
-
-## API
-
-Session cookie or `X-API-Key` (when `TRAFFIC_API_KEY` is set) is accepted.
-Mutations through a browser session also require `X-CSRF-Token` (or the
-`csrf_token` form field). Full examples: [`docs/API.md`](docs/API.md).
-
-| Method | Path | Role | Purpose |
-| --- | --- | --- | --- |
-| GET | `/healthz` | public | liveness |
-| GET | `/readyz` | public | detector + DB + worker readiness |
-| GET | `/metrics` | API key / session | Prometheus metrics |
-| GET | `/api/status` | any | worker, detector, signals, stats |
-| GET | `/api/stats` | any | current counts, density, phase |
-| GET | `/api/violations` | any | current + recent violations |
-| GET | `/api/signals` | any | current + recent signal transitions |
-| POST | `/api/override` | operator | force a green (`lane`, `duration`) |
-| POST | `/api/override/clear` | operator | end priority early |
-| POST | `/account/password` | any | change your own password (form) |
-| POST | `/upload` | operator | queue a video analysis job |
-| GET | `/api/jobs/<id>` | operator | job status/result |
-| GET | `/api/audit` | admin | audit trail |
-| GET/POST | `/api/users` | admin | list/create users |
-| POST | `/api/purge` | admin | delete rows older than N days |
-
-Roles: `viewer` (read), `operator` (read + upload + signal priority), `admin`
-(everything). The bootstrap admin is created from `TRAFFIC_ADMIN_USER` /
-`TRAFFIC_ADMIN_PASSWORD` on first start and stored hashed.
-
-## Architecture
-
-```
-camera / video file
-        │
-   LiveWorker (one thread, real-time paced)
-        │  frame
-        ▼
-SmartTrafficManagementSystem
-   ├── TrafficDensityDetector (YOLO11 + lane polygons)
-   ├── SimpleTracker (IoU, stable IDs)
-   ├── ViolationDetector (stop line, footpath, evidence JPEG)
-   ├── EmergencyAccidentDetector (optional custom weights)
-   ├── SmartSignalController (phase state machine)
-   └── Database (SQLite WAL: events, metrics, audit, users)
-        │
-        ├── latest results snapshot ──► Flask JSON API ──► dashboard
-        └── latest annotated JPEG  ──► /stream (MJPEG)
-```
-
-The web layer never runs inference per viewer. One worker owns the capture and
-pipeline; browser tabs only read the latest JPEG and snapshot, so CPU usage is
-flat as viewers are added. This is also why the container runs **one** gunicorn
-worker (with threads): the signal state and the worker are in-process.
-
-### Detector choice (CPU, this machine)
-
-| Model | Seconds/frame | Vehicles (3 demo frames) |
-| --- | --- | --- |
-| yolo11n | 0.098 | 18 |
-| yolo11m | 0.497 | 36 |
-| yolo11x | 1.260 | 38 |
-| yolov8x | 1.536 | 40 |
-
-`yolo11m` is the default because it finds noticeably more vehicles at a workable
-rate; `yolo11n` is the fallback for low-power hosts. On a GPU, set
-`TRAFFIC_DEVICE=cuda:0`. Weights are downloaded from the pinned Ultralytics
-release and verified against a SHA-256 digest in `scripts/download_models.py`.
-
-## Deployment
-
-The tested path is Docker Compose behind a TLS reverse proxy:
+### 3. Docker Compose Launch
 
 ```bash
 cp .env.example .env
-# set TRAFFIC_ADMIN_PASSWORD, TRAFFIC_SECRET_KEY, TRAFFIC_API_KEY, TRAFFIC_COOKIE_SECURE=1
+# Edit .env: set TRAFFIC_ADMIN_PASSWORD, TRAFFIC_SECRET_KEY, TRAFFIC_API_KEY, TRAFFIC_COOKIE_SECURE=1
+
 python scripts/download_models.py --model yolo11m
 docker compose up -d --build
 docker compose ps
 curl -fsS http://127.0.0.1:5000/readyz
 ```
 
-- Ports bind to `127.0.0.1`; terminate TLS in nginx/Caddy and proxy to 5000.
-- The service runs as UID 10001, read-only root filesystem, all capabilities
-  dropped, `no-new-privileges`, with named volumes for data/logs/uploads/output.
-- A single gunicorn worker is required (see architecture). Use threads for
-  concurrency, or split the worker into its own service before scaling out.
-- Health checks call `/readyz`, which returns 503 until detector, database and
-  worker are ready.
+> To fetch weights inside the image build instead of on the host, pass `--build-arg DOWNLOAD_MODELS=1` to `docker build`.
 
-Step-by-step host setup, nginx/TLS, systemd, backups, upgrades, retention and a
-security checklist: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+---
 
-## Tests
+## Architecture at a Glance
 
-```bash
-pytest -q
+```mermaid
+flowchart LR
+    SRC["Camera / RTSP / Video File<br/>(data/demo.mp4)"] --> WORKER["LiveWorker Thread<br/>(real-time paced)"]
+    WORKER --> SYS["SmartTrafficManagementSystem<br/>(main.py)"]
+
+    subgraph PIPELINE["In-Process Vision & Control Pipeline"]
+        direction TB
+        DET["TrafficDensityDetector<br/>(YOLO11 + Shapely Lanes)"]
+        TRK["SimpleTracker<br/>(IoU Matching)"]
+        VIO["ViolationDetector<br/>(Stop-Line, Footpath, JPEG)"]
+        EMG["EmergencyAccidentDetector<br/>(Optional Custom Weights)"]
+        SIG["SmartSignalController<br/>(GREEN → YELLOW → ALL_RED)"]
+        DET --> TRK --> VIO
+        TRK --> SIG
+        EMG --> SIG
+    end
+
+    SYS --> PIPELINE
+    PIPELINE --> DB[("SQLite WAL<br/>data/traffic.db<br/>violations, signals, metrics,<br/>users, sessions, uploads, audit")]
+
+    SYS -- "Latest Annotated JPEG<br/>(bounded semaphore)" --> STREAM["/stream (MJPEG)<br/>/snapshot.jpg"]
+    SYS -- "Latest Snapshot & Stats" --> FLASK["Flask Dashboard & JSON API<br/>(Gunicorn: 1 worker, N threads)"]
+    FLASK --> JOBS["JobManager<br/>(Async Video Upload Analysis)"]
+    FLASK --> PROM["/healthz · /readyz · /metrics"]
 ```
 
-52 tests cover configuration and validation, password/role/CSRF/rate-limit
-security, the SQLite schema, lane assignment, tracking, violation rules, the
-full signal phase machine, the real-time worker pacing, the HTTP auth/CSRF/RBAC
-surface, upload validation, job processing and the end-to-end frame pipeline.
-Integration tests skip automatically when weights or the sample clip are
-missing. CI runs the suite on Python 3.11 and 3.12 and smoke-tests the Docker
-image.
+**Why a single Gunicorn worker?** The web tier never runs inference per viewer. One `LiveWorker` thread owns camera capture, YOLO inference, signal state, and the rate limiter in-process; browser tabs only consume the latest JPEG and state snapshot, keeping CPU utilization flat as concurrent viewers scale. Use Gunicorn `--threads` (default `16` in `Dockerfile`) for HTTP concurrency.
 
-## Operational notes
+### Repository Layout
 
-- **Data**: SQLite database at `data/traffic.db` (WAL). Back up with
-  `sqlite3 data/traffic.db ".backup '/backup/traffic-$(date +%F).db'"`.
-  Retention is configurable; `purge_on_start` is off by default so a restart
-  never deletes evidence unexpectedly.
-- **Logs**: rotating files under `logs/` plus stdout for the container runtime.
-- **Metrics**: `/metrics` exposes current vehicles, unique vehicles, violations,
-  signal changes, FPS, worker state, 24h violations and uptime.
-- **Audit**: logins, failed logins, overrides, uploads, user changes and purges
-  are recorded with user, role, IP and timestamp.
-- **No internet required at runtime**: no CDN assets, no implicit model
-  downloads, all JS/CSS served locally.
+```text
+smart-traffic-management/
+├── config/
+│   └── system_config.json      # Single source of truth for lanes, signals, detector, retention & security
+├── core/
+│   ├── config.py               # JSON + env var loader, schema validation, URL credential redaction
+│   ├── db.py                   # SQLite WAL persistence (violations, signal_events, lane_metrics, audit_log, users, sessions, uploads)
+│   ├── logging_setup.py        # Rotating file + stdout structured logging
+│   └── security.py             # PBKDF2-SHA256 auth, RBAC, signed CSRF, sliding-window RateLimiter
+├── dashboard/
+│   ├── app.py                  # Flask app factory, routes, CSP/security headers, Prometheus /metrics
+│   ├── jobs.py                 # Background thread job manager for offline video uploads
+│   ├── worker.py               # Real-time paced LiveWorker capture & pipeline thread
+│   ├── static/                 # Self-hosted CSS & JS (zero external CDN dependencies)
+│   └── templates/              # Jinja2 templates (dashboard, login, upload, error)
+├── detection/
+│   ├── base_detector.py        # Isolated YOLO11 Ultralytics wrapper (easy backend swap)
+│   ├── emergency.py            # Optional custom-weight emergency vehicle / accident detector
+│   ├── tracker.py              # IoU multi-object tracker for deduplicated counts
+│   ├── traffic_density.py      # Normalized lane polygon assignment & 5-level density scoring
+│   └── violations.py           # Red-light stop-line & footpath encroachment detector + JPEG snapshots
+├── signal_control/
+│   └── smart_signal.py         # Adaptive phase machine (GREEN → YELLOW → ALL_RED) & emergency override
+├── scripts/
+│   ├── download_models.py      # Pinned SHA-256 weight downloader & integrity checker
+│   └── preview_lanes.py        # Visual lane polygon & stop-line calibration tool
+├── docs/
+│   ├── API.md                  # Full curl examples, response schemas, Prometheus scrape config
+│   ├── DEPLOYMENT.md           # Production Docker, nginx TLS, systemd, backups & go-live checklist
+│   └── screenshot.jpg          # Annotated demo screenshot
+├── tests/                      # 91 pytest tests (unit, security, API, concurrency, a11y, pipeline)
+├── main.py                     # SmartTrafficManagementSystem orchestrator & standalone OpenCV CLI
+├── wsgi.py                     # Production WSGI entrypoint (wsgi:app)
+├── Dockerfile                  # Hardened Python 3.12-slim image (non-root UID 10001)
+└── docker-compose.yml          # Hardened Compose stack (read-only rootfs, cap_drop: ALL, /readyz healthcheck)
+```
 
-## Honest limitations
+### Detector Benchmarks (CPU Reference)
 
-- This is a **single-camera, single-intersection** system. Multi-camera
-  coordination would require splitting the worker and adding a shared signal
-  coordinator.
-- Red-light detection is geometric (stop-line crossing while the approach is
-  red). It is an operational aid, **not** a certified enforcement device, and it
-  needs per-camera calibration and a human review workflow before any citation
-  is issued.
-- Helmet detection and automatic number-plate recognition are **not** included.
-  The original stubs produced fake data and were removed.
-- Automatic emergency-vehicle detection needs a custom trained model
-  (`models.emergency`). Stock COCO weights do not contain ambulance/fire-truck
-  classes, so the system reports this as unavailable instead of pretending.
-  Manual/operator priority always works.
-- Demo footage is a public sample, not a government camera feed.
+| Model | Latency (s/frame) | Vehicles Detected (3 demo frames) | Recommended Use |
+| :--- | :---: | :---: | :--- |
+| `yolo11n` | `0.098` | `18` | Fallback for low-power CPU hosts / CI tests |
+| `yolo11m` | `0.497` | `36` | **Default** — best accuracy/throughput balance on CPU |
+| `yolo11x` | `1.260` | `38` | High-accuracy GPU hosts (`TRAFFIC_DEVICE=cuda:0`) |
+| `yolov8x` | `1.536` | `40` | Legacy baseline comparison |
 
-## Licensing
+---
 
-- Detector weights and the Ultralytics runtime are **AGPL-3.0** (or a paid
-  Ultralytics enterprise licence). Confirm this is acceptable for your
-  distribution model before deploying; the detector backend is isolated in
-  `detection/base_detector.py` so it can be replaced.
-- Demo clip: Wikimedia Commons, CC BY-SA 4.0 — see
-  [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md).
-- The upstream repository did not include a licence file. Add one that matches
-  your organisation's policy before redistributing.
+## API & Security Overview
+
+### Authentication & Authorization Modes
+
+1. **Browser Session Cookie + CSRF** — Authenticate via `POST /login` (rate-limited, PBKDF2-SHA256 verified, stored in SQLite `sessions` table with `HttpOnly`, `SameSite=Lax`, and optional `Secure` flags). Every state-changing request (`POST`) requires a valid timed CSRF token sent via the `X-CSRF-Token` header or `csrf_token` form field.
+2. **Machine API Key (`X-API-Key`)** — When `TRAFFIC_API_KEY` is configured, read/telemetry endpoints decorated with `@api_auth` accept `X-API-Key: <key>` using constant-time `hmac.compare_digest` verification (CSRF-exempt because no cookie is used).
+3. **RBAC Roles** — `viewer` (read dashboard, stream, stats) < `operator` (`viewer` + signal overrides + video upload/jobs) < `admin` (full access including user management, audit trail, and retention purge).
+
+### Core Endpoints
+
+| Category | Method | Endpoint | Auth / Role | CSRF | Purpose |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **Health & Ops** | `GET` | `/healthz` | Public | — | Liveness probe (`{"status":"ok","version":"2.0.0"}`) |
+| **Health & Ops** | `GET` | `/readyz` | Public | — | Readiness probe (`200` / `503` for detector, DB, worker) |
+| **Health & Ops** | `GET` | `/metrics` | Session or `X-API-Key` | — | Prometheus text exposition metrics |
+| **Monitoring** | `GET` | `/`, `/stream`, `/snapshot.jpg` | Session (`viewer`) | — | Operator console, bounded MJPEG stream, latest JPEG |
+| **Monitoring** | `GET` | `/api/status` | Session or `X-API-Key` | — | Worker, detector, signals, and runtime stats |
+| **Monitoring** | `GET` | `/api/stats` | Session or `X-API-Key` | — | Live vehicle counts, lane density, phase (`?compact=1` supported) |
+| **Monitoring** | `GET` | `/api/violations` | Session or `X-API-Key` | — | Current + recent 25 violations & totals (`?compact=1` supported) |
+| **Monitoring** | `GET` | `/api/signals` | Session or `X-API-Key` | — | Active signal phase & recent 25 transitions |
+| **Signal Control** | `POST` | `/api/override` | Session (`operator`) | Required | Force green on a lane (`lane`, `duration` clamped `5–300s`, `reason`) |
+| **Signal Control** | `POST` | `/api/override/clear` | Session (`operator`) | Required | End active priority/emergency override early |
+| **Video & Jobs** | `GET`, `POST` | `/upload` | Session (`operator`) | Required (`POST`) | Upload video (max 200 MB, 10/hr limit, OpenCV-probed) → `202` + `job_id` |
+| **Video & Jobs** | `GET` | `/api/jobs/<job_id>` | Session (`operator`) | — | Poll background video analysis status & output URL |
+| **Video & Jobs** | `GET` | `/output/<name>` | Session (`operator`) | — | Download annotated MP4 (path-traversal protected) |
+| **Auth & Admin** | `GET`, `POST` | `/login`, `/logout`, `/account/password` | Public / Session | Required (`POST`) | Session lifecycle & self-service password change (revokes old sessions) |
+| **Auth & Admin** | `GET` | `/api/audit` | Session (`admin`) | — | Query append-only audit trail (`?limit=1..100`) |
+| **Auth & Admin** | `GET`, `POST` | `/api/users` | Session (`admin`) | Required (`POST`) | List users or create user (`password >= 10 chars`, valid role) |
+| **Auth & Admin** | `POST` | `/api/purge` | Session (`admin`) | Required | Purge database records older than `days` (`1–3650`) |
+
+Full `curl` workflows, JSON payloads, and Prometheus scrape examples: **[`docs/API.md`](docs/API.md)**.
+
+---
+
+## Configuration & Deployment
+
+`config/system_config.json` is the single source of truth; every operational setting can be overridden via environment variables (see [`.env.example`](.env.example)) for 12-factor container deployments.
+
+### Core Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `TRAFFIC_ADMIN_USER` | `admin` | Bootstrap admin username created on first startup |
+| `TRAFFIC_ADMIN_PASSWORD` | *(random once)* | Bootstrap admin password (16+ chars recommended; auto-generated & logged once if empty) |
+| `TRAFFIC_SECRET_KEY` | *(ephemeral)* | Flask session & CSRF signing key (`64` hex chars; required for persistent sessions across restarts) |
+| `TRAFFIC_API_KEY` | *(disabled)* | Optional machine API key for `X-API-Key` access to `/metrics` and read APIs |
+| `TRAFFIC_COOKIE_SECURE` | `0` | Set to `1` when serving over HTTPS behind a TLS reverse proxy |
+| `TRAFFIC_TRUST_PROXY` | `0` | Set to `1` only behind a trusted reverse proxy that overwrites `X-Forwarded-For` |
+| `TRAFFIC_HOST` / `TRAFFIC_PORT` | `127.0.0.1` / `5000` | Bind address and port for `dashboard/app.py` |
+| `TRAFFIC_CAMERA_SOURCE` | `data/demo.mp4` | Capture source (`0` for local camera, video path, or RTSP URL; credentials auto-redacted in logs) |
+| `TRAFFIC_MODEL` | `models/yolo11m.pt` | Primary YOLO11 weights path (falls back to `models/yolo11n.pt`) |
+| `TRAFFIC_CONFIDENCE` | `0.35` | Minimum detection confidence threshold |
+| `TRAFFIC_DEVICE` | `auto` | Inference device (`auto`, `cpu`, `cuda:0`, etc.) |
+| `TRAFFIC_DETECTION_INTERVAL` | `1` | Run detector every N frames |
+| `TRAFFIC_DB_PATH` | `data/traffic.db` | Path to SQLite WAL database |
+| `TRAFFIC_LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `TRAFFIC_CONFIG` | `config/system_config.json` | Custom JSON configuration file path |
+| `TRAFFIC_DISABLE_WORKER` | *(unset)* | Set to `1` to disable the background `LiveWorker` capture thread |
+
+### Lane & Stop-Line Calibration
+
+Lane polygons in `config/system_config.json` use normalized `[x, y]` coordinates in `0..1` so they remain valid across resolution changes. After updating polygons for a new camera, verify alignment visually before going live:
+
+```bash
+python scripts/preview_lanes.py                   # First frame of camera_source
+python scripts/preview_lanes.py --at 12.5         # Frame at 12.5 seconds
+python scripts/preview_lanes.py --image frame.jpg # Captured still image
+# Renders overlay to output/lane_preview.jpg
+```
+
+### Production Deployment Notes
+
+- **Gunicorn Single-Worker + Threads**: Always run `--workers 1` (e.g., `gunicorn --bind 0.0.0.0:5000 --workers 1 --threads 16 --timeout 120 wsgi:app` as configured in [`Dockerfile`](Dockerfile)). Multiple workers would duplicate camera capture and split in-process signal/rate-limit state.
+- **Hardened Docker Compose**: [`docker-compose.yml`](docker-compose.yml) binds strictly to `127.0.0.1:5000`, runs as non-root UID `10001` (`traffic`), mounts a `read_only: true` root filesystem with `/tmp` tmpfs, drops all Linux capabilities (`cap_drop: [ALL]`), enables `no-new-privileges:true`, persists state via named volumes (`traffic-data`, `traffic-logs`, `traffic-uploads`, `traffic-output`), and monitors `/readyz`.
+- **TLS Reverse Proxy**: Terminate TLS in nginx or Caddy, set `TRAFFIC_COOKIE_SECURE=1` and `TRAFFIC_TRUST_PROXY=1`, disable proxy buffering on `/stream` (`proxy_buffering off`), and match `client_max_body_size` to `uploads.max_mb` (default `200 MB`).
+- **Online SQLite WAL Backups**: Safely snapshot the live database without downtime:
+  ```bash
+  sqlite3 data/traffic.db ".backup '/var/backups/traffic-$(date +%F).db'"
+  ```
+
+Complete host setup, nginx TLS config, `systemd` unit, monitoring alerts, and go-live security checklist: **[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)**.
+
+---
+
+## Honest Limitations & Licensing
+
+- **Single-Camera, Single-Intersection Scope**: Multi-camera or corridor-wide coordination requires extracting the worker and adding a shared external signal coordinator.
+- **Operational Aid, Not Certified Enforcement**: Red-light detection is geometric (stop-line crossing on `RED`). Per-camera calibration and human review are required before any enforcement action.
+- **No Stubbed Detectors**: Helmet detection and ANPR are intentionally excluded; automatic emergency-vehicle detection requires custom-trained weights (`models.emergency`) because stock COCO weights do not include ambulance/fire-truck classes. Manual operator priority is always available.
+- **Licensing**:
+  - **Ultralytics YOLO11 runtime & weights**: **AGPL-3.0** (or a commercial Ultralytics enterprise license). The detector backend is isolated in [`detection/base_detector.py`](detection/base_detector.py) if you need to substitute another runtime.
+  - **Demo video (`data/demo.mp4`)**: Wikimedia Commons, **CC BY-SA 4.0** — see [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md).
+  - **Repository code**: No root `LICENSE` file is currently included; add a license matching your organization's policy before redistributing.
+
+---
+
+## Documentation & Contributing
+
+### Repository Documentation
+
+| Document | Contents |
+| :--- | :--- |
+| [`docs/API.md`](docs/API.md) | Authenticated `curl` workflows, JSON schemas, error codes, and Prometheus scrape config |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Docker Compose, nginx TLS reverse proxy, `systemd` service, backups, upgrades, and security go-live checklist |
+| [`how_to_run_windows.md`](how_to_run_windows.md) | Windows PowerShell (`run.ps1`) and Command Prompt (`run.bat`) setup guide |
+| [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md) | Demo clip source, modifications, and CC BY-SA 4.0 attribution |
+
+### Contributing & Security Guidelines
+
+1. **Develop on a feature branch** and keep pull requests focused and well-tested.
+2. **Verify locally before opening a PR** (mirrors [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+   ```bash
+   python -m compileall -q core detection signal_control dashboard scripts main.py wsgi.py
+   pytest -q
+   ```
+3. **Security hygiene**: Never commit `.env`, credentials, or model weights. Keep new routes protected with `@login_required` / `@api_auth` and `@require_csrf` on mutations, and review the pre-production checklist in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md#10-security-checklist-before-go-live) before exposing any instance.
