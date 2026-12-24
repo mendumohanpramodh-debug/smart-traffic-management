@@ -19,7 +19,7 @@ from pathlib import Path
 
 import cv2
 
-from core.config import load_config, project_path
+from core.config import load_config, project_path, redact_source
 from core.db import Database
 from core.logging_setup import setup_logging
 from detection.emergency import EmergencyAccidentDetector
@@ -50,18 +50,28 @@ class SmartTrafficManagementSystem:
         db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
         self.db = Database(db_path)
 
-        self.signal_controller = SmartSignalController(self.config, on_change=self._on_signal_change)
+        self._lock = threading.RLock()
+        self._pipeline_lock = threading.Lock()
+        self._defer_signal_persistence = False
+        self._deferred_signal_events: list[tuple[str, str, str, str, float | None]] = []
+
+        self.signal_controller = SmartSignalController(
+            self.config,
+            on_change=self._on_signal_change,
+            lock=self._lock,
+        )
         self.density_detector = TrafficDensityDetector(self.config)
         self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
         self.emergency_detector = EmergencyAccidentDetector(self.config)
         self.tracker = SimpleTracker()
 
-        self._lock = threading.RLock()
         self.running = False
         self.frame_count = 0
         self.frames_processed = 0
         self.latest_results: dict = {}
         self.latest_frame_jpeg: bytes | None = None
+        self._frame_cond = threading.Condition()
+        self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._signal_changes = 0
         self._unique_tracks: set[int] = set()
@@ -80,14 +90,23 @@ class SmartTrafficManagementSystem:
         logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
     # ------------------------------------------------------------------
-    def _on_signal_change(self, lane: str, previous: str, new: str, reason: str, duration: float | None) -> None:
-        self._signal_changes += 1
+    def _persist_signal_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
         if not self.persist:
             return
-        try:
-            self.db.log_signal_event(lane, new, previous_state=previous, reason=reason, duration=duration)
-        except Exception as exc:  # pragma: no cover
-            logger.warning("failed to persist signal event: %s", exc)
+        for lane, previous, new, reason, duration in events:
+            try:
+                self.db.log_signal_event(lane, new, previous_state=previous, reason=reason, duration=duration)
+            except Exception as exc:  # pragma: no cover
+                logger.warning("failed to persist signal event: %s", exc)
+
+    def _on_signal_change(self, lane: str, previous: str, new: str, reason: str, duration: float | None) -> None:
+        with self._lock:
+            self._signal_changes += 1
+            self.system_stats["signal_changes"] = self._signal_changes
+            if self._defer_signal_persistence:
+                self._deferred_signal_events.append((lane, previous, new, reason, duration))
+                return
+        self._persist_signal_events([(lane, previous, new, reason, duration)])
 
     def _lane_for_point(self, frame, point):
         height, width = frame.shape[:2]
@@ -98,18 +117,18 @@ class SmartTrafficManagementSystem:
         """Run the full pipeline on one frame and return structured results."""
         if frame is None:
             return {}
-        with self._lock:
-            self.frame_count += 1
-            self.frames_processed += 1
+        with self._pipeline_lock:
             started = time.perf_counter()
 
             detections = self.density_detector.detect(frame)
             tracks = self.tracker.update(detections)
             for track in tracks:
                 self._unique_tracks.add(track.track_id)
+            unique_vehicles = len(self._unique_tracks)
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
+
             signal_status = self.signal_controller.get_signal_status()
             signal_states = {lane: info["state"] for lane, info in signal_status["signals"].items()}
             violations = self.violation_detector.analyze(
@@ -120,45 +139,68 @@ class SmartTrafficManagementSystem:
                 now=now,
             )
 
-            if emergency.get("emergency_vehicles"):
-                first = emergency["emergency_vehicles"][0]
-                lane = self._lane_for_point(frame, first["center"]) or self.signal_controller.green_lane or self.signal_controller.lanes[0]
-                self.signal_controller.handle_emergency_vehicle(lane, first["type"])
-                self.system_stats["emergency_events"] += 1
-            else:
-                self.signal_controller.update(density, now=now)
+            emergency_vehicles = emergency.get("emergency_vehicles")
+            emergency_lane = None
+            emergency_type = None
+            if emergency_vehicles:
+                first = emergency_vehicles[0]
+                emergency_lane = self._lane_for_point(frame, first["center"])
+                emergency_type = first["type"]
 
-            signals = self.signal_controller.get_signal_status()
-            self.system_stats["frames_processed"] = self.frames_processed
-            self.system_stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
-            self.system_stats["unique_vehicles"] = len(self._unique_tracks)
-            self.system_stats["current_vehicles"] = density.get("total_vehicles", 0)
-            self.system_stats["total_violations"] += violations.get("total_violations", 0)
-            self.system_stats["signal_changes"] = self._signal_changes
-            elapsed = time.perf_counter() - started
-            self._fps_window.append(elapsed)
-            if len(self._fps_window) > 30:
-                self._fps_window.pop(0)
-            avg = sum(self._fps_window) / len(self._fps_window)
-            self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+            tracks_payload = [
+                {"id": t.track_id, "bbox": t.bbox, "name": t.name, "confidence": round(t.confidence, 3)}
+                for t in tracks
+            ]
+            detector_info = self.density_detector.model_info()
 
-            results = {
-                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "frame_number": self.frame_count,
-                "detections": detections,
-                "tracks": [
-                    {"id": t.track_id, "bbox": t.bbox, "name": t.name, "confidence": round(t.confidence, 3)}
-                    for t in tracks
-                ],
-                "density": density,
-                "violations": violations,
-                "emergencies": emergency,
-                "signals": signals,
-                "stats": copy.deepcopy(self.system_stats),
-                "detector": self.density_detector.model_info(),
-            }
-            self.latest_results = results
+            pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
+            with self._lock:
+                self._defer_signal_persistence = True
+                try:
+                    if emergency_vehicles:
+                        lane = emergency_lane or self.signal_controller.green_lane or self.signal_controller.lanes[0]
+                        self.signal_controller.handle_emergency_vehicle(lane, emergency_type)
+                        self.system_stats["emergency_events"] += 1
+                    else:
+                        self.signal_controller.update(density, now=now)
+                finally:
+                    self._defer_signal_persistence = False
+                    if self._deferred_signal_events:
+                        pending_signal_events = self._deferred_signal_events
+                        self._deferred_signal_events = []
 
+                signals = self.signal_controller.get_signal_status()
+                self.frame_count += 1
+                self.frames_processed += 1
+                self.system_stats["frames_processed"] = self.frames_processed
+                self.system_stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
+                self.system_stats["unique_vehicles"] = unique_vehicles
+                self.system_stats["current_vehicles"] = density.get("total_vehicles", 0)
+                self.system_stats["total_violations"] += violations.get("total_violations", 0)
+                self.system_stats["signal_changes"] = self._signal_changes
+                elapsed = time.perf_counter() - started
+                self._fps_window.append(elapsed)
+                if len(self._fps_window) > 30:
+                    self._fps_window.pop(0)
+                avg = sum(self._fps_window) / len(self._fps_window)
+                self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+
+                results = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "frame_number": self.frame_count,
+                    "detections": detections,
+                    "tracks": tracks_payload,
+                    "density": density,
+                    "violations": violations,
+                    "emergencies": emergency,
+                    "signals": signals,
+                    "stats": copy.deepcopy(self.system_stats),
+                    "detector": detector_info,
+                }
+                self.latest_results = results
+
+            if pending_signal_events:
+                self._persist_signal_events(pending_signal_events)
             if persist:
                 self._persist(results, now=now)
             return results
@@ -304,25 +346,35 @@ class SmartTrafficManagementSystem:
     # ------------------------------------------------------------------
     def snapshot(self) -> dict:
         with self._lock:
-            return copy.deepcopy(self.latest_results)
+            latest = self.latest_results
+        return copy.deepcopy(latest)
 
     def stats(self) -> dict:
         with self._lock:
             return copy.deepcopy(self.system_stats)
 
     def set_latest_jpeg(self, jpeg: bytes | None) -> None:
-        with self._lock:
+        with self._frame_cond:
             self.latest_frame_jpeg = jpeg
+            self._frame_seq += 1
+            self._frame_cond.notify_all()
+
+    def wait_for_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, bytes | None]:
+        with self._frame_cond:
+            self._frame_cond.wait_for(lambda: self._frame_seq != last_seq, timeout=timeout)
+            return self._frame_seq, self.latest_frame_jpeg
 
     # ------------------------------------------------------------------
     def run_system(self, video_source: str | None = None) -> None:
         """Interactive/headless CLI loop over a camera or video file."""
-        source = video_source or self.config.get("camera_source", 0)
-        if isinstance(source, str) and source not in ("0", ""):
+        raw_source = video_source or self.config.get("camera_source", 0)
+        source_label = redact_source(raw_source)
+        source = raw_source
+        if isinstance(source, str) and source not in ("0", "") and "://" not in source:
             source = str(project_path(source))
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
-            logger.error("failed to open video source: %s", source)
+            logger.error("failed to open video source: %s", source_label)
             return
 
         width, height = self.config.get("resolution", [1280, 720])

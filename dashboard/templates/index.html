@@ -1,10 +1,16 @@
 {% extends "base.html" %}
+{% from "_alerts.html" import alert %}
 {% block title %}Live · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Live traffic dashboard</h1>
+</div>
+{% endblock %}
 {% block content %}
 <section class="statusbar">
   <div class="status-item">
-    <span id="status-dot" class="dot"></span>
-    <strong id="status-text">connecting…</strong>
+    <span id="status-dot" class="dot" aria-hidden="true"></span>
+    <strong id="status-text" role="status" aria-live="off">connecting…</strong>
   </div>
   <div class="status-item"><span class="muted">Detector</span> <span id="detector-name">{{ detector.name or 'unavailable' }}</span></div>
   <div class="status-item"><span class="muted">Source</span> <span id="worker-source">{{ worker.source }}</span></div>
@@ -14,14 +20,14 @@
 </section>
 
 {% if request.args.get('password') == 'changed' %}
-<div class="alert alert-success">Password changed.</div>
+{{ alert('Password changed.', 'success') }}
 {% elif request.args.get('password') == 'wrong' %}
-<div class="alert alert-error">Current password is incorrect.</div>
+{{ alert('Current password is incorrect.', 'error') }}
 {% elif request.args.get('password') == 'invalid' %}
-<div class="alert alert-error">New password must be at least 10 characters and match the confirmation.</div>
+{{ alert('New password must be at least 10 characters and match the confirmation.', 'error') }}
 {% endif %}
 
-<div id="emergency-banner" class="banner hidden">
+<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
@@ -41,11 +47,11 @@
       </div>
     </div>
     <div class="legend">
-      <span><i class="swatch clear"></i> Clear</span>
-      <span><i class="swatch light"></i> Light</span>
-      <span><i class="swatch moderate"></i> Moderate</span>
-      <span><i class="swatch heavy"></i> Heavy</span>
-      <span><i class="swatch congested"></i> Congested</span>
+      <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
+      <span><i class="swatch light" aria-hidden="true"></i> Light</span>
+      <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
+      <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
+      <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
     </div>
   </article>
 
@@ -87,7 +93,8 @@
     </header>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Time</th><th>Lane</th><th>Type</th><th>Vehicle</th><th>Confidence</th></tr></thead>
+        <caption class="sr-only">Recent traffic violations</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">Lane</th><th scope="col">Type</th><th scope="col">Vehicle</th><th scope="col">Confidence</th></tr></thead>
         <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
     </div>
@@ -109,7 +116,8 @@
     <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
+        <caption class="sr-only">Administrator audit trail</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">User</th><th scope="col">Action</th><th scope="col">Detail</th><th scope="col">IP</th></tr></thead>
         <tbody id="audit-body"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
       </table>
     </div>

@@ -1,0 +1,4 @@
+{% macro alert(message, variant='info', id=None, hidden=False, live=None) %}
+  {% set role = 'alert' if variant == 'error' else 'status' %}
+  <div{% if id %} id="{{ id }}"{% endif %} class="alert alert-{{ variant }}{% if hidden %} hidden{% endif %}" role="{{ role }}"{% if live %} aria-live="{{ live }}"{% endif %}>{{ message }}</div>
+{% endmacro %}
