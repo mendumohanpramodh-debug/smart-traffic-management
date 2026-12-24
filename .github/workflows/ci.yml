@@ -2,15 +2,20 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +34,12 @@ jobs:
       - name: Install locked CPU and dev dependencies
         run: pip install -r requirements-cpu.txt -r requirements-dev.txt
 
+      - name: Cache test weights
+        uses: actions/cache@v4
+        with:
+          path: models/yolo11n.pt
+          key: yolo11n-${{ hashFiles('scripts/download_models.py') }}
+
       - name: Fetch test weights
         run: python scripts/download_models.py --model yolo11n
 
@@ -40,17 +51,41 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache production weights
+        uses: actions/cache@v4
+        with:
+          path: models/yolo11m.pt
+          key: yolo11m-${{ hashFiles('scripts/download_models.py') }}
 
       - name: Fetch production weights
         run: python scripts/download_models.py --model yolo11m
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build image
-        run: docker build -t smart-traffic:ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: smart-traffic:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Smoke-test image
         run: |
+          set -euo pipefail
+          cleanup() {
+            docker logs traffic-ci || true
+            docker rm -f traffic-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
           docker run -d --name traffic-ci -p 5000:5000 \
             -e TRAFFIC_ADMIN_PASSWORD='ChangeMe!123' \
             -e TRAFFIC_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
@@ -60,5 +95,4 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:5000/healthz
-          docker logs traffic-ci
-          docker rm -f traffic-ci
+          echo ""
