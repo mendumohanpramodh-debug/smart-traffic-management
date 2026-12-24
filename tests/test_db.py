@@ -88,3 +88,44 @@ def test_writes_are_visible_from_a_second_connection(tmp_path):
     started = time.monotonic()
     assert reader.ping()
     assert time.monotonic() - started < 1.0
+
+
+def test_get_upload_by_output_name_matches_relative_absolute_and_rejects_traversal(tmp_path):
+    db = Database(tmp_path / "traffic.db")
+    db.log_upload(
+        filename="a.mp4",
+        original_name="a.mp4",
+        frames=4,
+        detections=1,
+        violations=0,
+        output_path="/var/app/output/annotated_1234_clip.mp4",
+        username="op1",
+    )
+    db.log_upload(
+        filename="b.mp4",
+        original_name="b.mp4",
+        frames=4,
+        detections=1,
+        violations=0,
+        output_path="output/annotated_5678_rel.mp4",
+        username="op2",
+    )
+    db.log_upload(
+        filename="c.mp4",
+        original_name="c.mp4",
+        frames=4,
+        detections=1,
+        violations=0,
+        output_path=r"C:\traffic\output\annotated_win_clip.mp4",
+        username="op3",
+    )
+
+    assert db.get_upload_by_output_name("annotated_1234_clip.mp4")["username"] == "op1"
+    assert db.get_upload_by_output_name("annotated_5678_rel.mp4")["username"] == "op2"
+    assert db.get_upload_by_output_name("annotated_win_clip.mp4")["username"] == "op3"
+    # Wildcard characters in filename must be matched literally.
+    assert db.get_upload_by_output_name("annotated_1234%clip.mp4") is None
+    assert db.get_upload_by_output_name("missing.mp4") is None
+    assert db.get_upload_by_output_name("../annotated_1234_clip.mp4") is None
+    assert db.get_upload_by_output_name("sub/annotated_1234_clip.mp4") is None
+    assert db.get_upload_by_output_name("..") is None

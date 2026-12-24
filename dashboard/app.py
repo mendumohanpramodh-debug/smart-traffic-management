@@ -499,6 +499,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                     output_path=str(output_path),
                     username=username,
                 )
+                result.pop("output_path", None)
                 return result
 
         job_id = jobs.submit(safe, run, meta={"username": username})
@@ -510,16 +511,47 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         job = jobs.get(job_id)
         if not job:
             return jsonify({"error": "job not found"}), 404
+        user = current_user()
+        owner = (job.get("meta") or {}).get("username")
+        if user["role"] != "admin" and (not owner or user["username"] != owner):
+            return jsonify({"error": "forbidden"}), 403
+        if isinstance(job.get("result"), dict) and "output_path" in job["result"]:
+            job["result"] = {k: v for k, v in job["result"].items() if k != "output_path"}
         return jsonify(job)
 
     @app.route("/output/<path:name>")
     @login_required("operator")
     def output_file(name: str):
-        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
-        target = (output_dir / name).resolve()
-        if output_dir.resolve() not in target.parents or not target.exists():
+        from urllib.parse import quote
+
+        if not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).name != name:
             abort(404)
-        return send_file(target, as_attachment=False)
+        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
+        candidate = output_dir / name
+        if candidate.is_symlink():
+            abort(404)
+        target = candidate.resolve()
+        if target.parent != output_dir or not target.is_file() or target.suffix.lower() != ".mp4":
+            abort(404)
+
+        record = system.db.get_upload_by_output_name(target.name)
+        owner = record.get("username") if record else None
+        if record is None:
+            expected_url = "/output/" + quote(target.name)
+            matched_job = None
+            for job in jobs.list():
+                result = job.get("result")
+                if isinstance(result, dict) and result.get("output_url") == expected_url:
+                    matched_job = job
+                    break
+            if matched_job is None:
+                abort(404)
+            owner = (matched_job.get("meta") or {}).get("username")
+
+        user = current_user()
+        if user["role"] != "admin" and (not owner or user["username"] != owner):
+            abort(403)
+        return send_file(target, mimetype="video/mp4", as_attachment=True, download_name=target.name)
 
     # ------------------------------------------------------------------
     @app.route("/api/purge", methods=["POST"])
