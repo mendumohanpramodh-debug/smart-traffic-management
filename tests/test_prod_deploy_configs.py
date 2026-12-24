@@ -1,18 +1,131 @@
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
+from typing import Any
 
-import yaml
+try:
+    import yaml  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # pragma: no cover - exercised in CI where PyYAML is not installed
+    yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_PROD_PATH = ROOT / "docker-compose.prod.yml"
 NGINX_CONF_PATH = ROOT / "deploy" / "nginx" / "smart-traffic.conf"
 
+_MAPPING_RE = re.compile(r"^([^:\s][^:]*):(?:\s+(.*))?$")
+
+
+def _parse_scalar(raw: str) -> Any:
+    value = raw.strip()
+    if not value or value in ("null", "~"):
+        return None
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    if (value.startswith('"') and value.endswith('"')) or (
+        value.startswith("'") and value.endswith("'")
+    ):
+        return value[1:-1]
+    if value.startswith("[") and value.endswith("]"):
+        return ast.literal_eval(value)
+    if re.fullmatch(r"-?\d+", value):
+        return int(value)
+    return value
+
+
+def _collect_flow_sequence(lines: list[tuple[int, str]], start_idx: int, initial: str = "") -> tuple[Any, int]:
+    parts: list[str] = []
+    idx = start_idx
+    if initial:
+        parts.append(initial)
+    while idx < len(lines):
+        chunk = lines[idx][1]
+        parts.append(chunk)
+        idx += 1
+        if chunk.endswith("]"):
+            break
+    return ast.literal_eval(" ".join(parts)), idx
+
+
+def _parse_yaml_block(lines: list[tuple[int, str]], idx: int, base_indent: int) -> tuple[Any, int]:
+    if lines[idx][1].startswith("- ") or lines[idx][1] == "-":
+        items: list[Any] = []
+        while idx < len(lines) and lines[idx][0] == base_indent:
+            content = lines[idx][1]
+            if not (content.startswith("- ") or content == "-"):
+                break
+            rest = content[2:].strip() if content.startswith("- ") else ""
+            idx += 1
+            if not rest:
+                if idx < len(lines) and lines[idx][0] > base_indent:
+                    item, idx = _parse_yaml_block(lines, idx, lines[idx][0])
+                    items.append(item)
+                else:
+                    items.append(None)
+                continue
+            mapping_match = _MAPPING_RE.match(rest)
+            if mapping_match and not (rest.startswith('"') or rest.startswith("'")):
+                item_dict: dict[str, Any] = {}
+                key, val = mapping_match.group(1), mapping_match.group(2)
+                item_dict[key] = _parse_scalar(val) if val is not None else None
+                if idx < len(lines) and lines[idx][0] > base_indent:
+                    extra, idx = _parse_yaml_block(lines, idx, lines[idx][0])
+                    if isinstance(extra, dict):
+                        item_dict.update(extra)
+                items.append(item_dict)
+            else:
+                items.append(_parse_scalar(rest))
+        return items, idx
+
+    mapping: dict[str, Any] = {}
+    while idx < len(lines) and lines[idx][0] == base_indent:
+        content = lines[idx][1]
+        match = _MAPPING_RE.match(content)
+        if not match:
+            raise ValueError(f"Unsupported YAML line: {content!r}")
+        key, val = match.group(1), match.group(2)
+        idx += 1
+        if val is not None:
+            if val.startswith("[") and not val.endswith("]"):
+                parsed, idx = _collect_flow_sequence(lines, idx, initial=val)
+                mapping[key] = parsed
+            else:
+                mapping[key] = _parse_scalar(val)
+        else:
+            if idx < len(lines) and lines[idx][0] > base_indent:
+                if lines[idx][1].startswith("["):
+                    parsed, idx = _collect_flow_sequence(lines, idx)
+                    mapping[key] = parsed
+                else:
+                    parsed, idx = _parse_yaml_block(lines, idx, lines[idx][0])
+                    mapping[key] = parsed
+            else:
+                mapping[key] = None
+    return mapping, idx
+
+
+def _parse_simple_yaml(text: str) -> dict:
+    lines: list[tuple[int, str]] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        lines.append((indent, stripped))
+    if not lines:
+        return {}
+    parsed, _ = _parse_yaml_block(lines, 0, lines[0][0])
+    assert isinstance(parsed, dict)
+    return parsed
+
 
 def _load_compose() -> dict:
     assert COMPOSE_PROD_PATH.is_file(), f"Missing {COMPOSE_PROD_PATH}"
-    data = yaml.safe_load(COMPOSE_PROD_PATH.read_text(encoding="utf-8"))
+    text = COMPOSE_PROD_PATH.read_text(encoding="utf-8")
+    data = yaml.safe_load(text) if yaml is not None else _parse_simple_yaml(text)
     assert isinstance(data, dict)
     return data
 
