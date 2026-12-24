@@ -81,11 +81,14 @@
       row.className = "density-row";
       row.innerHTML =
         '<span>' + T.esc(lane) + '</span>' +
-        '<div class="density-track"><div class="density-fill CLEAR" style="width:0%"></div></div>' +
+        '<div class="density-track" role="meter" aria-label="' + T.esc(lane) + ' lane density" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0" aria-valuetext="0 vehicles, CLEAR">' +
+          '<div class="density-fill CLEAR" style="width:0%"></div>' +
+        '</div>' +
         '<span class="density-value">0 · CLEAR</span>';
       el.density.appendChild(row);
       densityRows[lane] = {
         row: row,
+        track: row.querySelector(".density-track"),
         fill: row.querySelector(".density-fill"),
         value: row.querySelector(".density-value"),
       };
@@ -114,18 +117,21 @@
 
   function updateDensity(counts, levels) {
     if (!el.density) return;
-    const max = Math.max(20, ...Object.values(counts || {}));
+    const countValues = Object.values(counts || {}).map(function (v) {
+      return Number(v) || 0;
+    });
+    const max = Math.max(20, ...countValues);
     lanes.forEach(function (lane) {
-      const entry = densityRows[lane];
-      if (!entry) return;
+      const d = densityRows[lane];
+      if (!d) return;
       const count = (counts && counts[lane]) || 0;
       const level = (levels && levels[lane] && levels[lane].level) || "CLEAR";
-      const width = Math.min(100, (count / max) * 100) + "%";
       const fillClass = "density-fill " + level;
       const label = count + " · " + level;
-      if (entry.fill.className !== fillClass) entry.fill.className = fillClass;
-      if (entry.fill.style.width !== width) entry.fill.style.width = width;
-      if (entry.value.textContent !== label) entry.value.textContent = label;
+      const valueText = count + (count === 1 ? " vehicle, " : " vehicles, ") + level;
+      if (d.fill.className !== fillClass) d.fill.className = fillClass;
+      T.setMeterValue(d.track, d.fill, count, max, valueText);
+      if (d.value.textContent !== label) d.value.textContent = label;
     });
   }
 

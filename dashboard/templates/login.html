@@ -8,7 +8,7 @@
 </head>
 <body class="login-body">
   <main class="login-card">
-    <div class="login-brand"><span class="brand-mark">◈</span> Smart Traffic</div>
+    <div class="login-brand"><span class="brand-mark" aria-hidden="true">◈</span> Smart Traffic</div>
     <p class="muted">Traffic control console</p>
     {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
     <form method="post" action="{{ url_for('login', next=request.args.get('next')) }}" autocomplete="off">
