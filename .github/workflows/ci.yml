@@ -2,15 +2,20 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +39,8 @@ jobs:
       - name: Cache test weights
         uses: actions/cache@v4
         with:
-          path: models
-          key: models-yolo11n-${{ hashFiles('scripts/download_models.py') }}
+          path: models/yolo11n.pt
+          key: yolo11n-${{ hashFiles('scripts/download_models.py') }}
 
       - name: Fetch test weights
         run: python scripts/download_models.py --model yolo11n
@@ -48,14 +53,15 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Cache production weights
         uses: actions/cache@v4
         with:
-          path: models
-          key: models-yolo11m-${{ hashFiles('scripts/download_models.py') }}
+          path: models/yolo11m.pt
+          key: yolo11m-${{ hashFiles('scripts/download_models.py') }}
 
       - name: Fetch production weights
         run: python scripts/download_models.py --model yolo11m
@@ -75,6 +81,13 @@ jobs:
 
       - name: Smoke-test image
         run: |
+          set -euo pipefail
+          cleanup() {
+            docker logs traffic-ci || true
+            docker rm -f traffic-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
           docker run -d --name traffic-ci -p 5000:5000 \
             -e TRAFFIC_ADMIN_PASSWORD='ChangeMe!123' \
             -e TRAFFIC_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
@@ -84,5 +97,4 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:5000/healthz
-          docker logs traffic-ci
-          docker rm -f traffic-ci
+          echo ""
