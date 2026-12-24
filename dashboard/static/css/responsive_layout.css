@@ -1,0 +1,464 @@
+/*
+ * Smart Traffic Management — Command-Center Responsive Layout & Accessibility CSS
+ * 100% self-contained stylesheet (zero external imports or CDN assets).
+ *
+ * Breakpoints:
+ *   - Desktop : >= 1200px
+ *   - Tablet  : 768px .. 1199px
+ *   - Mobile  : <= 767px
+ */
+
+:root {
+  --tm-bg: var(--bg, #0b1220);
+  --tm-surface: var(--panel, #131f35);
+  --tm-surface-alt: var(--panel-2, #17243d);
+  --tm-border: var(--line, #647ea6);
+  --tm-text: var(--text, #e6edf7);
+  --tm-muted: var(--muted, #8ba0bf);
+  --tm-focus-ring: var(--accent, #2dd4bf);
+  --tm-focus-halo: var(--bg, #0b1220);
+  --tm-radius: var(--radius, 14px);
+  --tm-shadow: var(--shadow, 0 18px 40px rgba(0, 0, 0, 0.28));
+  --tm-gap: 18px;
+  --tm-gap-sm: 12px;
+  --tm-panel-pad: 18px;
+  --tm-touch-min: 44px;
+  --tm-max-width: 1600px;
+}
+
+/* ==========================================================================
+   Core Command-Center Grid & Panel Primitives
+   ========================================================================== */
+
+.tm-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--tm-gap);
+  align-items: start;
+  width: 100%;
+  max-width: var(--tm-max-width);
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.tm-grid > * {
+  min-width: 0;
+}
+
+.tm-panel {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background: linear-gradient(180deg, var(--tm-surface) 0%, var(--tm-surface-alt) 100%);
+  border: 1px solid var(--tm-border);
+  border-radius: var(--tm-radius);
+  box-shadow: var(--tm-shadow);
+  padding: var(--tm-panel-pad);
+  color: var(--tm-text);
+  overflow-wrap: break-word;
+}
+
+.tm-panel-full {
+  grid-column: 1 / -1;
+}
+
+.tm-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--tm-gap-sm);
+  margin-bottom: 14px;
+}
+
+/* ==========================================================================
+   KPI Strip, Asymmetric Split, and Operator Toolbar
+   ========================================================================== */
+
+.tm-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--tm-gap-sm);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.tm-kpi-row > * {
+  min-width: 0;
+}
+
+.tm-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: var(--tm-gap);
+  align-items: start;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.tm-split > * {
+  min-width: 0;
+}
+
+.tm-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--tm-gap-sm);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  background: var(--tm-surface);
+  border: 1px solid var(--tm-border);
+  border-radius: var(--tm-radius);
+}
+
+.tm-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* ==========================================================================
+   Horizontal-Scroll-Safe Tables & Telemetry Strips
+   ========================================================================== */
+
+.tm-scroll-wrap,
+.tm-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.tm-table-scroll > table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+}
+
+.tm-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--tm-gap-sm);
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  padding-bottom: 4px;
+}
+
+.tm-strip > * {
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+   Accessible Touch Targets, Screen-Reader Utility & Skip Link
+   ========================================================================== */
+
+.tm-touch-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+.tm-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.tm-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  background: var(--tm-focus-ring);
+  color: #04211d;
+  font-weight: 700;
+  border-radius: 9px;
+  text-decoration: none;
+}
+
+.tm-skip-link:focus,
+.tm-skip-link:focus-visible {
+  left: 12px;
+  top: 10px;
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+  box-shadow: var(--tm-shadow);
+  text-decoration: none;
+}
+
+/* ==========================================================================
+   High-Visibility Keyboard Focus Rings
+   ========================================================================== */
+
+.tm-touch-target:focus-visible,
+.tm-toolbar button:focus-visible,
+.tm-toolbar a:focus-visible,
+.tm-toolbar input:focus-visible,
+.tm-toolbar select:focus-visible,
+.tm-panel button:focus-visible,
+.tm-panel a:focus-visible,
+.tm-panel input:focus-visible,
+.tm-panel select:focus-visible,
+.tm-panel textarea:focus-visible,
+.tm-panel [tabindex]:focus-visible,
+.tm-scroll-wrap:focus-visible,
+.tm-table-scroll:focus-visible {
+  outline: 2px solid var(--tm-focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--tm-focus-halo);
+}
+
+/* ==========================================================================
+   Responsive Breakpoints: Desktop (>= 1200px), Tablet (768px..1199px), Mobile (<= 767px)
+   ========================================================================== */
+
+@media (min-width: 1200px) {
+  .tm-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 20px;
+  }
+
+  .tm-kpi-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .tm-split {
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1199px) {
+  .tm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .tm-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tm-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .tm-panel {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 767px) {
+  .tm-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .tm-kpi-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .tm-split {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .tm-panel {
+    padding: 14px;
+    border-radius: 12px;
+  }
+
+  .tm-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .tm-toolbar-group {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .tm-toolbar button,
+  .tm-toolbar a,
+  .tm-toolbar select,
+  .tm-toolbar input,
+  .tm-panel button,
+  .tm-panel a.tm-touch-target,
+  .tm-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Enforce 44x44px touch targets on coarse pointer devices (touchscreens) */
+@media (pointer: coarse) {
+  .tm-touch-target,
+  .tm-toolbar button,
+  .tm-toolbar a,
+  .tm-toolbar select,
+  .tm-toolbar input,
+  .tm-panel button,
+  .tm-panel select,
+  .tm-panel input[type="checkbox"],
+  .tm-panel input[type="radio"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* ==========================================================================
+   Accessibility Media Queries: Reduced Motion, High Contrast & Forced Colors
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-grid,
+  .tm-panel,
+  .tm-kpi-row,
+  .tm-split,
+  .tm-toolbar,
+  .tm-touch-target,
+  .tm-skip-link,
+  .tm-panel *,
+  .tm-toolbar * {
+    animation: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --tm-border: #b8cde8;
+    --tm-focus-ring: #5eead4;
+  }
+
+  .tm-panel,
+  .tm-toolbar {
+    border-width: 2px;
+    border-color: var(--tm-border);
+    box-shadow: none;
+  }
+
+  .tm-touch-target:focus-visible,
+  .tm-toolbar button:focus-visible,
+  .tm-toolbar a:focus-visible,
+  .tm-panel button:focus-visible,
+  .tm-panel a:focus-visible,
+  .tm-panel input:focus-visible,
+  .tm-panel select:focus-visible,
+  .tm-panel textarea:focus-visible,
+  .tm-skip-link:focus-visible {
+    outline: 3px solid var(--tm-focus-ring);
+    outline-offset: 3px;
+  }
+}
+
+@media (forced-colors: active) {
+  .tm-panel,
+  .tm-toolbar,
+  .tm-touch-target {
+    forced-color-adjust: auto;
+    border: 2px solid CanvasText;
+    box-shadow: none;
+  }
+
+  .tm-touch-target:focus-visible,
+  .tm-toolbar button:focus-visible,
+  .tm-toolbar a:focus-visible,
+  .tm-panel button:focus-visible,
+  .tm-panel a:focus-visible,
+  .tm-panel input:focus-visible,
+  .tm-panel select:focus-visible,
+  .tm-panel textarea:focus-visible,
+  .tm-skip-link:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .tm-skip-link {
+    border: 2px solid ButtonText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+
+/* ==========================================================================
+   Print Stylesheet — Clean Shift-Handover Printouts
+   ========================================================================== */
+
+@media print {
+  .tm-toolbar,
+  .tm-skip-link,
+  .tm-no-print,
+  .tm-panel button,
+  .tm-touch-target {
+    display: none !important;
+  }
+
+  .tm-grid,
+  .tm-split {
+    display: block;
+    max-width: none;
+    margin: 0;
+  }
+
+  .tm-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8pt;
+  }
+
+  .tm-panel {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1pt solid #000000 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 12pt;
+    padding: 10pt;
+  }
+
+  .tm-scroll-wrap,
+  .tm-table-scroll,
+  .tm-strip {
+    overflow: visible !important;
+  }
+
+  .tm-table-scroll > table {
+    min-width: 0;
+  }
+}
