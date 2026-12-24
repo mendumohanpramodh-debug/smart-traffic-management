@@ -353,3 +353,50 @@ def test_acceptance_password_change_logout_and_deactivation_revoke_sessions(app)
     anon = app.test_client()
     assert anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
 
+
+def test_dockerfile_and_dockerignore_production_hardening():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore_lines = {
+        line.strip()
+        for line in (root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+
+    # Required Python/pip runtime environment variables
+    for env_var in (
+        "PYTHONDONTWRITEBYTECODE=1",
+        "PYTHONUNBUFFERED=1",
+        "PIP_NO_CACHE_DIR=1",
+    ):
+        assert env_var in dockerfile
+
+    # Requirements are copied before full application context for layer caching
+    req_copy_idx = dockerfile.index("COPY requirements.txt requirements-cpu.txt ./")
+    app_copy_idx = dockerfile.index("COPY . .")
+    assert req_copy_idx < app_copy_idx
+
+    # Non-root user with least-privilege ownership of runtime writable directories only
+    assert "useradd" in dockerfile
+    assert "--shell /usr/sbin/nologin" in dockerfile
+    assert "\nUSER traffic\n" in dockerfile
+    assert "chown -R traffic:traffic /app\n" not in dockerfile
+    for writable_dir in ("logs", "output", "uploads", "data", "models"):
+        assert writable_dir in dockerfile
+
+    # Stdlib urllib.request HEALTHCHECK targeting /healthz
+    assert "HEALTHCHECK" in dockerfile
+    assert "urllib.request" in dockerfile
+    assert "http://127.0.0.1:5000/healthz" in dockerfile
+
+    # Gunicorn entrypoint preserved
+    assert '"gunicorn"' in dockerfile
+    assert '"wsgi:app"' in dockerfile
+
+    # .dockerignore excludes sensitive and non-runtime artifacts
+    for pattern in (".git", "tests", ".pytest_cache", "__pycache__", ".env", "*.db"):
+        assert pattern in dockerignore_lines
+
+
