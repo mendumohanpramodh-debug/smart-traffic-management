@@ -94,7 +94,7 @@ def test_process_video_file_isolates_live_state_and_database(system, tiny_video,
     before_frames_processed = system.frames_processed
     before_stats = system.stats()
     before_tracks = list(system.tracker.active())
-    before_signal_status = system.signal_controller.get_signal_status()
+    before_signal_status = system.signal_controller.get_signal_status(now=100.0)
     before_db_summary = system.db.summary()
     before_violations = system.db.recent_violations(50)
     before_signals = system.db.recent_signals(50)
@@ -108,7 +108,7 @@ def test_process_video_file_isolates_live_state_and_database(system, tiny_video,
     assert system.frames_processed == before_frames_processed
     assert system.stats() == before_stats
     assert [t.track_id for t in system.tracker.active()] == [t.track_id for t in before_tracks]
-    after_signal_status = system.signal_controller.get_signal_status()
+    after_signal_status = system.signal_controller.get_signal_status(now=100.0)
     assert after_signal_status["green_lane"] == before_signal_status["green_lane"]
     assert after_signal_status["phase"] == before_signal_status["phase"]
     assert after_signal_status["signals"] == before_signal_status["signals"]
