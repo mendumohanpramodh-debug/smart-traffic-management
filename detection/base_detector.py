@@ -8,6 +8,7 @@ development.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,11 @@ from core.config import project_path, resolve_model_path
 
 logger = logging.getLogger("traffic.detector")
 
+YOLO: Any
 try:  # keep the app importable on machines without the ML stack
-    from ultralytics import YOLO
+    from ultralytics import YOLO as _YOLO
+
+    YOLO = _YOLO
 except Exception:  # pragma: no cover - exercised only when deps are missing
     YOLO = None
 
@@ -52,6 +56,7 @@ class BaseDetector:
         self.model_path: Path | None = None
         self.model_name = ""
         self.load_error = ""
+        self._predict_lock = threading.Lock()
         self.load_model(models.get("detector", ""), models.get("fallback", ""))
 
     # ------------------------------------------------------------------
@@ -131,12 +136,13 @@ class BaseDetector:
 
         blank = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
         try:
-            model.predict(
-                source=blank,
-                imgsz=self.imgsz,
-                device=self._resolve_device(),
-                verbose=False,
-            )
+            with self._predict_lock:
+                model.predict(
+                    source=blank,
+                    imgsz=self.imgsz,
+                    device=self._resolve_device(),
+                    verbose=False,
+                )
         except Exception as exc:  # pragma: no cover - hardware dependent
             logger.warning("warmup failed: %s", exc)
 
@@ -146,14 +152,15 @@ class BaseDetector:
         if model is None or frame is None:
             return []
         try:
-            results = model.predict(
-                source=frame,
-                conf=self.confidence,
-                iou=self.iou,
-                imgsz=self.imgsz,
-                device=self._resolve_device(),
-                verbose=False,
-            )
+            with self._predict_lock:
+                results = model.predict(
+                    source=frame,
+                    conf=self.confidence,
+                    iou=self.iou,
+                    imgsz=self.imgsz,
+                    device=self._resolve_device(),
+                    verbose=False,
+                )
         except Exception as exc:
             logger.error("inference failed: %s", exc)
             return []

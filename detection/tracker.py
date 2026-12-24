@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Any
 
+np: Any
 try:
-    import numpy as np
+    import numpy as _np
+
+    np = _np
 except ImportError:  # pragma: no cover
     np = None
 

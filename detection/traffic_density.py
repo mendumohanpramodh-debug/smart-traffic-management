@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -56,6 +57,7 @@ class TrafficDensityDetector(BaseDetector):
         self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
         self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
+        self._poly_lock = threading.Lock()
         for lane, info in self.lanes.items():
             region = info.get("region", [])
             self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
@@ -71,20 +73,23 @@ class TrafficDensityDetector(BaseDetector):
 
     def _lane_polygon(self, lane: str, width: int, height: int):
         key = (lane, width, height)
-        if key in self._poly_cache:
-            return self._poly_cache[key]
+        with self._poly_lock:
+            if key in self._poly_cache:
+                return self._poly_cache[key]
         region = self._pixel_region(lane, width, height)
         if len(region) < 3:
             polygon = None
         else:
             polygon = prep(Polygon(region))
-        self._poly_cache[key] = polygon
+        with self._poly_lock:
+            self._poly_cache[key] = polygon
         return polygon
 
     def _lane_pts(self, lane: str, width: int, height: int) -> np.ndarray | None:
         key = (lane, width, height)
-        if key in self._pts_cache:
-            return self._pts_cache[key]
+        with self._poly_lock:
+            if key in self._pts_cache:
+                return self._pts_cache[key]
         region = self._pixel_region(lane, width, height)
         if len(region) < 3:
             pts = None
@@ -92,7 +97,8 @@ class TrafficDensityDetector(BaseDetector):
             import numpy as np
 
             pts = np.array(region, dtype=np.int32)
-        self._pts_cache[key] = pts
+        with self._poly_lock:
+            self._pts_cache[key] = pts
         return pts
 
     def _ground_point(self, bbox: list[int]) -> tuple[float, float]:

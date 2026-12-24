@@ -514,7 +514,13 @@ class Database:
         now = utc_now()
         removed = 0
         with self._connect() as conn:
-            for table in ("violations", "signal_events", "lane_metrics", "audit_log"):
+            for table in (
+                "violations",
+                "signal_events",
+                "lane_metrics",
+                "audit_log",
+                "uploads",
+            ):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))

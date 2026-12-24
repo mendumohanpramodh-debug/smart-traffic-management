@@ -12,15 +12,20 @@ is handled by the signal controller.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from core.config import project_path
 
 logger = logging.getLogger("traffic.emergency")
 
+YOLO: Any
 try:
-    from ultralytics import YOLO
+    from ultralytics import YOLO as _YOLO
+
+    YOLO = _YOLO
 except Exception:  # pragma: no cover
     YOLO = None
 
@@ -29,9 +34,10 @@ class EmergencyAccidentDetector:
     def __init__(self, config: dict):
         self.config = config
         raw = (config.get("models", {}) or {}).get("emergency")
-        self.model = None
+        self.model: Any = None
         self.model_path: Path | None = None
         self.reason = "stock COCO classes do not include emergency vehicle types"
+        self._predict_lock = threading.Lock()
         if raw and YOLO is not None:
             path = project_path(raw)
             if path.exists():
@@ -54,7 +60,8 @@ class EmergencyAccidentDetector:
         emergencies: list[dict] = []
         if self.model is not None and frame is not None:
             try:
-                result = self.model.predict(source=frame, verbose=False)[0]
+                with self._predict_lock:
+                    result = self.model.predict(source=frame, verbose=False)[0]
                 names = getattr(self.model, "names", {}) or {}
                 for box in getattr(result, "boxes", []) or []:
                     coords = [int(v) for v in box.xyxy[0].tolist()]
