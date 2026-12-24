@@ -56,6 +56,7 @@ from core.security import (
     generate_csrf,
     login_required,
     require_csrf,
+    role_allows,
     validate_csrf,
 )
 from dashboard.jobs import JobManager, JobQueueFullError
@@ -277,8 +278,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     # ------------------------------------------------------------------
     def ctx():
+        user = current_user()
+        role = user.get("role") if user else None
+        capabilities = {
+            "can_operate": role_allows(role, "operator"),
+            "can_admin": role_allows(role, "admin"),
+        }
         return {
-            "user": current_user(),
+            "user": user,
+            "capabilities": capabilities,
             "csrf_token": generate_csrf(),
             "app_name": "Smart Traffic Management",
             "version": VERSION,

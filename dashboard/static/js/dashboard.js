@@ -1,8 +1,20 @@
 /* Live dashboard: polls the JSON API and updates the DOM. */
 (function () {
   const T = window.Traffic;
-  const role = document.body.dataset.role || "";
-  const canOperate = role === "operator" || role === "admin";
+  const dataset = (document.body && document.body.dataset) || {};
+  const fallbackRole = dataset.role || "";
+  const capabilities = T.capabilities || {
+    canOperate:
+      dataset.canOperate !== undefined
+        ? dataset.canOperate === "true"
+        : fallbackRole === "operator" || fallbackRole === "admin",
+    canAdmin:
+      dataset.canAdmin !== undefined
+        ? dataset.canAdmin === "true"
+        : fallbackRole === "admin",
+  };
+  const canOperate = capabilities.canOperate;
+  const canAdmin = capabilities.canAdmin;
   const signalGrid = document.getElementById("signal-grid");
   const lanes = signalGrid ? JSON.parse(signalGrid.dataset.lanes || "[]") : [];
 
@@ -193,8 +205,7 @@
       await statsPoller.trigger();
     } catch (err) {
       const message = "Override failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
-      T.announce(message, "assertive", { force: true });
+      T.notify(message, "error", { persistent: true });
     }
   }
 
@@ -204,8 +215,7 @@
       await statsPoller.trigger();
     } catch (err) {
       const message = "Clear failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
-      T.announce(message, "assertive", { force: true });
+      T.notify(message, "error", { persistent: true });
     }
   }
 
@@ -282,14 +292,14 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") clearTimeout(timerId);
         timerId = null;
       }
     }
 
     function schedule() {
       clearTimer();
-      if (document.hidden || isPaused) return;
+      if (document.hidden || isPaused || typeof setTimeout !== "function") return;
       timerId = setTimeout(tick, intervalMs);
     }
 
@@ -334,15 +344,17 @@
 
   buildSignals();
   buildDensity();
-  const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
-  if (clear1) clear1.addEventListener("click", clearEmergency);
-  if (clear2) clear2.addEventListener("click", clearEmergency);
+  if (canOperate) {
+    const clear1 = document.getElementById("clear-emergency");
+    const clear2 = document.getElementById("clear-emergency-2");
+    if (clear1) clear1.addEventListener("click", clearEmergency);
+    if (clear2) clear2.addEventListener("click", clearEmergency);
+  }
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
   const pollers = [statsPoller, violationsPoller];
-  if (el.auditBody) {
+  if (canAdmin && el.auditBody) {
     pollers.push(createPoller(refreshAudit, 5000));
   }
 
@@ -393,13 +405,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();

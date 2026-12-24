@@ -77,12 +77,140 @@
     }
   }
 
+  const dataset = (document.body && document.body.dataset) || {};
+  const fallbackRole = dataset.role || "";
+  const capabilities = {
+    canOperate:
+      dataset.canOperate !== undefined
+        ? dataset.canOperate === "true"
+        : fallbackRole === "operator" || fallbackRole === "admin",
+    canAdmin:
+      dataset.canAdmin !== undefined
+        ? dataset.canAdmin === "true"
+        : fallbackRole === "admin",
+  };
+
+  const activeToasts = [];
+
+  function restoreFocusAfterToast(triggerEl) {
+    if (activeToasts.length > 0) {
+      const nextClose = activeToasts[activeToasts.length - 1].closeButton;
+      if (nextClose && nextClose.isConnected) {
+        nextClose.focus();
+        return;
+      }
+    }
+    if (triggerEl && triggerEl.isConnected && typeof triggerEl.focus === "function") {
+      triggerEl.focus();
+      return;
+    }
+    const main = document.getElementById("main-content");
+    if (main && typeof main.focus === "function") {
+      main.focus();
+    }
+  }
+
+  function notify(message, variant, options) {
+    const text = String(message == null ? "" : message).trim();
+    if (!text) return null;
+
+    const kind = variant === "error" || variant === "success" || variant === "info" ? variant : "info";
+    const opts = options && typeof options === "object" ? options : {};
+    const persistent = typeof opts.persistent === "boolean" ? opts.persistent : kind === "error";
+    const duration = Number(opts.duration) > 0 ? Number(opts.duration) : 5000;
+
+    announce(text, kind === "error" ? "assertive" : "polite", { force: true });
+
+    const region = document.getElementById("toast-region");
+    if (!region) return null;
+
+    const activeEl = document.activeElement;
+    const triggerEl =
+      activeEl &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      !region.contains(activeEl)
+        ? activeEl
+        : null;
+
+    const toast = document.createElement("div");
+    toast.className = "toast alert alert-" + kind;
+    toast.setAttribute("role", kind === "error" ? "alert" : "status");
+    toast.setAttribute("aria-live", "off");
+
+    const messageEl = document.createElement("span");
+    messageEl.className = "toast-message";
+    messageEl.textContent = text;
+
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "btn btn-small btn-ghost toast-close";
+    closeButton.setAttribute("aria-label", "Dismiss notification");
+    closeButton.textContent = "×";
+
+    toast.appendChild(messageEl);
+    toast.appendChild(closeButton);
+    region.appendChild(toast);
+
+    let timerId = null;
+    const entry = {
+      element: toast,
+      closeButton: closeButton,
+      dismiss: dismiss,
+    };
+
+    function dismiss() {
+      if (!toast.isConnected) return;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      const hadFocus = toast.contains(document.activeElement);
+      const idx = activeToasts.indexOf(entry);
+      if (idx !== -1) {
+        activeToasts.splice(idx, 1);
+      }
+      toast.remove();
+      if (hadFocus) {
+        restoreFocusAfterToast(triggerEl);
+      }
+    }
+
+    closeButton.addEventListener("click", dismiss);
+    activeToasts.push(entry);
+
+    if (!persistent) {
+      timerId = setTimeout(dismiss, duration);
+    }
+
+    return {
+      element: toast,
+      dismiss: dismiss,
+    };
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || activeToasts.length === 0) return;
+      const focusedToast = activeToasts.find(function (entry) {
+        return entry.element.contains(document.activeElement);
+      });
+      const target = focusedToast || activeToasts[activeToasts.length - 1];
+      if (target) {
+        event.preventDefault();
+        target.dismiss();
+      }
+    });
+  }
+
   window.Traffic = {
     csrf: csrf,
+    capabilities: capabilities,
     fetchJSON: fetchJSON,
     esc: esc,
     time: time,
     announce: announce,
+    notify: notify,
     setMeterValue: setMeterValue,
   };
 })();

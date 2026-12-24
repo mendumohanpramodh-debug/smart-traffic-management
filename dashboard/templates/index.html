@@ -31,7 +31,9 @@
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
+  {% if capabilities.can_operate %}
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+  {% endif %}
 </div>
 
 <section class="grid">
@@ -76,7 +78,9 @@
   <article class="panel panel-signals">
     <header class="panel-head">
       <h2>Adaptive signals</h2>
+      {% if capabilities.can_operate %}
       <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+      {% endif %}
     </header>
     <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
     <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
@@ -112,7 +116,7 @@
     </form>
   </article>
 
-  {% if user and user.role == 'admin' %}
+  {% if capabilities.can_admin %}
   <article class="panel panel-audit" id="audit">
     <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
     <div class="table-wrap">
