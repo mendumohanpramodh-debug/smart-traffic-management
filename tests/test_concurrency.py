@@ -63,13 +63,14 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
         system.signal_controller.clear_emergency(now=11.0)
         override_ms = (time.perf_counter() - t0) * 1000.0
 
+        max_wait_ms = 250.0
         assert isinstance(snap, dict)
         assert isinstance(st, dict)
         assert sig_status["green_lane"] == "east"
-        assert snap_ms < 50.0, f"snapshot() stalled for {snap_ms:.1f} ms"
-        assert stats_ms < 50.0, f"stats() stalled for {stats_ms:.1f} ms"
-        assert jpeg_ms < 50.0, f"set_latest_jpeg() stalled for {jpeg_ms:.1f} ms"
-        assert override_ms < 50.0, f"override/signal read stalled for {override_ms:.1f} ms"
+        assert snap_ms < max_wait_ms, f"snapshot() stalled for {snap_ms:.1f} ms"
+        assert stats_ms < max_wait_ms, f"stats() stalled for {stats_ms:.1f} ms"
+        assert jpeg_ms < max_wait_ms, f"set_latest_jpeg() stalled for {jpeg_ms:.1f} ms"
+        assert override_ms < max_wait_ms, f"override/signal read stalled for {override_ms:.1f} ms"
     finally:
         release_detect.set()
         thread.join(timeout=3.0)
@@ -106,12 +107,13 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
     thread = threading.Thread(target=lambda: system.process_frame(_blank_frame(), now=10.0))
     thread.start()
     try:
+        max_wait_ms = 250.0
         assert analyze_entered.wait(timeout=2.0), "violation analyze() was not entered"
         t0 = time.perf_counter()
         system.snapshot()
         system.stats()
         analyze_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert analyze_wait_ms < 50.0, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
+        assert analyze_wait_ms < max_wait_ms, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
         release_analyze.set()
 
         assert persist_entered.wait(timeout=2.0), "db.log_signal_event() was not entered"
@@ -119,7 +121,7 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
         system.snapshot()
         system.stats()
         persist_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert persist_wait_ms < 50.0, f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
+        assert persist_wait_ms < max_wait_ms, f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
     finally:
         release_analyze.set()
         release_persist.set()

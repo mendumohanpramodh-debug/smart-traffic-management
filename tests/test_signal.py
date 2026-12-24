@@ -125,3 +125,21 @@ def test_non_adaptive_mode_round_robins():
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1
+
+
+def test_force_green_before_first_update_is_preserved():
+    controller = make_controller(min_green=8)
+    controller.force_green("east", duration=20.0, now=100.0)
+    assert controller.green_lane == "east"
+    assert controller.phase_state == "GREEN"
+
+    controller.update(density(north=20, east=0, south=0, west=0), now=105.0)
+    status = controller.get_signal_status(now=105.0)
+    assert status["green_lane"] == "east"
+    assert status["phase"] == "GREEN"
+    assert status["emergency"] is True
+    assert status["emergency_lane"] == "east"
+
+    controller.update(density(north=20, east=0, south=0, west=0), now=115.0)
+    assert controller.green_lane == "east"
+    assert controller.phase_state == "GREEN"
