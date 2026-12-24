@@ -7,6 +7,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from shapely.geometry import Point, Polygon
+from shapely.prepared import prep
+
 logger = logging.getLogger("traffic.violations")
 
 
@@ -28,6 +31,7 @@ class ViolationDetector:
         self.cooldown = float(violations.get("cooldown_seconds", 8))
         self.min_confidence = float(violations.get("min_confidence", 0.4))
         self._last_seen: dict[str, float] = {}
+        self._poly_cache: dict[tuple[str, int, int], object | None] = {}
 
     def _to_pixels(self, value: float, height: int) -> float:
         return value * height if 0 <= value <= 1 else value
@@ -67,10 +71,18 @@ class ViolationDetector:
         now: float | None = None,
     ) -> dict:
         now = time.monotonic() if now is None else now
-        height = frame.shape[0]
+        height, width = frame.shape[:2]
         signal_states = signal_states or {}
         red_light: list[dict] = []
         footpath: list[dict] = []
+
+        footpath_polys: list[tuple[str, object]] = []
+        if self.footpath_enabled:
+            regions = self.config.get("footpath_regions", {}) or {}
+            for region_name, region in regions.items():
+                poly = self._prepared_polygon(region_name, region, width, height)
+                if poly is not None:
+                    footpath_polys.append((region_name, poly))
 
         for track in tracks:
             if track.confidence < self.min_confidence:
@@ -99,15 +111,10 @@ class ViolationDetector:
                             }
                         )
 
-            if self.footpath_enabled:
-                regions = self.config.get("footpath_regions", {}) or {}
-                for region_name, region in regions.items():
-                    poly = self._polygon(region, frame.shape[1], height)
-                    if poly is None:
-                        continue
-                    from shapely.geometry import Point
-
-                    if poly.contains(Point(*current)):
+            if footpath_polys:
+                point = Point(*current)
+                for region_name, poly in footpath_polys:
+                    if poly.contains(point):
                         key = f"foot:{track.track_id}:{region_name}"
                         if key not in track.flagged and self._cooldown_ok(key, now):
                             track.flagged.add(key)
@@ -132,10 +139,18 @@ class ViolationDetector:
             "counts": {"red_light": len(red_light), "footpath": len(footpath), "helmet": 0},
         }
 
+    def _prepared_polygon(self, region_name: str, region, width: int, height: int):
+        key = (region_name, width, height)
+        if key in self._poly_cache:
+            return self._poly_cache[key]
+        poly = self._polygon(region, width, height)
+        prepared = prep(poly) if poly is not None else None
+        self._poly_cache[key] = prepared
+        return prepared
+
     def _polygon(self, region, width: int, height: int):
         if not region or len(region) < 3:
             return None
-        from shapely.geometry import Polygon
 
         normalized = all(0 <= float(v) <= 1 for point in region for v in point)
         points = (
