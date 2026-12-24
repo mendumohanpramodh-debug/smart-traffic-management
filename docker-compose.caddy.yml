@@ -1,0 +1,92 @@
+# Production Docker Compose deployment with Caddy automatic-HTTPS reverse proxy.
+# Usage:
+#   TRAFFIC_DOMAIN=traffic.example.com docker compose -f docker-compose.caddy.yml up -d
+# Or as an overlay with the base file:
+#   TRAFFIC_DOMAIN=traffic.example.com docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d
+
+services:
+  traffic:
+    build:
+      context: .
+    image: smart-traffic:2.0.0
+    restart: unless-stopped
+    expose:
+      - "5000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TRAFFIC_DB_PATH: /app/data/traffic.db
+      TRAFFIC_LOG_LEVEL: INFO
+      TRAFFIC_TRUST_PROXY: "1"
+      TRAFFIC_COOKIE_SECURE: "1"
+    volumes:
+      - traffic-data:/app/data
+      - traffic-logs:/app/logs
+      - traffic-uploads:/app/uploads
+      - traffic-output:/app/output
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      internal:
+        aliases:
+          - app
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/readyz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      traffic:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      TRAFFIC_DOMAIN: "${TRAFFIC_DOMAIN:-localhost}"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    networks:
+      - internal
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  internal:
+    internal: true
+  edge:
+
+volumes:
+  traffic-data:
+  traffic-logs:
+  traffic-uploads:
+  traffic-output:
+  caddy_data:
+  caddy_config:
