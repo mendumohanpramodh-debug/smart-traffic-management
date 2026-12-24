@@ -28,6 +28,8 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    clearEmergency: document.getElementById("clear-emergency"),
+    clearEmergency2: document.getElementById("clear-emergency-2"),
     auditBody: document.getElementById("audit-body"),
   };
 
@@ -113,11 +115,29 @@
     });
     if (el.phase) el.phase.textContent = signals.phase || "—";
     if (el.green) el.green.textContent = signals.green_lane || "—";
-    if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
-    if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
-    if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
+    if (el.videoPhase) el.videoPhase.textContent = (signals.green_lane ? signals.green_lane.toUpperCase() + " green" : "—");
     const isEmergency = Boolean(signals.emergency);
     const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
+    const rawEmergencyRemaining = signals.emergency_remaining != null
+      ? Number(signals.emergency_remaining)
+      : (emergencyLane && signals.signals[emergencyLane] && signals.signals[emergencyLane].remaining != null
+          ? Number(signals.signals[emergencyLane].remaining)
+          : null);
+    const emergencyRemaining = Number.isFinite(rawEmergencyRemaining) ? Math.ceil(Math.max(0, rawEmergencyRemaining)) : null;
+    if (el.emergency) el.emergency.textContent = isEmergency ? "active" : "none";
+    if (el.banner) el.banner.classList.toggle("hidden", !isEmergency);
+    if (el.bannerText) {
+      if (isEmergency && emergencyLane) {
+        el.bannerText.textContent = emergencyRemaining != null
+          ? ("Lane " + emergencyLane + " has priority (" + emergencyRemaining + "s remaining).")
+          : ("Lane " + emergencyLane + " has priority.");
+      } else {
+        el.bannerText.textContent = "";
+      }
+    }
+    const canClearEmergency = canOperate && isEmergency;
+    if (el.clearEmergency) el.clearEmergency.disabled = !canClearEmergency;
+    if (el.clearEmergency2) el.clearEmergency2.disabled = !canClearEmergency;
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
       if (isEmergency) {
         T.announce(
@@ -179,11 +199,14 @@
 
   async function override(lane) {
     try {
-      await T.fetchJSON("/api/override", {
+      const data = await T.fetchJSON("/api/override", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
       });
+      if (data && data.signals) {
+        updateSignals(data.signals);
+      }
       await statsPoller.trigger();
     } catch (err) {
       const message = "Override failed: " + err.message;
@@ -194,7 +217,10 @@
 
   async function clearEmergency() {
     try {
-      await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (data && data.signals) {
+        updateSignals(data.signals);
+      }
       await statsPoller.trigger();
     } catch (err) {
       const message = "Clear failed: " + err.message;
@@ -231,7 +257,14 @@
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
       if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
-      updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
+      updateSignals({
+        signals: stats.signal,
+        green_lane: stats.green_lane,
+        phase: stats.phase,
+        emergency: stats.emergency,
+        emergency_lane: stats.emergency_lane,
+        emergency_remaining: stats.emergency_remaining,
+      });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
       if (el.statusDot) el.statusDot.className = "dot down";
@@ -324,10 +357,8 @@
 
   buildSignals();
   buildDensity();
-  const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
-  if (clear1) clear1.addEventListener("click", clearEmergency);
-  if (clear2) clear2.addEventListener("click", clearEmergency);
+  if (el.clearEmergency) el.clearEmergency.addEventListener("click", clearEmergency);
+  if (el.clearEmergency2) el.clearEmergency2.addEventListener("click", clearEmergency);
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);

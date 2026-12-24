@@ -125,3 +125,80 @@ def test_non_adaptive_mode_round_robins():
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1
+
+
+def test_force_green_synchronizes_30s_deadline_status_and_draw(monkeypatch):
+    import cv2
+    import numpy as np
+
+    controller = make_controller(min_green=8)
+    controller.update(density(north=2, east=9), now=100.0)
+
+    controller.force_green("north", duration=30.0, now=105.0)
+    assert controller.phase_until == pytest.approx(135.0)
+    assert controller.state["north"]["remaining"] == pytest.approx(30.0)
+
+    status_start = controller.get_signal_status(now=105.0)
+    assert status_start["emergency"] is True
+    assert status_start["emergency_lane"] == "north"
+    assert status_start["emergency_remaining"] == pytest.approx(30.0)
+    assert status_start["signals"]["north"]["state"] == "GREEN"
+    assert status_start["signals"]["north"]["remaining"] == pytest.approx(30.0)
+
+    status_mid = controller.get_signal_status(now=115.5)
+    assert status_mid["emergency"] is True
+    assert status_mid["emergency_remaining"] == pytest.approx(19.5)
+    assert status_mid["signals"]["north"]["remaining"] == pytest.approx(19.5)
+
+    drawn_texts = []
+    orig_put_text = cv2.putText
+
+    def capture_text(img, text, *args, **kwargs):
+        drawn_texts.append(text)
+        return orig_put_text(img, text, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "putText", capture_text)
+    frame = np.zeros((160, 320, 3), dtype=np.uint8)
+    controller.draw_signal_status(frame)
+    assert any("NORTH" in t and "GREEN" in t and "30s" in t for t in drawn_texts), drawn_texts
+
+
+def test_force_green_before_initial_update_preserves_override():
+    controller = make_controller(min_green=8)
+    controller.force_green("north", duration=30.0, now=50.0)
+    controller.update(density(north=0, east=12), now=52.0)
+
+    status = controller.get_signal_status(now=52.0)
+    assert status["emergency"] is True
+    assert status["emergency_lane"] == "north"
+    assert status["green_lane"] == "north"
+    assert status["emergency_remaining"] == pytest.approx(28.0)
+    assert status["signals"]["north"]["remaining"] == pytest.approx(28.0)
+
+
+def test_handle_emergency_vehicle_and_clear_transition():
+    controller = make_controller(min_green=8, yellow=3, all_red=1)
+    controller.update(density(north=5, east=2), now=0.0)
+
+    controller.handle_emergency_vehicle("south", "AMBULANCE", duration=30.0, now=10.0)
+    status = controller.get_signal_status(now=12.0)
+    assert status["emergency"] is True
+    assert status["emergency_lane"] == "south"
+    assert status["emergency_remaining"] == pytest.approx(28.0)
+    assert status["signals"]["south"]["remaining"] == pytest.approx(28.0)
+
+    controller.clear_emergency(now=15.0)
+    cleared = controller.get_signal_status(now=15.0)
+    assert cleared["emergency"] is False
+    assert cleared["emergency_lane"] is None
+    assert cleared["emergency_remaining"] == 0.0
+    assert cleared["phase"] == "YELLOW"
+    assert cleared["signals"]["south"]["state"] == "YELLOW"
+    assert cleared["signals"]["south"]["remaining"] == pytest.approx(3.0)
+
+    controller.update(now=18.0)
+    assert controller.phase_state == "ALL_RED"
+    controller.update(now=19.0)
+    assert controller.phase_state == "GREEN"
+    assert controller.green_lane != "south"
+
