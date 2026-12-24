@@ -121,6 +121,8 @@ const sandbox = {
   window: { location: { pathname: "/", href: "/" } },
   document: {
     body: { dataset: { role } },
+    hidden: false,
+    addEventListener() {},
     querySelector(sel) {
       if (sel === 'meta[name="csrf-token"]') return { content: "test-csrf" };
       return null;
@@ -141,6 +143,11 @@ const sandbox = {
   setInterval() {
     return 0;
   },
+  clearInterval() {},
+  setTimeout() {
+    return 0;
+  },
+  clearTimeout() {},
   encodeURIComponent,
   JSON,
   Math,
