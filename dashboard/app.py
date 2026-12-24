@@ -58,6 +58,7 @@ from core.security import (
     require_csrf,
     validate_csrf,
 )
+from dashboard.docs_routes import docs_bp
 from dashboard.jobs import JobManager, JobQueueFullError
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
@@ -809,6 +810,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def server_error(exc):
         logger.exception("unhandled error: %s", exc)
         return jsonify({"error": "internal server error"}), 500
+
+    app.register_blueprint(docs_bp)
 
     logger.info("dashboard ready (detector=%s, worker=%s)", system.density_detector.model_name or "none", "on" if worker.running else "off")
     return app
