@@ -222,6 +222,12 @@ h2 { font-size: 1.02rem; }
 .alert { padding: 10px 12px; border-radius: 9px; margin: 10px 0; font-size: .86rem; }
 .alert-error { background: rgba(239,68,68,.12); border: 1px solid #7f1d1d; color: #fecaca; }
 .alert-success { background: rgba(34,197,94,.12); border: 1px solid #166534; color: #bbf7d0; }
+.action-feedback {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 0 0 16px;
+}
+.action-feedback #action-feedback-text { min-width: 0; overflow-wrap: anywhere; }
+.readonly-note { margin: 0 0 12px; }
 
 .account-form { display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 12px; align-items: end; }
 .account-form .field { margin-bottom: 0; }
