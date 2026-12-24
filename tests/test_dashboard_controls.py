@@ -75,6 +75,7 @@ function makeElement(id, attrs = {{}}) {{
     src: attrMap.src || "",
     alt: attrMap.alt || "",
     dataset: Object.assign({{}}, attrMap.dataset || {{}}),
+    style: {{}},
     children: [],
     classList: {{
       _set: new Set(),
@@ -89,6 +90,9 @@ function makeElement(id, attrs = {{}}) {{
     }},
     getAttribute(k) {{
       return Object.prototype.hasOwnProperty.call(attrMap, k) ? attrMap[k] : null;
+    }},
+    hasAttribute(k) {{
+      return Object.prototype.hasOwnProperty.call(attrMap, k);
     }},
     removeAttribute(k) {{
       delete attrMap[k];
@@ -109,6 +113,9 @@ function makeElement(id, attrs = {{}}) {{
       if (sel === ".signal-timer") return (this._timer = this._timer || makeElement(""));
       if (sel === ".demand") return (this._demand = this._demand || makeElement(""));
       if (sel === ".phase") return (this._phase = this._phase || makeElement(""));
+      if (sel === ".density-track") return (this._densityTrack = this._densityTrack || makeElement(""));
+      if (sel === ".density-fill") return (this._densityFill = this._densityFill || makeElement(""));
+      if (sel === ".density-value") return (this._densityValue = this._densityValue || makeElement(""));
       return null;
     }},
     querySelectorAll(sel) {{
@@ -196,6 +203,26 @@ const sandbox = {{
     Traffic: {{
       esc(v) {{ return String(v == null ? "" : v); }},
       time(v) {{ return v || "—"; }},
+      setMeterValue(trackEl, fillEl, value, max, valueText) {{
+        const safeMax = Number(max) > 0 ? Number(max) : 100;
+        const numericValue = Number(value);
+        const safeValue = Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
+        const pct = Math.min(100, Math.max(0, (safeValue / safeMax) * 100));
+        if (fillEl && fillEl.style) {{
+          fillEl.style.width = pct + "%";
+        }}
+        if (trackEl) {{
+          if (!trackEl.hasAttribute("aria-valuemin")) {{
+            trackEl.setAttribute("aria-valuemin", "0");
+          }}
+          trackEl.setAttribute("aria-valuemax", String(safeMax));
+          trackEl.setAttribute("aria-valuenow", String(safeValue));
+          trackEl.setAttribute(
+            "aria-valuetext",
+            valueText != null ? String(valueText) : Math.round(pct) + "%"
+          );
+        }}
+      }},
       async fetchJSON(url, opts) {{
         fetchCalls.push({{ url, method: (opts && opts.method) || "GET" }});
         if (url === "/api/stats") {{
