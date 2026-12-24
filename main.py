@@ -12,10 +12,13 @@ import copy
 import json
 import logging
 import os
+import shutil
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import cv2
 
@@ -275,6 +278,57 @@ class SmartTrafficManagementSystem:
         return results, self.draw_complete_analysis(frame, results)
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _open_output_writer(output_path: Path, fps: float, size: tuple[int, int]) -> tuple[cv2.VideoWriter, str]:
+        """Prefer H.264 (avc1) via OpenCV; fall back to mp4v if avc1 is unavailable."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        for codec in ("avc1", "mp4v"):
+            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*codec), fps, size)
+            if writer.isOpened():
+                return writer, codec
+            writer.release()
+        return cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size), "mp4v"
+
+    @staticmethod
+    def _transcode_to_h264(mp4_path: Path) -> tuple[str, bool, str | None]:
+        """Transcode an mp4v file to browser-playable H.264 when ffmpeg is available."""
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return (
+                "mp4v",
+                False,
+                "H.264 encoder unavailable; saved as mp4v which may not play inline in all browsers.",
+            )
+        tmp_out = mp4_path.with_name(f".{mp4_path.stem}_h264.mp4")
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(mp4_path),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(tmp_out),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+                tmp_out.replace(mp4_path)
+                return "h264", True, None
+            logger.warning("ffmpeg H.264 transcode failed (rc=%s): %s", proc.returncode, (proc.stderr or "")[-400:])
+        except Exception as exc:
+            logger.warning("ffmpeg H.264 transcode error: %s", exc)
+        finally:
+            tmp_out.unlink(missing_ok=True)
+        return (
+            "mp4v",
+            False,
+            "H.264 transcode failed; saved as mp4v which may not play inline in all browsers.",
+        )
+
     def process_video_file(
         self,
         video_path: str,
@@ -282,6 +336,8 @@ class SmartTrafficManagementSystem:
         *,
         max_frames: int | None = None,
         detection_interval: int | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
         cap = cv2.VideoCapture(video_path)
@@ -302,16 +358,30 @@ class SmartTrafficManagementSystem:
         fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
-        writer = None
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+        raw_frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
         if max_frames is None:
             configured_max = self.config.get("uploads", {}).get("max_frames")
             effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
         else:
             effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
+        if raw_frame_count > 0 and effective_max_frames:
+            expected_total = min(raw_frame_count, effective_max_frames)
+        elif raw_frame_count > 0:
+            expected_total = raw_frame_count
+        elif effective_max_frames:
+            expected_total = effective_max_frames
+        else:
+            expected_total = 0
+
+        out_path_obj = Path(output_path) if output_path else None
+        writer = None
+        codec = "avc1"
+        browser_playable = True
+        codec_warning: str | None = None
+        if out_path_obj:
+            writer, codec = self._open_output_writer(out_path_obj, fps, (width, height))
 
         frame_total = 0
         processed = 0
@@ -320,8 +390,18 @@ class SmartTrafficManagementSystem:
         peak = {lane: 0 for lane in worker.signal_controller.lanes}
         interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
         last_results = None
+        cancelled = False
+        progress_step = 1 if expected_total <= 50 else max(1, expected_total // 100)
+        last_progress_ts = 0.0
+
+        if progress_callback is not None:
+            progress_callback(0, expected_total)
+
         try:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
                 ok, frame = cap.read()
                 if not ok:
                     break
@@ -336,12 +416,42 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
+                if progress_callback is not None:
+                    now_mono = time.monotonic()
+                    if frame_total % progress_step == 0 or (now_mono - last_progress_ts) >= 0.25:
+                        last_progress_ts = now_mono
+                        progress_callback(frame_total, max(expected_total, frame_total))
                 if effective_max_frames and frame_total >= effective_max_frames:
                     break
         finally:
             cap.release()
             if writer:
                 writer.release()
+
+        if cancelled or (cancel_event is not None and cancel_event.is_set()):
+            if out_path_obj:
+                out_path_obj.unlink(missing_ok=True)
+            logger.info("process_video_file: cancelled after %s frames", frame_total)
+            return {
+                "cancelled": True,
+                "frames_total": frame_total,
+                "frames_processed": processed,
+                "detections_total": detections,
+                "violations_total": violations,
+                "peak_lane_counts": peak,
+                "output_path": None,
+            }
+
+        if progress_callback is not None:
+            progress_callback(frame_total, max(expected_total, frame_total))
+
+        if out_path_obj and out_path_obj.exists():
+            if codec == "avc1":
+                codec = "h264"
+                browser_playable = True
+                codec_warning = None
+            else:
+                codec, browser_playable, codec_warning = self._transcode_to_h264(out_path_obj)
 
         summary = {
             "frames_total": frame_total,
@@ -350,15 +460,19 @@ class SmartTrafficManagementSystem:
             "violations_total": violations,
             "peak_lane_counts": peak,
             "output_path": output_path,
+            "codec": codec,
+            "browser_playable": browser_playable,
+            "codec_warning": codec_warning,
             "detector": worker.density_detector.model_info(),
             "last_results": last_results or {},
         }
         logger.info(
-            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, output=%s",
+            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, codec=%s, output=%s",
             frame_total,
             processed,
             detections,
             violations,
+            codec,
             output_path,
         )
         return summary
