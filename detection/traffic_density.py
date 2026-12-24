@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from shapely.geometry import Point, Polygon
+from shapely.prepared import prep
+
 from .base_detector import BaseDetector
 
 logger = logging.getLogger("traffic.density")
@@ -43,15 +46,11 @@ class TrafficDensityDetector(BaseDetector):
             raw_lanes = {name: {"region": []} for name in raw_lanes}
         self.lanes = raw_lanes or {}
         self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
-        try:
-            from shapely.geometry import Polygon
-        except Exception:  # pragma: no cover - dependency missing
-            Polygon = None
         self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
         for lane, info in self.lanes.items():
             region = info.get("region", [])
-            self.lane_polys[lane] = Polygon(region) if Polygon and len(region) >= 3 else None
+            self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
 
     # ------------------------------------------------------------------
     def _pixel_region(self, lane: str, width: int, height: int) -> list[tuple[float, float]]:
@@ -68,9 +67,7 @@ class TrafficDensityDetector(BaseDetector):
         if len(region) < 3:
             polygon = None
         else:
-            from shapely.geometry import Polygon
-
-            polygon = Polygon(region)
+            polygon = prep(Polygon(region))
         self._poly_cache[key] = polygon
         return polygon
 
@@ -81,8 +78,6 @@ class TrafficDensityDetector(BaseDetector):
 
     def lane_for_point(self, point: tuple[float, float], width: int, height: int) -> str | None:
         """Return the first lane polygon containing ``point``."""
-        from shapely.geometry import Point
-
         p = Point(point)
         for lane in self.lanes:
             poly = self._lane_polygon(lane, width, height)
@@ -99,8 +94,6 @@ class TrafficDensityDetector(BaseDetector):
         polys = {lane: self._lane_polygon(lane, width, height) for lane in self.lanes}
         lane_counts = {lane: 0 for lane in self.lanes}
         lane_vehicles: dict[str, list[dict]] = {lane: [] for lane in self.lanes}
-
-        from shapely.geometry import Point
 
         for det in detections:
             px, py = self._ground_point(det["bbox"])
