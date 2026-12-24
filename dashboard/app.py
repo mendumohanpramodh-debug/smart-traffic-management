@@ -293,8 +293,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
-    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
-    stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
+    stream_lock = threading.Lock()
+    stream_state = {
+        "lock": stream_lock,
+        "active_total": 0,
+        "active_by_user": {},
+    }
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -305,8 +309,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
-        "max_stream_clients": max_stream_clients,
-        "stream_semaphore": stream_semaphore,
+        "streams": stream_state,
         "started_at": time.time(),
     }
 
@@ -429,54 +432,96 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream(release_slot):
-        boundary = "frame"
+    def _stream(release, max_seconds: float, idle_seconds: float):
+        boundary = b"frame"
         last_seq = 0
+        now = time.monotonic()
+        deadline = now + max_seconds
+        last_frame_at = now
         try:
             while True:
-                seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                idle_remaining = idle_seconds - (now - last_frame_at)
+                if idle_remaining <= 0:
+                    break
+                wait_timeout = min(1.0, remaining, idle_remaining)
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=wait_timeout)
                 if seq != last_seq:
                     last_seq = seq
                     if jpeg:
+                        last_frame_at = time.monotonic()
                         yield (
                             b"--"
-                            + boundary.encode()
+                            + boundary
                             + b"\r\nContent-Type: image/jpeg\r\n\r\n"
                             + jpeg
                             + b"\r\n"
                         )
         finally:
-            release_slot()
+            release()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        if not stream_semaphore.acquire(blocking=False):
-            return Response(
-                "Too many active streams\n",
-                status=503,
-                mimetype="text/plain",
-                headers={"Retry-After": "5"},
+        user = current_user()
+        username = user["username"]
+        processing_cfg = config.get("processing", {})
+        max_global = int(
+            processing_cfg.get(
+                "max_concurrent_streams",
+                processing_cfg.get("max_stream_clients", 4),
             )
-        released = False
-        release_lock = threading.Lock()
+        )
+        max_per_user = int(processing_cfg.get("max_streams_per_user", 2))
+        max_seconds = float(processing_cfg.get("max_stream_seconds", 600))
+        idle_seconds = float(processing_cfg.get("stream_idle_seconds", 30))
 
-        def _release_slot() -> None:
+        with stream_lock:
+            user_count = stream_state["active_by_user"].get(username, 0)
+            if user_count >= max_per_user:
+                logger.warning("stream per-user limit hit for %s (%s/%s)", username, user_count, max_per_user)
+                resp = jsonify({"error": "too many concurrent streams for user"})
+                resp.status_code = 429
+                resp.headers["Retry-After"] = "5"
+                return resp
+            if stream_state["active_total"] >= max_global:
+                logger.warning(
+                    "stream global limit hit (%s/%s)", stream_state["active_total"], max_global
+                )
+                resp = jsonify({"error": "maximum concurrent streams reached"})
+                resp.status_code = 503
+                resp.headers["Retry-After"] = "5"
+                return resp
+            stream_state["active_total"] += 1
+            stream_state["active_by_user"][username] = user_count + 1
+
+        released = False
+
+        def release() -> None:
             nonlocal released
-            with release_lock:
-                if not released:
-                    released = True
-                    stream_semaphore.release()
+            with stream_lock:
+                if released:
+                    return
+                released = True
+                stream_state["active_total"] = max(0, stream_state["active_total"] - 1)
+                remaining = stream_state["active_by_user"].get(username, 0) - 1
+                if remaining > 0:
+                    stream_state["active_by_user"][username] = remaining
+                else:
+                    stream_state["active_by_user"].pop(username, None)
 
         try:
             response = Response(
-                _stream(_release_slot),
+                _stream(release, max_seconds=max_seconds, idle_seconds=idle_seconds),
                 mimetype="multipart/x-mixed-replace; boundary=frame",
             )
-            response.call_on_close(_release_slot)
+            response.call_on_close(release)
             return response
         except Exception:
-            _release_slot()
+            release()
             raise
 
     @app.route("/snapshot.jpg")

@@ -586,33 +586,48 @@ def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
 
 def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
     system = app.extensions["traffic"]["system"]
-    limit = app.extensions["traffic"]["max_stream_clients"]
-    assert limit == 6
+    proc_cfg = app.extensions["traffic"]["config"]["processing"]
+    limit = proc_cfg["max_concurrent_streams"]
+    per_user = proc_cfg["max_streams_per_user"]
+    assert limit == 4
+    assert per_user == 2
     system.set_latest_jpeg(b"frame-cap")
+
+    # Create additional viewer users so we can fill the global cap without hitting per-user 429.
+    clients = [admin_client]
+    extra_needed = (limit + per_user - 1) // per_user
+    for idx in range(extra_needed):
+        username = f"stream_cap_user_{idx}"
+        system.db.create_user(username, hash_password("ViewerPass!123"), "viewer")
+        client = app.test_client()
+        login(client, username, "ViewerPass!123")
+        clients.append(client)
 
     opened = []
     try:
-        for _ in range(limit):
-            resp = admin_client.get("/stream", buffered=False)
+        for idx in range(limit):
+            client = clients[idx // per_user]
+            resp = client.get("/stream", buffered=False)
             assert resp.status_code == 200
             opened.append(resp)
 
-        # One more stream beyond the cap must be rejected with 503 + Retry-After.
-        rejected = admin_client.get("/stream", buffered=False)
+        # A fresh user beyond the global cap must be rejected with 503 + Retry-After.
+        overflow_client = clients[-1]
+        rejected = overflow_client.get("/stream", buffered=False)
         assert rejected.status_code == 503
         assert rejected.headers.get("Retry-After")
         rejected.close()
 
         # Closing an un-iterated stream releases its slot via call_on_close.
         opened.pop().close()
-        reopened = admin_client.get("/stream", buffered=False)
+        reopened = overflow_client.get("/stream", buffered=False)
         assert reopened.status_code == 200
         # Iterating one chunk then closing exercises both finally and call_on_close idempotently.
         assert b"frame-cap" in next(iter(reopened.response))
         reopened.close()
 
         # Slot must be available again after idempotent close.
-        reopened_again = admin_client.get("/stream", buffered=False)
+        reopened_again = overflow_client.get("/stream", buffered=False)
         assert reopened_again.status_code == 200
         opened.append(reopened_again)
     finally:
@@ -622,8 +637,14 @@ def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
 
 def test_healthz_stays_responsive_at_max_stream_concurrency(app):
     system = app.extensions["traffic"]["system"]
-    limit = app.extensions["traffic"]["max_stream_clients"]
+    proc_cfg = app.extensions["traffic"]["config"]["processing"]
+    limit = proc_cfg["max_concurrent_streams"]
+    per_user = proc_cfg["max_streams_per_user"]
     system.set_latest_jpeg(b"frame-live")
+
+    extra_users = [(f"healthz_viewer_{idx}", "ViewerPass!123") for idx in range((limit + per_user - 1) // per_user)]
+    for username, password in extra_users:
+        system.db.create_user(username, hash_password(password), "viewer")
 
     server = make_server("127.0.0.1", 0, app, threaded=True)
     port = server.server_port
@@ -631,30 +652,35 @@ def test_healthz_stays_responsive_at_max_stream_concurrency(app):
     server_thread.start()
 
     base_url = f"http://127.0.0.1:{port}"
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
-    streams = []
-    try:
-        # Authenticate over HTTP so /stream accepts the session cookie.
+    def _logged_in_opener(username: str, password: str) -> urllib.request.OpenerDirector:
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
         login_html = opener.open(f"{base_url}/login", timeout=5).read().decode("utf-8")
         token = re.search(r'name="csrf_token" value="([^"]+)"', login_html).group(1)
         form = urllib.parse.urlencode(
-            {"username": "admin", "password": "ChangeMe!123", "csrf_token": token}
+            {"username": username, "password": password, "csrf_token": token}
         ).encode("utf-8")
         opener.open(urllib.request.Request(f"{base_url}/login", data=form), timeout=5).read()
+        return opener
 
-        # Hold all max_stream_clients slots open concurrently.
-        for _ in range(limit):
-            conn = opener.open(f"{base_url}/stream", timeout=5)
+    streams = []
+    try:
+        openers = [_logged_in_opener("admin", "ChangeMe!123")]
+        for username, password in extra_users:
+            openers.append(_logged_in_opener(username, password))
+
+        # Hold all max_concurrent_streams slots open concurrently across users.
+        for idx in range(limit):
+            conn = openers[idx // per_user].open(f"{base_url}/stream", timeout=5)
             assert conn.status == 200
             first_bytes = conn.read(len(b"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-live\r\n"))
             assert b"frame-live" in first_bytes
             streams.append(conn)
 
-        # Next /stream request must fail fast with 503 + Retry-After.
+        # Next /stream request from a fresh user must fail fast with 503 + Retry-After.
         try:
-            opener.open(f"{base_url}/stream", timeout=5)
+            openers[-1].open(f"{base_url}/stream", timeout=5)
             raise AssertionError("expected HTTP 503 when all stream slots are occupied")
         except urllib.error.HTTPError as exc:
             assert exc.code == 503
