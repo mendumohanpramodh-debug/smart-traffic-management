@@ -265,27 +265,32 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     def _stream(release, max_seconds: float, idle_seconds: float):
         boundary = b"frame"
-        deadline = time.monotonic() + max_seconds
-        last_frame_at = time.monotonic()
+        last_seq = 0
+        now = time.monotonic()
+        deadline = now + max_seconds
+        last_frame_at = now
         try:
             while True:
                 now = time.monotonic()
-                if now >= deadline:
-                    break
-                jpeg = system.latest_frame_jpeg
-                if jpeg:
-                    last_frame_at = now
-                    yield b"--" + boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-                elif now - last_frame_at >= idle_seconds:
-                    break
-                remaining = deadline - time.monotonic()
+                remaining = deadline - now
                 if remaining <= 0:
                     break
-                sleep_for = min(0.05, remaining)
-                if not jpeg:
-                    sleep_for = min(sleep_for, max(0.0, idle_seconds - (time.monotonic() - last_frame_at)))
-                if sleep_for > 0:
-                    time.sleep(sleep_for)
+                idle_remaining = idle_seconds - (now - last_frame_at)
+                if idle_remaining <= 0:
+                    break
+                wait_timeout = min(1.0, remaining, idle_remaining)
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=wait_timeout)
+                if seq != last_seq:
+                    last_seq = seq
+                    if jpeg:
+                        last_frame_at = time.monotonic()
+                        yield (
+                            b"--"
+                            + boundary
+                            + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
         finally:
             release()
 

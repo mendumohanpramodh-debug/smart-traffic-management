@@ -169,7 +169,7 @@ def test_stream_stops_after_max_duration_and_releases_slot(app):
 def test_stream_stops_after_idle_timeout_when_no_frames(app):
     traffic = app.extensions["traffic"]
     traffic["config"]["processing"]["stream_idle_seconds"] = 0.15
-    traffic["system"]._latest_jpeg = None
+    traffic["system"].set_latest_jpeg(None)
 
     client = app.test_client()
     login(client)

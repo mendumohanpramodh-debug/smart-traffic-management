@@ -6,7 +6,11 @@
   "loop_video": true,
   "processing": {
     "max_fps": 3.0,
-    "stream_fps": 15.0
+    "stream_fps": 15.0,
+    "max_concurrent_streams": 4,
+    "max_streams_per_user": 2,
+    "max_stream_seconds": 600,
+    "stream_idle_seconds": 30
   },
   "models": {
     "detector": "models/yolo11m.pt",
