@@ -169,10 +169,11 @@ const elements = {{
 const overrideBtn = makeElement("override-north", {{ dataset: {{ lane: "north" }} }});
 elements["signal-grid"]._overrideButtons = [overrideBtn];
 
-const activeIntervals = new Map();
+const activeTimers = new Map();
 let nextTimerId = 1;
 const clearedIds = [];
 const fetchCalls = [];
+const documentListeners = {{}};
 let statsVehicles = 3;
 
 const sandbox = {{
@@ -185,24 +186,41 @@ const sandbox = {{
   Boolean,
   Object,
   Array,
+  setTimeout(fn, ms) {{
+    const id = nextTimerId++;
+    activeTimers.set(id, {{ fn, ms }});
+    return id;
+  }},
+  clearTimeout(id) {{
+    clearedIds.push(id);
+    activeTimers.delete(id);
+  }},
   setInterval(fn, ms) {{
     const id = nextTimerId++;
-    activeIntervals.set(id, {{ fn, ms }});
+    activeTimers.set(id, {{ fn, ms }});
     return id;
   }},
   clearInterval(id) {{
     clearedIds.push(id);
-    activeIntervals.delete(id);
+    activeTimers.delete(id);
   }},
   document: {{
+    hidden: false,
     body: {{ dataset: {{ role: "admin" }} }},
     getElementById(id) {{ return elements[id] || null; }},
     createElement(tag) {{ return makeElement(tag); }},
+    addEventListener(type, fn) {{
+      (documentListeners[type] = documentListeners[type] || []).push(fn);
+    }},
+    dispatch(type) {{
+      (documentListeners[type] || []).forEach((fn) => fn({{ type }}));
+    }},
   }},
   window: {{
     Traffic: {{
       esc(v) {{ return String(v == null ? "" : v); }},
       time(v) {{ return v || "—"; }},
+      announce() {{}},
       setMeterValue(trackEl, fillEl, value, max, valueText) {{
         const safeMax = Number(max) > 0 ? Number(max) : 100;
         const numericValue = Number(value);
@@ -225,7 +243,7 @@ const sandbox = {{
       }},
       async fetchJSON(url, opts) {{
         fetchCalls.push({{ url, method: (opts && opts.method) || "GET" }});
-        if (url === "/api/stats") {{
+        if (url.startsWith("/api/stats")) {{
           return {{
             worker: {{ running: true, source: "demo.mp4" }},
             detector: {{ name: "yolo11n" }},
@@ -243,8 +261,8 @@ const sandbox = {{
             updated_at: "2026-01-01T00:00:00Z",
           }};
         }}
-        if (url === "/api/violations") return {{ recent: [] }};
-        if (url === "/api/audit") return {{ recent: [] }};
+        if (url.startsWith("/api/violations")) return {{ recent: [] }};
+        if (url.startsWith("/api/audit")) return {{ recent: [] }};
         return {{ status: "ok" }};
       }},
     }},
@@ -256,9 +274,10 @@ const code = fs.readFileSync({json.dumps(str(dashboard_js))}, "utf8");
 (async () => {{
   vm.runInNewContext(code, sandbox);
   await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
 
   const out = {{}};
-  out.initialIntervals = Array.from(activeIntervals.values()).map((i) => i.ms).sort((a, b) => a - b);
+  out.initialIntervals = Array.from(activeTimers.values()).map((i) => i.ms).sort((a, b) => a - b);
   out.initialStatusDot = elements["status-dot"].className;
   out.initialStatusText = elements["status-text"].textContent;
 
@@ -266,13 +285,21 @@ const code = fs.readFileSync({json.dumps(str(dashboard_js))}, "utf8");
   elements["toggle-live-updates"].dispatch("click");
   out.pausedAriaPressed = elements["toggle-live-updates"].getAttribute("aria-pressed");
   out.pausedLabel = elements["toggle-live-updates"].textContent;
-  out.pausedActiveIntervals = activeIntervals.size;
+  out.pausedActiveIntervals = activeTimers.size;
   out.pausedClearedCount = clearedIds.length;
   out.pausedStatusDot = elements["status-dot"].className;
   out.pausedStatusText = elements["status-text"].textContent;
   out.pausedBadgeText = elements["live-badge"].textContent;
   out.pausedBadgeClass = elements["live-badge"].className;
   out.pausedFeedSrc = elements["live-feed"].src;
+
+  // Switching tab visibility while paused must not restart polling
+  sandbox.document.hidden = true;
+  sandbox.document.dispatch("visibilitychange");
+  sandbox.document.hidden = false;
+  sandbox.document.dispatch("visibilitychange");
+  await new Promise((r) => setImmediate(r));
+  out.visibilityPausedActiveIntervals = activeTimers.size;
 
   // Simulate /snapshot.jpg 404 onerror while paused
   elements["live-feed"].dispatch("error");
@@ -287,18 +314,19 @@ const code = fs.readFileSync({json.dumps(str(dashboard_js))}, "utf8");
   out.overrideCurrentKpi = elements["kpi-current"].textContent;
   out.overrideStatusDot = elements["status-dot"].className;
   out.overrideStatusText = elements["status-text"].textContent;
-  out.overrideActiveIntervals = activeIntervals.size;
+  out.overrideActiveIntervals = activeTimers.size;
 
   // Resume
   const callsBeforeResume = fetchCalls.length;
   elements["toggle-live-updates"].dispatch("click");
+  await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   out.resumedAriaPressed = elements["toggle-live-updates"].getAttribute("aria-pressed");
   out.resumedFeedSrc = elements["live-feed"].src;
   out.resumedFeedAlt = elements["live-feed"].alt;
   out.resumedBadgeText = elements["live-badge"].textContent;
   out.resumedBadgeClass = elements["live-badge"].className;
-  out.resumedIntervals = Array.from(activeIntervals.values()).map((i) => i.ms).sort((a, b) => a - b);
+  out.resumedIntervals = Array.from(activeTimers.values()).map((i) => i.ms).sort((a, b) => a - b);
   out.resumedImmediateUrls = fetchCalls.slice(callsBeforeResume).map((c) => c.url);
   out.resumedStatusDot = elements["status-dot"].className;
   out.resumedStatusText = elements["status-text"].textContent;
@@ -326,6 +354,7 @@ const code = fs.readFileSync({json.dumps(str(dashboard_js))}, "utf8");
     assert result["pausedLabel"] == "Pause live updates"
     assert result["pausedActiveIntervals"] == 0
     assert result["pausedClearedCount"] == 3
+    assert result["visibilityPausedActiveIntervals"] == 0
     assert result["pausedStatusDot"] == "dot paused"
     assert result["pausedStatusText"] == "paused"
     assert result["pausedBadgeText"] == "PAUSED"
@@ -346,6 +375,10 @@ const code = fs.readFileSync({json.dumps(str(dashboard_js))}, "utf8");
     assert result["resumedBadgeText"] == "LIVE"
     assert result["resumedBadgeClass"] == "badge badge-live"
     assert result["resumedIntervals"] == [1000, 3000, 5000]
-    assert set(result["resumedImmediateUrls"]) >= {"/api/stats", "/api/violations", "/api/audit"}
+    assert set(result["resumedImmediateUrls"]) >= {
+        "/api/stats?compact=1",
+        "/api/violations?compact=1",
+        "/api/audit?limit=30",
+    }
     assert result["resumedStatusDot"] == "dot live"
     assert result["resumedStatusText"] == "live"
