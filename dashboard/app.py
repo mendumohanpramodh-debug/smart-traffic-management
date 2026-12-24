@@ -17,10 +17,12 @@ import logging
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Support both `python dashboard/app.py` and `gunicorn wsgi:app`.
 if __package__ in (None, ""):
@@ -67,7 +69,16 @@ VERSION = "2.0.0"
 
 
 def _safe_next(target: str | None) -> str | None:
-    if not target or not target.startswith("/") or target.startswith("//"):
+    if not target or target != target.strip():
+        return None
+    if "\\" in target or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target):
+        return None
+    if not target.startswith("/") or target.startswith("//"):
+        return None
+    parsed = urlsplit(target)
+    if parsed.scheme or parsed.netloc:
+        return None
+    if not parsed.path.startswith("/") or parsed.path.startswith("//"):
         return None
     return target
 
@@ -244,6 +255,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
+    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
+    stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -254,6 +267,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
+        "max_stream_clients": max_stream_clients,
+        "stream_semaphore": stream_semaphore,
         "started_at": time.time(),
     }
 
@@ -290,6 +305,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     # ------------------------------------------------------------------
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        next_url = _safe_next(request.args.get("next"))
         if request.method == "POST":
             ip = client_ip()
             if not limiter.allow(
@@ -298,15 +314,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 int(config.get("security", {}).get("login_window_seconds", 300)),
             ):
                 logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later."), 429
+                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
             if not validate_csrf(request.form.get("csrf_token")):
-                return render_template("login.html", error="Session expired. Try again."), 403
+                return render_template("login.html", error="Session expired. Try again.", next_url=next_url), 403
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
             user = users.authenticate(username, password)
             if not user:
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
-                return render_template("login.html", error="Invalid username or password."), 401
+                return render_template("login.html", error="Invalid username or password.", next_url=next_url), 401
             old_sid = session.get("sid")
             if old_sid:
                 system.db.revoke_session(old_sid)
@@ -319,8 +335,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             g.pop("user", None)
             limiter.reset(f"login:{ip}")
             system.db.audit(user["username"], user["role"], "login", "", ip)
-            return redirect(_safe_next(request.args.get("next")) or url_for("index"))
-        return render_template("login.html", error=None)
+            return redirect(next_url or url_for("index"))
+        return render_template("login.html", error=None, next_url=next_url)
 
     @app.post("/account/password")
     @login_required()
@@ -368,18 +384,55 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream():
+    def _stream(release_slot):
         boundary = "frame"
-        while True:
-            jpeg = system.latest_frame_jpeg
-            if jpeg:
-                yield b"--" + boundary.encode() + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-            time.sleep(0.05)
+        last_seq = 0
+        try:
+            while True:
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                if seq != last_seq:
+                    last_seq = seq
+                    if jpeg:
+                        yield (
+                            b"--"
+                            + boundary.encode()
+                            + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+        finally:
+            release_slot()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        return Response(_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+        if not stream_semaphore.acquire(blocking=False):
+            return Response(
+                "Too many active streams\n",
+                status=503,
+                mimetype="text/plain",
+                headers={"Retry-After": "5"},
+            )
+        released = False
+        release_lock = threading.Lock()
+
+        def _release_slot() -> None:
+            nonlocal released
+            with release_lock:
+                if not released:
+                    released = True
+                    stream_semaphore.release()
+
+        try:
+            response = Response(
+                _stream(_release_slot),
+                mimetype="multipart/x-mixed-replace; boundary=frame",
+            )
+            response.call_on_close(_release_slot)
+            return response
+        except Exception:
+            _release_slot()
+            raise
 
     @app.route("/snapshot.jpg")
     @login_required("viewer")
@@ -461,6 +514,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             }
         )
 
+    def _is_compact() -> bool:
+        return request.args.get("compact", "").strip().lower() in ("1", "true", "yes")
+
     @app.route("/api/stats")
     @api_auth
     def api_stats():
@@ -468,6 +524,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         density = results.get("density", {})
         stats = system.stats()
         signals = results.get("signals", system.signal_controller.get_signal_status())
+        db_info = (
+            {"window_hours": 24, "violations": system.db.violation_count(24)}
+            if _is_compact()
+            else system.db.summary()
+        )
         return jsonify(
             {
                 "vehicles_current_frame": density.get("total_vehicles", 0),
@@ -484,7 +545,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "signal_changes": stats.get("signal_changes", 0),
                 "detector": system.density_detector.model_info(),
                 "worker": worker.status(),
-                "db": system.db.summary(),
+                "db": db_info,
                 "updated_at": results.get("timestamp"),
             }
         )
@@ -492,6 +553,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations")
     @api_auth
     def api_violations():
+        if _is_compact():
+            return jsonify({"recent": system.db.recent_violations(25)})
         results = system.snapshot()
         violations = results.get("violations", {})
         emergencies = results.get("emergencies", {})
@@ -521,7 +584,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/audit")
     @login_required("admin")
     def api_audit():
-        return jsonify({"recent": system.db.recent_audit(100)})
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = 100
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return jsonify({"error": "limit must be an integer"}), 400
+            limit = max(1, min(limit, 100))
+        return jsonify({"recent": system.db.recent_audit(limit)})
 
     @app.route("/api/users", methods=["GET"])
     @login_required("admin")
