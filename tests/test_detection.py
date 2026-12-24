@@ -184,3 +184,60 @@ def test_footpath_region_violation(tmp_path):
         now=100.0,
     )
     assert result["counts"]["footpath"] == 1
+
+
+def test_detector_locks_serialize_concurrent_model_predict():
+    import threading
+    import time
+
+    from detection.emergency import EmergencyAccidentDetector
+
+    class FakeModel:
+        def __init__(self):
+            self.names = {0: "car", 1: "ambulance"}
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self.guard = threading.Lock()
+
+        def predict(self, **kwargs):
+            with self.guard:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                time.sleep(0.03)
+                return []
+            finally:
+                with self.guard:
+                    self.in_flight -= 1
+
+    density = TrafficDensityDetector(detector_config())
+    density.model = FakeModel()
+    emergency = EmergencyAccidentDetector(detector_config())
+    emergency.model = FakeModel()
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+
+    errors = []
+
+    def call_density():
+        try:
+            density.detect(frame)
+        except Exception as exc:
+            errors.append(exc)
+
+    def call_emergency():
+        try:
+            emergency.analyze_emergency_situation(frame)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call_density) for _ in range(4)] + [
+        threading.Thread(target=call_emergency) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert errors == []
+    assert density.model.max_in_flight == 1
+    assert emergency.model.max_in_flight == 1

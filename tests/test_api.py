@@ -238,3 +238,147 @@ def test_upload_processes_video_and_serves_output(admin_client, tiny_video, app)
 def test_output_path_traversal_is_blocked(admin_client):
     assert admin_client.get("/output/../../config/system_config.json").status_code == 404
     assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
+
+
+def test_job_manager_bounds_concurrency_and_tracks_timestamps():
+    import threading
+
+    import pytest
+
+    from dashboard.jobs import JobManager
+
+    manager = JobManager(max_workers=1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+
+    def slow_job(idx: int):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            if idx == 0:
+                first_started.set()
+                release_first.wait(timeout=5.0)
+            else:
+                time.sleep(0.05)
+            return {"idx": idx}
+        finally:
+            with lock:
+                active -= 1
+
+    try:
+        j0 = manager.submit("clip0.mp4", lambda: slow_job(0))
+        assert first_started.wait(timeout=5.0)
+        j1 = manager.submit("clip1.mp4", lambda: slow_job(1))
+        j2 = manager.submit("clip2.mp4", lambda: slow_job(2))
+
+        snap0 = manager.get(j0)
+        snap1 = manager.get(j1)
+        snap2 = manager.get(j2)
+        assert snap0["status"] == "running"
+        assert snap0["started"] is not None
+        assert snap0["finished"] is None
+        assert snap1["status"] == "queued"
+        assert snap1["started"] is None
+        assert snap2["status"] == "queued"
+        assert snap2["started"] is None
+
+        release_first.set()
+        for jid in (j0, j1, j2):
+            for _ in range(100):
+                if manager.get(jid)["status"] in ("done", "error"):
+                    break
+                time.sleep(0.02)
+
+        assert max_active == 1
+        for idx, jid in enumerate((j0, j1, j2)):
+            snap = manager.get(jid)
+            assert snap["status"] == "done"
+            assert snap["result"] == {"idx": idx}
+            assert snap["created"] <= snap["started"] <= snap["finished"]
+    finally:
+        manager.shutdown(wait=True)
+
+    with pytest.raises(RuntimeError):
+        manager.submit("after_shutdown.mp4", lambda: {})
+
+
+def test_concurrent_uploads_respect_max_workers_and_queue(admin_client, tiny_video, app, monkeypatch):
+    import threading
+
+    token = page_csrf(admin_client)
+    system = app.extensions["traffic"]["system"]
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+    call_count = 0
+
+    def fake_process(video_path: str, output_path: str | None = None, **kwargs):
+        nonlocal active, max_active, call_count
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            my_call = call_count
+            call_count += 1
+        try:
+            if my_call == 0:
+                first_entered.set()
+                release_first.wait(timeout=5.0)
+            else:
+                time.sleep(0.05)
+            return {
+                "frames_total": 8,
+                "frames_processed": 4,
+                "detections_total": 2,
+                "violations_total": 0,
+                "peak_lane_counts": {"north": 1},
+                "output_path": output_path,
+                "detector": system.density_detector.model_info(),
+                "last_results": {},
+            }
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(system, "process_video_file", fake_process)
+
+    job_ids = []
+    for idx in range(3):
+        with tiny_video.open("rb") as handle:
+            resp = admin_client.post(
+                "/upload",
+                data={"video": (handle, f"clip_{idx}.mp4")},
+                headers={"X-CSRF-Token": token},
+                content_type="multipart/form-data",
+            )
+        assert resp.status_code == 202, resp.get_data(as_text=True)
+        job_ids.append(resp.json["job_id"])
+        if idx == 0:
+            assert first_entered.wait(timeout=5.0)
+
+    # While job 0 is running, jobs 1 and 2 must remain queued.
+    j0 = admin_client.get(f"/api/jobs/{job_ids[0]}").json
+    j1 = admin_client.get(f"/api/jobs/{job_ids[1]}").json
+    j2 = admin_client.get(f"/api/jobs/{job_ids[2]}").json
+    assert j0["status"] == "running"
+    assert j1["status"] == "queued"
+    assert j2["status"] == "queued"
+
+    release_first.set()
+    for jid in job_ids:
+        job = {}
+        for _ in range(100):
+            job = admin_client.get(f"/api/jobs/{jid}").json
+            if job["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert job["status"] == "done", job
+        assert job["created"] <= job["started"] <= job["finished"]
+
+    assert max_active == app.extensions["traffic"]["jobs"].max_workers == 1

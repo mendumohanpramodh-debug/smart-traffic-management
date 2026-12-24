@@ -13,16 +13,19 @@ def test_default_config_is_valid_and_complete():
     assert set(config["lanes"]) == {"north", "east", "south", "west"}
     assert config["signal"]["min_green"] <= config["signal"]["max_green"]
     assert config["models"]["allow_download"] is False
+    assert config["uploads"]["max_workers"] == 1
 
 
 def test_environment_overrides(monkeypatch):
     monkeypatch.setenv("TRAFFIC_CONFIDENCE", "0.61")
     monkeypatch.setenv("TRAFFIC_PORT", "8088")
     monkeypatch.setenv("TRAFFIC_MODEL", "models/yolo11n.pt")
+    monkeypatch.setenv("TRAFFIC_UPLOAD_MAX_WORKERS", "3")
     config = load_config()
     assert config["models"]["confidence"] == pytest.approx(0.61)
     assert config["security"]["port"] == 8088
     assert config["models"]["detector"] == "models/yolo11n.pt"
+    assert config["uploads"]["max_workers"] == 3
 
 
 def test_invalid_environment_value_raises(monkeypatch):
@@ -64,3 +67,10 @@ def test_resolve_model_path_prefers_existing_weights():
     assert resolved is not None
     assert resolved.exists()
     assert resolved.suffix == ".pt"
+
+
+def test_invalid_upload_max_workers_rejected(tmp_path):
+    path = tmp_path / "bad_uploads.json"
+    path.write_text(json.dumps({"uploads": {"max_workers": 0}}), encoding="utf-8")
+    with pytest.raises(ConfigError, match="max_workers"):
+        load_config(path)

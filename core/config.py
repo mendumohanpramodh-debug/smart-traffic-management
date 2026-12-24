@@ -80,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "database": {"path": "data/traffic.db"},
     "logging": {"level": "INFO", "dir": "logs"},
-    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2},
+    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2, "max_workers": 1},
     "retention": {"days": 90, "purge_on_start": False},
     "security": {
         "host": "127.0.0.1",
@@ -129,6 +129,7 @@ def _apply_env(config: dict) -> dict:
         "TRAFFIC_API_KEY": ("security.api_key", str),
         "TRAFFIC_DB_PATH": ("database.path", str),
         "TRAFFIC_LOG_LEVEL": ("logging.level", str),
+        "TRAFFIC_UPLOAD_MAX_WORKERS": ("uploads.max_workers", int),
     }
     for env_name, (dotted, caster) in mapping.items():
         raw = _env(env_name)
@@ -176,6 +177,10 @@ def _validate(config: dict) -> None:
     if not isinstance(model, str) or not model:
         raise ConfigError("models.detector must be a model path or name")
 
+    uploads = config.get("uploads", {})
+    if int(uploads.get("max_workers", 1)) < 1:
+        raise ConfigError("uploads.max_workers must be >= 1")
+
 
 def load_config(path: str | os.PathLike | None = None) -> dict:
     """Load, merge, validate and return the effective configuration."""
@@ -196,6 +201,7 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
     config["fps"] = int(config["fps"])
     config["detection_interval"] = int(config["detection_interval"])
     config["resolution"] = [int(config["resolution"][0]), int(config["resolution"][1])]
+    config.setdefault("uploads", {})["max_workers"] = int(config["uploads"].get("max_workers", 1))
     return config
 
 

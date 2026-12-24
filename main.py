@@ -41,6 +41,8 @@ class SmartTrafficManagementSystem:
         *,
         setup_logs: bool = True,
         persist: bool = True,
+        density_detector: TrafficDensityDetector | None = None,
+        emergency_detector: EmergencyAccidentDetector | None = None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
@@ -51,9 +53,11 @@ class SmartTrafficManagementSystem:
         self.db = Database(db_path)
 
         self.signal_controller = SmartSignalController(self.config, on_change=self._on_signal_change)
-        self.density_detector = TrafficDensityDetector(self.config)
+        self.density_detector = density_detector if density_detector is not None else TrafficDensityDetector(self.config)
         self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
-        self.emergency_detector = EmergencyAccidentDetector(self.config)
+        self.emergency_detector = (
+            emergency_detector if emergency_detector is not None else EmergencyAccidentDetector(self.config)
+        )
         self.tracker = SimpleTracker()
 
         self._lock = threading.RLock()
@@ -242,6 +246,8 @@ class SmartTrafficManagementSystem:
             config=copy.deepcopy(self.config),
             setup_logs=False,
             persist=False,
+            density_detector=self.density_detector,
+            emergency_detector=self.emergency_detector,
         )
         fps = cap.get(cv2.CAP_PROP_FPS) or self.config.get("fps", 25)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]

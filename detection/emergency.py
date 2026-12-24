@@ -12,6 +12,7 @@ is handled by the signal controller.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,6 +33,7 @@ class EmergencyAccidentDetector:
         self.model = None
         self.model_path: Path | None = None
         self.reason = "stock COCO classes do not include emergency vehicle types"
+        self._infer_lock = threading.Lock()
         if raw and YOLO is not None:
             path = project_path(raw)
             if path.exists():
@@ -52,7 +54,9 @@ class EmergencyAccidentDetector:
         emergencies: list[dict] = []
         if self.model is not None and frame is not None:
             try:
-                result = self.model.predict(source=frame, verbose=False)[0]
+                with self._infer_lock:
+                    results = self.model.predict(source=frame, verbose=False)
+                result = results[0]
                 names = getattr(self.model, "names", {}) or {}
                 for box in getattr(result, "boxes", []) or []:
                     coords = [int(v) for v in box.xyxy[0].tolist()]

@@ -8,6 +8,7 @@ development.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class BaseDetector:
         self.model_path: Path | None = None
         self.model_name = ""
         self.load_error = ""
+        self._infer_lock = threading.Lock()
         self.load_model(models.get("detector", ""), models.get("fallback", ""))
 
     # ------------------------------------------------------------------
@@ -125,8 +127,10 @@ class BaseDetector:
         import numpy as np
 
         blank = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
+        device = self._resolve_device()
         try:
-            self.model.predict(source=blank, imgsz=self.imgsz, device=self._resolve_device(), verbose=False)
+            with self._infer_lock:
+                self.model.predict(source=blank, imgsz=self.imgsz, device=device, verbose=False)
         except Exception as exc:  # pragma: no cover - hardware dependent
             logger.warning("warmup failed: %s", exc)
 
@@ -134,15 +138,17 @@ class BaseDetector:
     def detect(self, frame) -> list[dict]:
         if not self.available or frame is None:
             return []
+        device = self._resolve_device()
         try:
-            results = self.model.predict(
-                source=frame,
-                conf=self.confidence,
-                iou=self.iou,
-                imgsz=self.imgsz,
-                device=self._resolve_device(),
-                verbose=False,
-            )
+            with self._infer_lock:
+                results = self.model.predict(
+                    source=frame,
+                    conf=self.confidence,
+                    iou=self.iou,
+                    imgsz=self.imgsz,
+                    device=device,
+                    verbose=False,
+                )
         except Exception as exc:
             logger.error("inference failed: %s", exc)
             return []

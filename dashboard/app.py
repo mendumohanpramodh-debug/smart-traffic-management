@@ -13,12 +13,14 @@ Security model
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import secrets
 import sys
 import time
 import uuid
+import weakref
 from datetime import timedelta
 from pathlib import Path
 
@@ -110,7 +112,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
     )
-    jobs = JobManager()
+    jobs = JobManager(max_workers=int(config.get("uploads", {}).get("max_workers", 1)))
+    jobs_ref = weakref.ref(jobs)
+
+    def _shutdown_jobs() -> None:
+        manager = jobs_ref()
+        if manager is not None:
+            manager.shutdown(wait=False)
+
+    atexit.register(_shutdown_jobs)
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:
