@@ -11,7 +11,7 @@
     <div class="login-brand"><span class="brand-mark">◈</span> Smart Traffic</div>
     <p class="muted">Traffic control console</p>
     {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
-    <form method="post" action="{{ url_for('login', next=request.args.get('next')) }}" autocomplete="off">
+    <form method="post" action="{{ url_for('login', next=next_url) if next_url else url_for('login') }}" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label class="field">
         <span>Username</span>
