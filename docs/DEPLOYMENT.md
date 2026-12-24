@@ -90,6 +90,12 @@ Inference is the dominant cost. If the host cannot keep up, switch
 ## 5. TLS reverse proxy (nginx)
 
 ```nginx
+# Cap concurrent MJPEG streams per client IP and globally (defense in depth
+# alongside the application's processing.max_concurrent_streams and
+# processing.max_streams_per_user limits).
+limit_conn_zone $binary_remote_addr zone=stream_per_ip:10m;
+limit_conn_zone $server_name zone=stream_total:10m;
+
 server {
     listen 443 ssl http2;
     server_name traffic.example.gov;
@@ -98,14 +104,17 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/traffic.example.gov/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    # live MJPEG stream: disable buffering
+    # live MJPEG stream: disable buffering and cap concurrent connections
     location /stream {
+        limit_conn stream_per_ip 2;
+        limit_conn stream_total 4;
+        limit_conn_status 429;
         proxy_pass http://127.0.0.1:5000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_buffering off;
-        proxy_read_timeout 3600s;
+        proxy_read_timeout 600s;
     }
 
     location / {

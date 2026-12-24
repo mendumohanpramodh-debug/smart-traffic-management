@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 from datetime import timedelta
@@ -126,6 +127,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
+    stream_lock = threading.Lock()
+    stream_state = {
+        "lock": stream_lock,
+        "active_total": 0,
+        "active_by_user": {},
+    }
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -136,6 +143,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
+        "streams": stream_state,
         "started_at": time.time(),
     }
 
@@ -234,18 +242,87 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream():
-        boundary = "frame"
-        while True:
-            jpeg = system.latest_frame_jpeg
-            if jpeg:
-                yield b"--" + boundary.encode() + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-            time.sleep(0.05)
+    def _stream(release, max_seconds: float, idle_seconds: float):
+        boundary = b"frame"
+        deadline = time.monotonic() + max_seconds
+        last_frame_at = time.monotonic()
+        try:
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                jpeg = system.latest_frame_jpeg
+                if jpeg:
+                    last_frame_at = now
+                    yield b"--" + boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+                elif now - last_frame_at >= idle_seconds:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sleep_for = min(0.05, remaining)
+                if not jpeg:
+                    sleep_for = min(sleep_for, max(0.0, idle_seconds - (time.monotonic() - last_frame_at)))
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+        finally:
+            release()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        return Response(_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+        user = current_user()
+        username = user["username"]
+        processing_cfg = config.get("processing", {})
+        max_global = int(processing_cfg.get("max_concurrent_streams", 4))
+        max_per_user = int(processing_cfg.get("max_streams_per_user", 2))
+        max_seconds = float(processing_cfg.get("max_stream_seconds", 600))
+        idle_seconds = float(processing_cfg.get("stream_idle_seconds", 30))
+
+        with stream_lock:
+            user_count = stream_state["active_by_user"].get(username, 0)
+            if user_count >= max_per_user:
+                logger.warning("stream per-user limit hit for %s (%s/%s)", username, user_count, max_per_user)
+                resp = jsonify({"error": "too many concurrent streams for user"})
+                resp.status_code = 429
+                resp.headers["Retry-After"] = "5"
+                return resp
+            if stream_state["active_total"] >= max_global:
+                logger.warning(
+                    "stream global limit hit (%s/%s)", stream_state["active_total"], max_global
+                )
+                resp = jsonify({"error": "maximum concurrent streams reached"})
+                resp.status_code = 503
+                resp.headers["Retry-After"] = "5"
+                return resp
+            stream_state["active_total"] += 1
+            stream_state["active_by_user"][username] = user_count + 1
+
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with stream_lock:
+                if released:
+                    return
+                released = True
+                stream_state["active_total"] = max(0, stream_state["active_total"] - 1)
+                remaining = stream_state["active_by_user"].get(username, 0) - 1
+                if remaining > 0:
+                    stream_state["active_by_user"][username] = remaining
+                else:
+                    stream_state["active_by_user"].pop(username, None)
+
+        try:
+            response = Response(
+                _stream(release, max_seconds=max_seconds, idle_seconds=idle_seconds),
+                mimetype="multipart/x-mixed-replace; boundary=frame",
+            )
+            response.call_on_close(release)
+            return response
+        except Exception:
+            release()
+            raise
 
     @app.route("/snapshot.jpg")
     @login_required("viewer")

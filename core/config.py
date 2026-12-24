@@ -45,6 +45,10 @@ DEFAULTS: dict[str, Any] = {
     "processing": {
         "max_fps": 3.0,
         "stream_fps": 15.0,
+        "max_concurrent_streams": 4,
+        "max_streams_per_user": 2,
+        "max_stream_seconds": 600,
+        "stream_idle_seconds": 30,
     },
     "lanes": {
         "north": {
@@ -129,6 +133,10 @@ def _apply_env(config: dict) -> dict:
         "TRAFFIC_API_KEY": ("security.api_key", str),
         "TRAFFIC_DB_PATH": ("database.path", str),
         "TRAFFIC_LOG_LEVEL": ("logging.level", str),
+        "TRAFFIC_MAX_CONCURRENT_STREAMS": ("processing.max_concurrent_streams", int),
+        "TRAFFIC_MAX_STREAMS_PER_USER": ("processing.max_streams_per_user", int),
+        "TRAFFIC_MAX_STREAM_SECONDS": ("processing.max_stream_seconds", float),
+        "TRAFFIC_STREAM_IDLE_SECONDS": ("processing.stream_idle_seconds", float),
     }
     for env_name, (dotted, caster) in mapping.items():
         raw = _env(env_name)
@@ -176,6 +184,25 @@ def _validate(config: dict) -> None:
     if not isinstance(model, str) or not model:
         raise ConfigError("models.detector must be a model path or name")
 
+    processing = config.get("processing", {})
+    try:
+        max_streams = int(processing.get("max_concurrent_streams", 0))
+        max_per_user = int(processing.get("max_streams_per_user", 0))
+        max_stream_secs = float(processing.get("max_stream_seconds", 0))
+        idle_secs = float(processing.get("stream_idle_seconds", 0))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"processing stream limits must be numeric: {exc}") from exc
+    if max_streams < 1:
+        raise ConfigError("processing.max_concurrent_streams must be >= 1")
+    if max_per_user < 1:
+        raise ConfigError("processing.max_streams_per_user must be >= 1")
+    if max_per_user > max_streams:
+        raise ConfigError("processing.max_streams_per_user must be <= processing.max_concurrent_streams")
+    if max_stream_secs <= 0:
+        raise ConfigError("processing.max_stream_seconds must be > 0")
+    if idle_secs <= 0:
+        raise ConfigError("processing.stream_idle_seconds must be > 0")
+
 
 def load_config(path: str | os.PathLike | None = None) -> dict:
     """Load, merge, validate and return the effective configuration."""
@@ -196,6 +223,11 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
     config["fps"] = int(config["fps"])
     config["detection_interval"] = int(config["detection_interval"])
     config["resolution"] = [int(config["resolution"][0]), int(config["resolution"][1])]
+    processing = config["processing"]
+    processing["max_concurrent_streams"] = int(processing["max_concurrent_streams"])
+    processing["max_streams_per_user"] = int(processing["max_streams_per_user"])
+    processing["max_stream_seconds"] = float(processing["max_stream_seconds"])
+    processing["stream_idle_seconds"] = float(processing["stream_idle_seconds"])
     return config
 
 

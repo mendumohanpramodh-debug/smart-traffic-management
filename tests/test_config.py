@@ -64,3 +64,39 @@ def test_resolve_model_path_prefers_existing_weights():
     assert resolved is not None
     assert resolved.exists()
     assert resolved.suffix == ".pt"
+
+
+def test_stream_limit_defaults_and_env_overrides(monkeypatch):
+    default_cfg = load_config()
+    proc = default_cfg["processing"]
+    assert proc["max_concurrent_streams"] == 4
+    assert proc["max_streams_per_user"] == 2
+    assert proc["max_stream_seconds"] == pytest.approx(600.0)
+    assert proc["stream_idle_seconds"] == pytest.approx(30.0)
+
+    monkeypatch.setenv("TRAFFIC_MAX_CONCURRENT_STREAMS", "6")
+    monkeypatch.setenv("TRAFFIC_MAX_STREAMS_PER_USER", "3")
+    monkeypatch.setenv("TRAFFIC_MAX_STREAM_SECONDS", "120")
+    monkeypatch.setenv("TRAFFIC_STREAM_IDLE_SECONDS", "10")
+    overridden = load_config()
+    assert overridden["processing"]["max_concurrent_streams"] == 6
+    assert overridden["processing"]["max_streams_per_user"] == 3
+    assert overridden["processing"]["max_stream_seconds"] == pytest.approx(120.0)
+    assert overridden["processing"]["stream_idle_seconds"] == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize(
+    ("processing_override", "match"),
+    [
+        ({"max_concurrent_streams": 0}, "max_concurrent_streams"),
+        ({"max_streams_per_user": 0}, "max_streams_per_user"),
+        ({"max_concurrent_streams": 2, "max_streams_per_user": 3}, "max_streams_per_user"),
+        ({"max_stream_seconds": 0}, "max_stream_seconds"),
+        ({"stream_idle_seconds": -1}, "stream_idle_seconds"),
+    ],
+)
+def test_invalid_stream_limits_rejected(tmp_path, processing_override, match):
+    path = tmp_path / "bad_stream.json"
+    path.write_text(json.dumps({"processing": processing_override}), encoding="utf-8")
+    with pytest.raises(ConfigError, match=match):
+        load_config(path)
