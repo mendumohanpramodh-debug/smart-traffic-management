@@ -116,7 +116,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
     )
-    jobs = JobManager()
+    jobs = JobManager(config=config)
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:
@@ -565,25 +565,28 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
-        def run():
+        def finalize_upload(result: dict) -> dict:
             from urllib.parse import quote
 
-            with app.app_context():
-                result = system.process_video_file(str(input_path), str(output_path))
-                result["output_url"] = "/output/" + quote(output_path.name)
-                result["original_name"] = safe
-                system.db.log_upload(
-                    filename=stored,
-                    original_name=safe,
-                    frames=result.get("frames_total"),
-                    detections=result.get("detections_total"),
-                    violations=result.get("violations_total"),
-                    output_path=str(output_path),
-                    username=username,
-                )
-                return result
+            result["output_url"] = "/output/" + quote(output_path.name)
+            result["original_name"] = safe
+            system.db.log_upload(
+                filename=stored,
+                original_name=safe,
+                frames=result.get("frames_total"),
+                detections=result.get("detections_total"),
+                violations=result.get("violations_total"),
+                output_path=str(output_path),
+                username=username,
+            )
+            return result
 
-        job_id = jobs.submit(safe, run, meta={"username": username})
+        job_id = jobs.submit(
+            safe,
+            {"input_path": str(input_path), "output_path": str(output_path)},
+            meta={"username": username},
+            on_complete=finalize_upload,
+        )
         return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
 
     @app.route("/api/jobs/<job_id>")
