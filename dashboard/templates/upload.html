@@ -1,9 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Analyse video · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Analyse a recorded video</h1>
+</div>
+{% endblock %}
 {% block content %}
 <section class="grid grid-single">
   <article class="panel">
-    <header class="panel-head"><h2>Analyse a recorded video</h2></header>
     <p class="muted">Upload a traffic clip (MP4, AVI, MOV, MKV or WEBM, up to {{ max_mb }} MB). The clip is processed with the same detector and signal logic as the live feed, and an annotated MP4 is produced.</p>
     <form id="upload-form" class="upload-form" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -21,7 +25,7 @@
     </form>
 
     <div id="result-panel" class="result hidden">
-      <h3>Analysis complete</h3>
+      <h2>Analysis complete</h2>
       <div class="kpis kpis-small">
         <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
         <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>

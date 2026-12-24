@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Live · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Live traffic dashboard</h1>
+</div>
+{% endblock %}
 {% block content %}
 <section class="statusbar">
   <div class="status-item">
@@ -87,7 +92,8 @@
     </header>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Time</th><th>Lane</th><th>Type</th><th>Vehicle</th><th>Confidence</th></tr></thead>
+        <caption class="sr-only">Recent traffic violations</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">Lane</th><th scope="col">Type</th><th scope="col">Vehicle</th><th scope="col">Confidence</th></tr></thead>
         <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
     </div>
@@ -109,7 +115,8 @@
     <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
+        <caption class="sr-only">Administrator audit trail</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">User</th><th scope="col">Action</th><th scope="col">Detail</th><th scope="col">IP</th></tr></thead>
         <tbody id="audit-body"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
       </table>
     </div>
