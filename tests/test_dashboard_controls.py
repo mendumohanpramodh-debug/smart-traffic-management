@@ -143,7 +143,6 @@ const elements = {{
   "phase-label": makeElement("phase-label"),
   "green-lane": makeElement("green-lane"),
   "emergency-label": makeElement("emergency-label"),
-  "db-events": makeElement("db-events"),
   "video-vehicles": makeElement("video-vehicles"),
   "video-phase": makeElement("video-phase"),
   "density-bars": makeElement("density-bars"),

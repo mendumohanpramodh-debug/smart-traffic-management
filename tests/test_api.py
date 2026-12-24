@@ -55,6 +55,9 @@ def test_dashboard_and_json_apis(admin_client):
     body = page.get_data(as_text=True)
     assert "Live intersection" in body
     assert "Adaptive signals" in body
+    assert "DB events" not in body
+    assert 'id="db-events"' not in body
+    assert 'id="kpi-violations"' in body
 
     stats = admin_client.get("/api/stats")
     assert stats.status_code == 200

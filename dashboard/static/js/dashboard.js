@@ -20,7 +20,6 @@
     phase: document.getElementById("phase-label"),
     green: document.getElementById("green-lane"),
     emergency: document.getElementById("emergency-label"),
-    dbEvents: document.getElementById("db-events"),
     videoVehicles: document.getElementById("video-vehicles"),
     videoPhase: document.getElementById("video-phase"),
     density: document.getElementById("density-bars"),
@@ -238,7 +237,6 @@
       if (el.signals) el.signals.textContent = stats.signal_changes || 0;
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
-      if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
       updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {

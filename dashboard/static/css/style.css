@@ -171,8 +171,9 @@ h2 { font-size: 1.02rem; }
 .kpi strong { font-size: 1.55rem; font-variant-numeric: tabular-nums; }
 .kpis-small .kpi strong { font-size: 1.25rem; }
 .divider { height: 1px; background: var(--line); margin: 14px 0; }
-.mini-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; font-size: .85rem; }
-.mini-grid strong { display: block; margin-top: 2px; }
+.mini-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; font-size: .85rem; }
+.mini-grid > div { min-width: 0; }
+.mini-grid strong { display: block; margin-top: 2px; overflow-wrap: anywhere; }
 
 .signal-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .signal-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #0f1a2c; position: relative; overflow: hidden; }
@@ -277,6 +278,7 @@ h2 { font-size: 1.02rem; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
   .layout { padding: 14px; }
   .kpis, .signal-grid { grid-template-columns: 1fr; }
+  .mini-grid { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
   .userbox { margin-left: 0; width: 100%; justify-content: flex-end; }
 }
 
