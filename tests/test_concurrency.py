@@ -255,11 +255,9 @@ def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monk
     errors: list[BaseException] = []
 
     def inference_loop():
-        tick = 10.0
         while not stop_event.is_set():
             try:
-                system.process_frame(_blank_frame(), now=tick)
-                tick += 1.0
+                system.process_frame(_blank_frame())
             except BaseException as exc:  # pragma: no cover
                 errors.append(exc)
                 break
@@ -318,3 +316,16 @@ def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monk
     worker.join(timeout=5.0)
 
     assert not errors, f"concurrent API errors: {errors}"
+
+
+def test_force_green_before_first_update_is_not_clobbered(system):
+    """force_green() called before the first update() must remain active across subsequent updates."""
+    ctrl = system.signal_controller
+    ctrl.force_green("east", duration=15.0, reason="pre-init override", now=100.0)
+    ctrl.update({"lane_counts": {"north": 5, "east": 0, "south": 0, "west": 0}}, now=101.0)
+
+    status = ctrl.get_signal_status(now=101.0)
+    assert status["green_lane"] == "east"
+    assert status["signals"]["east"]["state"] == "GREEN"
+    assert status["signals"]["north"]["state"] == "RED"
+
