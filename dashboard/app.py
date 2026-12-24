@@ -237,7 +237,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
     )
     jobs = JobManager(
-        max_workers=int(uploads_cfg.get("max_workers", 1)),
+        config=config,
         max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
     )
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
@@ -703,37 +703,42 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
-        def run():
+        def finalize_upload(result: dict) -> dict:
             from urllib.parse import quote
 
-            try:
-                with app.app_context():
-                    result = system.process_video_file(
-                        str(input_path),
-                        str(output_path),
-                        max_frames=max_frames or None,
-                    )
-                    result["output_url"] = "/output/" + quote(output_path.name)
-                    result["original_name"] = safe
-                    system.db.log_upload(
-                        filename=stored,
-                        original_name=safe,
-                        frames=result.get("frames_total"),
-                        detections=result.get("detections_total"),
-                        violations=result.get("violations_total"),
-                        output_path=str(output_path),
-                        username=username,
-                    )
-                    return result
-            except Exception:
-                output_path.unlink(missing_ok=True)
-                raise
-            finally:
-                input_path.unlink(missing_ok=True)
-                _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
+            result["output_url"] = "/output/" + quote(output_path.name)
+            result["original_name"] = safe
+            system.db.log_upload(
+                filename=stored,
+                original_name=safe,
+                frames=result.get("frames_total"),
+                detections=result.get("detections_total"),
+                violations=result.get("violations_total"),
+                output_path=str(output_path),
+                username=username,
+            )
+            return result
+
+        def cleanup_on_error(_exc: Exception) -> None:
+            output_path.unlink(missing_ok=True)
+
+        def cleanup_after_job() -> None:
+            input_path.unlink(missing_ok=True)
+            _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
 
         try:
-            job_id = jobs.submit(safe, run, meta={"username": username})
+            job_id = jobs.submit(
+                safe,
+                {
+                    "input_path": str(input_path),
+                    "output_path": str(output_path),
+                    "max_frames": max_frames or None,
+                },
+                meta={"username": username},
+                on_complete=finalize_upload,
+                on_error=cleanup_on_error,
+                on_finally=cleanup_after_job,
+            )
         except JobQueueFullError:
             input_path.unlink(missing_ok=True)
             return jsonify({"error": "upload processing queue is full; try again later"}), 503

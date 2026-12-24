@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -52,9 +53,11 @@ class SmartTrafficManagementSystem:
         self.persist = persist
         if db is not None:
             self.db = db
-        else:
+        elif persist:
             db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
             self.db = Database(db_path)
+        else:
+            self.db = None
 
         self._lock = threading.RLock()
         self._pipeline_lock = threading.Lock()
@@ -66,8 +69,15 @@ class SmartTrafficManagementSystem:
             on_change=self._on_signal_change,
             lock=self._lock,
         )
-        self.density_detector = density_detector if density_detector is not None else TrafficDensityDetector(self.config)
-        self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
+        self.density_detector = (
+            density_detector if density_detector is not None else TrafficDensityDetector(self.config)
+        )
+        snapshot_dir = (
+            project_path("data/violations")
+            if persist
+            else Path(tempfile.gettempdir()) / "traffic-offline-violations"
+        )
+        self.violation_detector = ViolationDetector(self.config, snapshot_dir=snapshot_dir)
         self.emergency_detector = (
             emergency_detector if emergency_detector is not None else EmergencyAccidentDetector(self.config)
         )
@@ -100,7 +110,7 @@ class SmartTrafficManagementSystem:
 
     # ------------------------------------------------------------------
     def _persist_signal_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
-        if not self.persist:
+        if not self.persist or self.db is None:
             return
         for lane, previous, new, reason, duration in events:
             try:
@@ -215,7 +225,7 @@ class SmartTrafficManagementSystem:
             return results
 
     def _persist(self, results: dict, now: float | None = None) -> None:
-        if not self.persist:
+        if not self.persist or self.db is None:
             return
         try:
             density = results.get("density", {})
@@ -284,84 +294,15 @@ class SmartTrafficManagementSystem:
         detection_interval: int | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            return {"error": f"could not open video: {video_path}"}
-
-        # Offline analysis reuses loaded read-only detector weights while keeping
-        # per-job tracker, violation, and signal state isolated from live metrics.
-        worker = SmartTrafficManagementSystem(
-            config=copy.deepcopy(self.config),
-            setup_logs=False,
-            persist=False,
+        return process_video_with_models(
+            self.config,
+            video_path,
+            output_path,
             density_detector=self.density_detector,
             emergency_detector=self.emergency_detector,
-            db=self.db,
+            max_frames=max_frames,
+            detection_interval=detection_interval,
         )
-        raw_fps = cap.get(cv2.CAP_PROP_FPS)
-        fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
-        writer = None
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
-
-        if max_frames is None:
-            configured_max = self.config.get("uploads", {}).get("max_frames")
-            effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
-        else:
-            effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
-
-        frame_total = 0
-        processed = 0
-        detections = 0
-        violations = 0
-        peak = {lane: 0 for lane in worker.signal_controller.lanes}
-        interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
-        last_results = None
-        try:
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                frame_total += 1
-                if frame_total % interval == 0:
-                    last_results, annotated = worker.process_and_render(frame)
-                    processed += 1
-                    detections += last_results.get("density", {}).get("total_vehicles", 0)
-                    violations += last_results.get("violations", {}).get("total_violations", 0)
-                    for lane, count in last_results.get("density", {}).get("lane_counts", {}).items():
-                        peak[lane] = max(peak.get(lane, 0), count)
-                    frame = annotated
-                if writer:
-                    writer.write(frame)
-                if effective_max_frames and frame_total >= effective_max_frames:
-                    break
-        finally:
-            cap.release()
-            if writer:
-                writer.release()
-
-        summary = {
-            "frames_total": frame_total,
-            "frames_processed": processed,
-            "detections_total": detections,
-            "violations_total": violations,
-            "peak_lane_counts": peak,
-            "output_path": output_path,
-            "detector": worker.density_detector.model_info(),
-            "last_results": last_results or {},
-        }
-        logger.info(
-            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, output=%s",
-            frame_total,
-            processed,
-            detections,
-            violations,
-            output_path,
-        )
-        return summary
 
     # ------------------------------------------------------------------
     def snapshot(self) -> dict:
@@ -451,6 +392,101 @@ class SmartTrafficManagementSystem:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(stats, indent=2, default=str), encoding="utf-8")
         logger.info("final statistics saved: %s", out)
+
+
+def process_video_with_models(
+    config: dict,
+    video_path: str,
+    output_path: str | None = None,
+    *,
+    density_detector: TrafficDensityDetector | None = None,
+    emergency_detector: EmergencyAccidentDetector | None = None,
+    max_frames: int | None = None,
+    detection_interval: int | None = None,
+) -> dict:
+    """Process a video offline using fresh per-job tracker/signal/violation state.
+
+    Preloaded ``density_detector`` and ``emergency_detector`` instances can be
+    passed in so a persistent worker process avoids reloading YOLO weights on
+    every upload while keeping per-job state and SQLite completely isolated.
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        cap.release()
+        return {"error": f"could not open video: {video_path}"}
+
+    # Offline analysis must not pollute live signal metrics or analytics.
+    worker = SmartTrafficManagementSystem(
+        config=copy.deepcopy(config),
+        setup_logs=False,
+        persist=False,
+        density_detector=density_detector,
+        emergency_detector=emergency_detector,
+    )
+    raw_fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(config.get("fps", 25))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or config["resolution"][0]
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or config["resolution"][1]
+    writer = None
+    if output_path:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+
+    if max_frames is None:
+        configured_max = config.get("uploads", {}).get("max_frames")
+        effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
+    else:
+        effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
+    frame_total = 0
+    processed = 0
+    detections = 0
+    violations = 0
+    peak = {lane: 0 for lane in worker.signal_controller.lanes}
+    interval = max(1, int(detection_interval or config.get("uploads", {}).get("detection_interval", 1)))
+    last_results = None
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frame_total += 1
+            if frame_total % interval == 0:
+                last_results, annotated = worker.process_and_render(frame, persist=False)
+                processed += 1
+                detections += last_results.get("density", {}).get("total_vehicles", 0)
+                violations += last_results.get("violations", {}).get("total_violations", 0)
+                for lane, count in last_results.get("density", {}).get("lane_counts", {}).items():
+                    peak[lane] = max(peak.get(lane, 0), count)
+                frame = annotated
+            if writer:
+                writer.write(frame)
+            if effective_max_frames and frame_total >= effective_max_frames:
+                break
+    finally:
+        cap.release()
+        if writer:
+            writer.release()
+
+    summary = {
+        "frames_total": frame_total,
+        "frames_processed": processed,
+        "detections_total": detections,
+        "violations_total": violations,
+        "peak_lane_counts": peak,
+        "output_path": output_path,
+        "detector": worker.density_detector.model_info(),
+        "last_results": last_results or {},
+    }
+    logger.info(
+        "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, output=%s",
+        frame_total,
+        processed,
+        detections,
+        violations,
+        output_path,
+    )
+    return summary
 
 
 # Compatibility alias used by the dashboard and older tests.

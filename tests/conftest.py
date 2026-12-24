@@ -71,6 +71,7 @@ def app(config_file, monkeypatch):
     application = create_app(config_path=str(config_file), start_worker=False)
     application.config.update(TESTING=True)
     yield application
+    application.extensions["traffic"]["jobs"].shutdown()
     application.extensions["traffic"]["worker"].stop()
 
 

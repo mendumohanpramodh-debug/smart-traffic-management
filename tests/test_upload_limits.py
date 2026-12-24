@@ -12,10 +12,88 @@ import numpy as np
 
 from core.security import hash_password
 from dashboard.app import _cleanup_output_dir, create_app
-from dashboard.jobs import JobManager, JobQueueFullError
+from dashboard.jobs import JobManager, JobQueueFullError, _recv_json, _send_json
 from detection.emergency import EmergencyAccidentDetector
 from detection.traffic_density import TrafficDensityDetector
 from tests.conftest import base_config, login, page_csrf
+
+
+def _gated_upload_worker(config_json: str, req_conn, res_conn) -> None:
+    """Spawned worker that blocks on a gate file to test queue saturation."""
+    cfg = json.loads(config_json)
+    started_file = Path(cfg["_test_started_file"])
+    release_file = Path(cfg["_test_release_file"])
+    _send_json(res_conn, {"type": "ready", "pid": os.getpid()})
+    try:
+        while True:
+            try:
+                msg = _recv_json(req_conn)
+            except EOFError:
+                break
+            if msg.get("type") == "shutdown":
+                break
+            if msg.get("type") != "job":
+                continue
+            job_id = msg["job_id"]
+            payload = msg["payload"]
+            started_file.write_text(str(os.getpid()), encoding="utf-8")
+            deadline = time.monotonic() + 10.0
+            while not release_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            _send_json(
+                res_conn,
+                {
+                    "type": "result",
+                    "job_id": job_id,
+                    "ok": True,
+                    "result": {
+                        "frames_total": 4,
+                        "frames_processed": 2,
+                        "detections_total": 0,
+                        "violations_total": 0,
+                        "peak_lane_counts": {},
+                        "output_path": payload.get("output_path"),
+                        "detector": {},
+                        "last_results": {},
+                    },
+                },
+            )
+    finally:
+        for conn in (req_conn, res_conn):
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _failing_upload_worker(config_json: str, req_conn, res_conn) -> None:
+    """Spawned worker that fails every job with a simulated decode error."""
+    _send_json(res_conn, {"type": "ready", "pid": os.getpid()})
+    try:
+        while True:
+            try:
+                msg = _recv_json(req_conn)
+            except EOFError:
+                break
+            if msg.get("type") == "shutdown":
+                break
+            if msg.get("type") != "job":
+                continue
+            _send_json(
+                res_conn,
+                {
+                    "type": "result",
+                    "job_id": msg["job_id"],
+                    "ok": False,
+                    "error": "simulated decode failure",
+                },
+            )
+    finally:
+        for conn in (req_conn, res_conn):
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _make_video(path: Path, frames: int, fps: float = 10.0) -> Path:
@@ -69,55 +147,48 @@ def _wait_job(client, job_id: str, timeout: float = 15.0) -> dict:
     return job
 
 
-def test_job_manager_bounds_concurrency_and_queue():
-    jm = JobManager(max_workers=2, max_queue_size=1)
-    gate = threading.Event()
-    started = threading.Barrier(2)
-    active = 0
-    peak = 0
-    lock = threading.Lock()
-
-    def work():
-        nonlocal active, peak
-        with lock:
-            active += 1
-            peak = max(peak, active)
-        try:
-            try:
-                started.wait(timeout=2.0)
-            except threading.BrokenBarrierError:
-                pass
-            gate.wait(timeout=5.0)
-            return {"ok": True}
-        finally:
-            with lock:
-                active -= 1
+def test_job_manager_bounds_concurrency_and_queue(tmp_path):
+    started_file = tmp_path / "started.flag"
+    release_file = tmp_path / "release.flag"
+    jm = JobManager(
+        config={
+            "_test_started_file": str(started_file),
+            "_test_release_file": str(release_file),
+        },
+        max_queue_size=1,
+        worker_target=_gated_upload_worker,
+    )
 
     try:
-        j1 = jm.submit("j1", work)
-        j2 = jm.submit("j2", work)
-        j3 = jm.submit("j3", work)
+        j1 = jm.submit("j1", {"input_path": "a.mp4"})
+        j2 = jm.submit("j2", {"input_path": "b.mp4"})
         assert jm.is_full()
 
         try:
-            jm.submit("j4", work)
+            jm.submit("j3", {"input_path": "c.mp4"})
             assert False, "expected JobQueueFullError"
         except JobQueueFullError:
             pass
 
-        gate.set()
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 10.0
+        while not started_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started_file.exists()
+
+        release_file.write_text("go", encoding="utf-8")
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            statuses = [jm.get(j)["status"] for j in (j1, j2, j3)]
+            statuses = [jm.get(j)["status"] for j in (j1, j2)]
             if all(s == "done" for s in statuses):
                 break
             time.sleep(0.02)
 
-        assert all(jm.get(j)["status"] == "done" for j in (j1, j2, j3))
-        assert peak <= 2
+        assert all(jm.get(j)["status"] == "done" for j in (j1, j2))
+        intervals = [(jm.get(j)["started"], jm.get(j)["finished"]) for j in (j1, j2)]
+        assert _peak_interval_concurrency(intervals) <= 1
         assert not jm.is_full()
     finally:
-        gate.set()
+        release_file.write_text("go", encoding="utf-8")
         jm.shutdown(wait=True)
 
 
@@ -200,19 +271,23 @@ def test_concurrent_uploads_respect_max_workers_reuse_detector_and_clean_inputs(
 
 def test_upload_rejects_when_queue_is_full_and_cleans_up(tmp_path, monkeypatch):
     app, cfg = _make_app(tmp_path, monkeypatch, max_workers=1, max_queue_size=1)
-    system = app.extensions["traffic"]["system"]
+    jobs_mgr = app.extensions["traffic"]["jobs"]
     video = _make_video(tmp_path / "clip.mp4", frames=4, fps=10.0)
 
-    gate = threading.Event()
-    started = threading.Event()
-    orig_process = system.process_video_file
-
-    def blocking_process(*args, **kwargs):
-        started.set()
-        gate.wait(timeout=5.0)
-        return orig_process(*args, **kwargs)
-
-    monkeypatch.setattr(system, "process_video_file", blocking_process)
+    started_file = tmp_path / "queue_started.flag"
+    release_file = tmp_path / "queue_release.flag"
+    monkeypatch.setattr(jobs_mgr, "_worker_target", _gated_upload_worker)
+    monkeypatch.setattr(
+        jobs_mgr,
+        "_config_json",
+        json.dumps(
+            {
+                **jobs_mgr._config,
+                "_test_started_file": str(started_file),
+                "_test_release_file": str(release_file),
+            }
+        ),
+    )
 
     client = app.test_client()
     login(client)
@@ -227,7 +302,10 @@ def test_upload_rejects_when_queue_is_full_and_cleans_up(tmp_path, monkeypatch):
                 content_type="multipart/form-data",
             )
         assert r1.status_code == 202
-        assert started.wait(timeout=3.0)
+        deadline = time.monotonic() + 10.0
+        while not started_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started_file.exists()
 
         with video.open("rb") as fh:
             r2 = client.post(
@@ -248,7 +326,7 @@ def test_upload_rejects_when_queue_is_full_and_cleans_up(tmp_path, monkeypatch):
         assert r3.status_code == 503
         assert "queue is full" in r3.json["error"]
 
-        gate.set()
+        release_file.write_text("go", encoding="utf-8")
         j1 = _wait_job(client, r1.json["job_id"])
         j2 = _wait_job(client, r2.json["job_id"])
         assert j1["status"] == "done"
@@ -257,7 +335,7 @@ def test_upload_rejects_when_queue_is_full_and_cleans_up(tmp_path, monkeypatch):
         uploads_dir = Path(cfg["uploads"]["dir"])
         assert [p for p in uploads_dir.iterdir() if not p.name.startswith(".")] == []
     finally:
-        gate.set()
+        release_file.write_text("go", encoding="utf-8")
         app.extensions["traffic"]["jobs"].shutdown(wait=True)
         app.extensions["traffic"]["worker"].stop()
 
@@ -341,13 +419,10 @@ def test_upload_enforces_max_frames_and_duration_at_probe_and_read_loop(tmp_path
 
 def test_upload_cleans_input_even_when_processing_fails(tmp_path, monkeypatch):
     app, cfg = _make_app(tmp_path, monkeypatch)
-    system = app.extensions["traffic"]["system"]
+    jobs_mgr = app.extensions["traffic"]["jobs"]
     video = _make_video(tmp_path / "clip.mp4", frames=4, fps=10.0)
 
-    def boom(*args, **kwargs):
-        raise RuntimeError("simulated decode failure")
-
-    monkeypatch.setattr(system, "process_video_file", boom)
+    monkeypatch.setattr(jobs_mgr, "_worker_target", _failing_upload_worker)
 
     client = app.test_client()
     login(client)

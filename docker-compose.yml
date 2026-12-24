@@ -19,6 +19,12 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Sized for two persistent copies of YOLO weights (live worker + upload subprocess)
+    # plus OpenCV/PyTorch frame buffers.
+    deploy:
+      resources:
+        limits:
+          memory: 6g
     security_opt:
       - no-new-privileges:true
     cap_drop:
