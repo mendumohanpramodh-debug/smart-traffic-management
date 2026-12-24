@@ -125,3 +125,47 @@ def test_non_adaptive_mode_round_robins():
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1
+
+
+def test_override_countdown_continues_past_min_green():
+    controller = make_controller(min_green=8, yellow=3)
+    controller.update(density(north=4, east=1), now=0.0)
+
+    controller.force_green("east", duration=30.0, reason="ambulance", now=100.0)
+    assert controller.state["east"]["remaining"] == 30.0
+
+    initial = controller.get_signal_status(now=100.0)
+    assert initial["emergency"] is True
+    assert initial["emergency_lane"] == "east"
+    assert initial["emergency_remaining"] == 30.0
+    assert initial["signals"]["east"]["remaining"] == 30.0
+
+    # After min_green (8s) has elapsed, remaining must reflect _emergency_until, not phase_until.
+    mid = controller.get_signal_status(now=115.0)
+    assert mid["emergency"] is True
+    assert mid["emergency_lane"] == "east"
+    assert mid["emergency_remaining"] == 15.0
+    assert mid["signals"]["east"]["remaining"] == 15.0
+
+    # Once the override expires, emergency_remaining is 0.0 and emergency_lane is None.
+    expired = controller.get_signal_status(now=130.0)
+    assert expired["emergency"] is False
+    assert expired["emergency_lane"] is None
+    assert expired["emergency_remaining"] == 0.0
+    assert expired["signals"]["east"]["remaining"] == 0.0
+
+
+def test_clear_emergency_resets_emergency_fields_and_runs_yellow_countdown():
+    controller = make_controller(min_green=8, yellow=3)
+    controller.update(density(north=5), now=0.0)
+    controller.force_green("west", duration=60.0, now=100.0)
+
+    controller.clear_emergency(now=112.0)
+    status = controller.get_signal_status(now=113.0)
+    assert status["emergency"] is False
+    assert status["emergency_lane"] is None
+    assert status["emergency_remaining"] == 0.0
+    assert status["phase"] == "YELLOW"
+    assert status["signals"]["west"]["state"] == "YELLOW"
+    assert status["signals"]["west"]["remaining"] == 2.0
+

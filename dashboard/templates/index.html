@@ -31,7 +31,14 @@
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
+  {% if user and user.role in ('operator','admin') %}
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+  {% endif %}
+</div>
+
+<div id="override-error-banner" class="alert alert-error alert-dismissible hidden" role="alert" aria-live="off">
+  <span id="override-error-text"></span>
+  <button id="dismiss-override-error" class="btn btn-small btn-ghost" type="button" aria-label="Dismiss error">Dismiss</button>
 </div>
 
 <section class="grid">
@@ -76,7 +83,9 @@
   <article class="panel panel-signals">
     <header class="panel-head">
       <h2>Adaptive signals</h2>
+      {% if user and user.role in ('operator','admin') %}
       <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+      {% endif %}
     </header>
     <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
     <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
@@ -125,5 +134,36 @@
   </article>
   {% endif %}
 </section>
+
+{% if user and user.role in ('operator','admin') %}
+<div id="override-dialog-backdrop" class="modal-backdrop hidden" role="presentation">
+  <div id="override-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="override-dialog-title" aria-describedby="override-dialog-desc" tabindex="-1">
+    <div class="modal-head">
+      <h2 id="override-dialog-title">Confirm signal priority</h2>
+      <button id="override-dialog-close" class="btn btn-small btn-ghost" type="button" aria-label="Close dialog">&times;</button>
+    </div>
+    <p id="override-dialog-desc" class="muted small">Force a bounded green phase for <strong id="override-dialog-lane"></strong> lane. All actions are audited.</p>
+    <form id="override-dialog-form" class="modal-form">
+      <label class="field">
+        <span>Duration</span>
+        <select id="override-duration" name="duration">
+          <option value="15">15 seconds</option>
+          <option value="30" selected>30 seconds</option>
+          <option value="60">60 seconds</option>
+          <option value="120">120 seconds</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Reason (optional)</span>
+        <input id="override-reason" name="reason" type="text" maxlength="160" placeholder="e.g. ambulance approaching, incident clearance">
+      </label>
+      <div class="modal-actions">
+        <button id="override-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="override-confirm" class="btn btn-primary" type="submit">Apply priority</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}

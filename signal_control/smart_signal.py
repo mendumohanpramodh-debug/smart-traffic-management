@@ -204,9 +204,11 @@ class SmartSignalController:
                 raise ValueError(f"unknown lane {lane!r}")
             now = time.monotonic() if now is None else now
             try:
+                effective_duration = max(1.0, float(duration))
                 self._emergency_lane = lane
-                self._emergency_until = now + max(1.0, float(duration))
+                self._emergency_until = now + effective_duration
                 self._start_phase(lane, now, reason)
+                self.state[lane]["remaining"] = effective_duration
             finally:
                 events = self._drain_events()
         logger.info("priority green forced for %s for %.0fs", lane, duration)
@@ -243,23 +245,27 @@ class SmartSignalController:
     def get_signal_status(self, now: float | None = None) -> dict:
         with self._lock:
             now = time.monotonic() if now is None else now
+            emergency = bool(self._emergency_lane and now < self._emergency_until)
+            emergency_remaining = max(0.0, self._emergency_until - now) if emergency else 0.0
             signals = {}
             for lane, info in self.state.items():
                 remaining = info["remaining"]
-                if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
+                if emergency and lane == self._emergency_lane and self.phase_state == "GREEN":
+                    remaining = emergency_remaining
+                elif lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
                     remaining = max(0.0, self.phase_until - now)
                 signals[lane] = {
                     "state": info["state"],
                     "remaining": round(float(remaining), 1),
                     "demand": self.demand.get(lane, 0),
                 }
-            emergency = bool(self._emergency_lane and now < self._emergency_until)
             return {
                 "signals": signals,
                 "green_lane": self.green_lane,
                 "phase": self.phase_state,
                 "emergency": emergency,
                 "emergency_lane": self._emergency_lane if emergency else None,
+                "emergency_remaining": round(float(emergency_remaining), 1),
                 "min_green": self.min_green,
                 "max_green": self.max_green,
                 "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

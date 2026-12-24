@@ -554,3 +554,75 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'aria-valuemax="100"' in upload_html
     assert 'aria-valuenow="0"' in upload_html
     assert 'aria-valuetext="0%"' in upload_html
+
+
+def test_stats_exposes_emergency_lane_and_remaining_for_custom_override(admin_client, app):
+    before = admin_client.get("/api/stats")
+    assert before.status_code == 200
+    assert before.json["emergency"] is False
+    assert before.json["emergency_lane"] is None
+    assert before.json["emergency_remaining"] == 0.0
+
+    token = page_csrf(admin_client)
+    override_resp = admin_client.post(
+        "/api/override",
+        json={"lane": "south", "duration": 60, "reason": "ambulance approaching"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert override_resp.status_code == 200
+    assert override_resp.json["duration"] == 60.0
+    assert override_resp.json["signals"]["emergency_lane"] == "south"
+    assert 50.0 <= override_resp.json["signals"]["emergency_remaining"] <= 60.0
+
+    during = admin_client.get("/api/stats?compact=1")
+    assert during.status_code == 200
+    assert during.json["emergency"] is True
+    assert during.json["emergency_lane"] == "south"
+    assert 50.0 <= during.json["emergency_remaining"] <= 60.0
+    assert 50.0 <= during.json["signal"]["south"]["remaining"] <= 60.0
+
+    audit_entries = app.extensions["traffic"]["system"].db.recent_audit(10)
+    override_audit = next(entry for entry in audit_entries if entry["action"] == "signal_override")
+    assert override_audit["detail"] == "south:60s ambulance approaching"
+
+    cleared = admin_client.post(
+        "/api/override/clear",
+        json={},
+        headers={"X-CSRF-Token": token},
+    )
+    assert cleared.status_code == 200
+
+    after = admin_client.get("/api/stats?compact=1")
+    assert after.status_code == 200
+    assert after.json["emergency"] is False
+    assert after.json["emergency_lane"] is None
+    assert after.json["emergency_remaining"] == 0.0
+
+
+def test_clear_buttons_and_override_dialog_are_role_gated(app, admin_client):
+    admin_html = admin_client.get("/").get_data(as_text=True)
+    assert 'id="clear-emergency"' in admin_html
+    assert 'id="clear-emergency-2"' in admin_html
+    assert 'id="override-dialog"' in admin_html
+    assert 'id="override-error-banner"' in admin_html
+    for opt in ('value="15"', 'value="30"', 'value="60"', 'value="120"'):
+        assert opt in admin_html
+    assert 'id="override-reason"' in admin_html
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("operator_ui", hash_password("OperatorPass!123"), "operator")
+    op_client = app.test_client()
+    login(op_client, "operator_ui", "OperatorPass!123")
+    op_html = op_client.get("/").get_data(as_text=True)
+    assert 'id="clear-emergency"' in op_html
+    assert 'id="clear-emergency-2"' in op_html
+    assert 'id="override-dialog"' in op_html
+
+    db.create_user("viewer_ui", hash_password("ViewerPass!123"), "viewer")
+    viewer_client = app.test_client()
+    login(viewer_client, "viewer_ui", "ViewerPass!123")
+    viewer_html = viewer_client.get("/").get_data(as_text=True)
+    assert 'id="clear-emergency"' not in viewer_html
+    assert 'id="clear-emergency-2"' not in viewer_html
+    assert 'id="override-dialog"' not in viewer_html
+
