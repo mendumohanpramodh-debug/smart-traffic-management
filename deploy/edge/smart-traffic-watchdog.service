@@ -1,0 +1,43 @@
+[Unit]
+Description=Smart Traffic Management Edge Watchdog Service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=smart-traffic
+Group=smart-traffic
+WorkingDirectory=/opt/smart-traffic
+EnvironmentFile=-/etc/smart-traffic/edge.env
+ExecStart=/opt/smart-traffic/venv/bin/python /opt/smart-traffic/main.py
+
+# Restart and watchdog recovery
+Restart=on-failure
+RestartSec=5
+WatchdogSec=30
+
+# Resource caps for constrained edge hardware
+MemoryMax=768M
+CPUQuota=150%
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+ReadWritePaths=/opt/smart-traffic/data /opt/smart-traffic/logs /opt/smart-traffic/output /opt/smart-traffic/uploads
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=smart-traffic-watchdog
+
+[Install]
+WantedBy=multi-user.target
