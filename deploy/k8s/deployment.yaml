@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smart-traffic
+  namespace: smart-traffic
+  labels:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: app
+    app.kubernetes.io/part-of: smart-traffic-management
+spec:
+  # Single replica is required: SQLite WAL is single-writer and the capture
+  # worker, signal state machine, and rate limiter run in-process.
+  replicas: 1
+  # Recreate ensures the old Pod releases the ReadWriteOnce PVC and SQLite lock
+  # before the replacement Pod starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: smart-traffic
+      app.kubernetes.io/component: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: smart-traffic
+        app.kubernetes.io/component: app
+        app.kubernetes.io/part-of: smart-traffic-management
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smart-traffic
+          image: smart-traffic:2.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 5000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: smart-traffic-config
+            - secretRef:
+                name: smart-traffic-secret
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "2Gi"
+            limits:
+              cpu: "4000m"
+              memory: "6Gi"
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: storage
+              mountPath: /app/data
+              subPath: data
+            - name: storage
+              mountPath: /app/uploads
+              subPath: uploads
+            - name: storage
+              mountPath: /app/output
+              subPath: output
+            - name: storage
+              mountPath: /app/logs
+              subPath: logs
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: smart-traffic-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi

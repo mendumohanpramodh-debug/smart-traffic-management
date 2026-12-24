@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smart-traffic-config
+  namespace: smart-traffic
+  labels:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: app
+    app.kubernetes.io/part-of: smart-traffic-management
+data:
+  # Reverse-proxy and TLS settings (Ingress terminates TLS and forwards to port 5000)
+  TRAFFIC_HOST: "0.0.0.0"
+  TRAFFIC_PORT: "5000"
+  TRAFFIC_TRUST_PROXY: "1"
+  TRAFFIC_COOKIE_SECURE: "1"
+
+  # Structured logging
+  TRAFFIC_LOG_FORMAT: "json"
+  TRAFFIC_LOG_LEVEL: "INFO"
+
+  # Persistent SQLite database path on mounted PVC
+  TRAFFIC_DB_PATH: "/app/data/traffic.db"
+
+  # Detector and capture runtime settings
+  # Override TRAFFIC_CAMERA_SOURCE with an RTSP URL or camera feed in production overlays.
+  TRAFFIC_CAMERA_SOURCE: "data/demo.mp4"
+  TRAFFIC_MODEL: "models/yolo11m.pt"
+  TRAFFIC_DEVICE: "auto"
+  TRAFFIC_CONFIDENCE: "0.35"
+  TRAFFIC_DETECTION_INTERVAL: "1"
+
+  # Bootstrap admin username (password is provided via Secret)
+  TRAFFIC_ADMIN_USER: "admin"
+
+  # Keep Ultralytics runtime config on writable /tmp when root filesystem is read-only
+  YOLO_CONFIG_DIR: "/tmp/ultralytics"

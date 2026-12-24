@@ -1,0 +1,35 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: smart-traffic
+  namespace: smart-traffic
+  labels:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: ingress
+    app.kubernetes.io/part-of: smart-traffic-management
+  annotations:
+    # Disable response buffering so live MJPEG frames (/stream) flush immediately
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    # Keep long-lived MJPEG stream connections open
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    # Allow offline video uploads up to 210 MiB (matches uploads.max_mb=200 + overhead)
+    nginx.ingress.kubernetes.io/proxy-body-size: "210m"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - traffic.example.com
+      secretName: smart-traffic-tls
+  rules:
+    - host: traffic.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: smart-traffic
+                port:
+                  number: 80
