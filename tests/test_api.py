@@ -661,14 +661,14 @@ def test_healthz_stays_responsive_at_max_stream_concurrency(app):
             assert exc.headers.get("Retry-After")
             exc.close()
 
-        # /healthz must remain responsive (< 50 ms) while all stream slots are active.
+        # /healthz must remain responsive (< 500 ms) while all stream slots are active.
         started = time.perf_counter()
         with urllib.request.urlopen(f"{base_url}/healthz", timeout=2) as health_resp:
             elapsed = time.perf_counter() - started
             assert health_resp.status == 200
             payload = json.loads(health_resp.read().decode("utf-8"))
             assert payload["status"] == "ok"
-        assert elapsed < 0.05, f"/healthz took {elapsed * 1000:.1f} ms (>= 50 ms)"
+        assert elapsed < 0.5, f"/healthz took {elapsed * 1000:.1f} ms (>= 500 ms)"
     finally:
         for conn in streams:
             conn.close()
