@@ -60,3 +60,93 @@ def test_offline_video_processing_writes_an_output(system, tiny_video, tmp_path)
     frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     capture.release()
     assert frames >= 8
+
+
+def test_process_video_file_reuses_detectors_without_reloading_yolo(system, tiny_video, tmp_path, monkeypatch):
+    import detection.base_detector as base_detector_mod
+    import detection.emergency as emergency_mod
+
+    yolo_calls = []
+
+    def fail_yolo(*args, **kwargs):
+        yolo_calls.append((args, kwargs))
+        raise AssertionError("YOLO should not be invoked during process_video_file")
+
+    monkeypatch.setattr(base_detector_mod, "YOLO", fail_yolo)
+    monkeypatch.setattr(emergency_mod, "YOLO", fail_yolo)
+
+    output = tmp_path / "reused.mp4"
+    summary = system.process_video_file(str(tiny_video), str(output), detection_interval=2)
+    assert yolo_calls == []
+    assert summary["frames_total"] == 8
+    assert summary["frames_processed"] == 4
+    assert summary["detector"]["available"] is True
+
+
+def test_process_video_file_isolates_live_state_and_database(system, tiny_video, tmp_path):
+    capture = cv2.VideoCapture(str(SAMPLE_VIDEO))
+    ok, frame = capture.read()
+    capture.release()
+    assert ok
+    system.process_frame(frame, now=100.0)
+
+    before_frame_count = system.frame_count
+    before_frames_processed = system.frames_processed
+    before_stats = system.stats()
+    before_tracks = list(system.tracker.active())
+    before_signal_status = system.signal_controller.get_signal_status(now=100.0)
+    before_db_summary = system.db.summary()
+    before_violations = system.db.recent_violations(50)
+    before_signals = system.db.recent_signals(50)
+
+    output = tmp_path / "isolated.mp4"
+    summary = system.process_video_file(str(tiny_video), str(output), detection_interval=1)
+    assert summary["frames_total"] == 8
+    assert summary["frames_processed"] == 8
+
+    assert system.frame_count == before_frame_count
+    assert system.frames_processed == before_frames_processed
+    assert system.stats() == before_stats
+    assert [t.track_id for t in system.tracker.active()] == [t.track_id for t in before_tracks]
+    after_signal_status = system.signal_controller.get_signal_status(now=100.0)
+    assert after_signal_status["green_lane"] == before_signal_status["green_lane"]
+    assert after_signal_status["phase"] == before_signal_status["phase"]
+    assert after_signal_status["signals"] == before_signal_status["signals"]
+    assert system.db.summary() == before_db_summary
+    assert system.db.recent_violations(50) == before_violations
+    assert system.db.recent_signals(50) == before_signals
+
+
+def test_live_worker_and_offline_upload_run_concurrently(system, tiny_video, tmp_path):
+    import threading
+    import time
+
+    from dashboard.worker import LiveWorker
+
+    worker = LiveWorker(system, source=str(SAMPLE_VIDEO), max_process_fps=5, stream_fps=10)
+    errors: list[Exception] = []
+    summaries: list[dict] = []
+
+    def run_offline():
+        try:
+            out = tmp_path / "concurrent_out.mp4"
+            summaries.append(system.process_video_file(str(tiny_video), str(out), detection_interval=1))
+        except Exception as exc:
+            errors.append(exc)
+
+    worker.start()
+    try:
+        t = threading.Thread(target=run_offline)
+        t.start()
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "offline upload timed out"
+        time.sleep(0.5)
+    finally:
+        worker.stop()
+
+    assert errors == []
+    assert len(summaries) == 1
+    assert summaries[0]["frames_total"] == 8
+    assert summaries[0]["frames_processed"] == 8
+    assert worker.frames_processed >= 1
+    assert worker.status()["last_error"] == ""

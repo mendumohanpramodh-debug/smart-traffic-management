@@ -13,6 +13,7 @@ Security model
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import secrets
@@ -20,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -240,6 +242,14 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_workers=int(uploads_cfg.get("max_workers", 1)),
         max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
     )
+    jobs_ref = weakref.ref(jobs)
+
+    def _shutdown_jobs() -> None:
+        manager = jobs_ref()
+        if manager is not None:
+            manager.shutdown(wait=False)
+
+    atexit.register(_shutdown_jobs)
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:
