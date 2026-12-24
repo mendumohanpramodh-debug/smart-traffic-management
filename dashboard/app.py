@@ -202,8 +202,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         SESSION_COOKIE_SECURE=os.environ.get("TRAFFIC_COOKIE_SECURE") == "1",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=int(config.get("security", {}).get("session_hours", 8))),
         MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
-        JSON_SORT_KEYS=False,
     )
+    app.json.sort_keys = False
 
     system = processor or SmartTrafficManagementSystem(config=config)
     uploads_cfg = config.get("uploads", {})

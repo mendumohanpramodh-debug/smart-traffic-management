@@ -27,6 +27,16 @@ def test_health_and_readiness(client):
     assert ready.json["detector"] is True
 
 
+def test_json_preserves_insertion_order(app, client):
+    assert app.json.sort_keys is False
+    assert "JSON_SORT_KEYS" not in app.config
+
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    keys = list(json.loads(ready.get_data(as_text=True)).keys())
+    assert keys == ["status", "detector", "worker", "database"]
+
+
 def test_unauthenticated_access_is_challenged(client):
     root = client.get("/")
     assert root.status_code == 302
