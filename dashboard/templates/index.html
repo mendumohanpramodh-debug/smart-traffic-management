@@ -34,18 +34,23 @@
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
 </div>
 
+<div id="degraded-banner" class="banner banner-degraded{% if detector.available %} hidden{% endif %}" role="status" aria-live="off">
+  <strong>Automated detection offline</strong>
+  <span id="degraded-text">Vehicle counting and violation logging are inactive because the object detector is unavailable.{% if detector.error %} ({{ detector.error }}){% endif %}</span>
+</div>
+
 <section class="grid">
   <article class="panel panel-live">
     <header class="panel-head">
       <h2>Live intersection</h2>
-      <span id="live-badge" class="badge badge-live">LIVE</span>
+      <span id="live-badge" class="badge {% if detector.available %}badge-live{% else %}badge-degraded{% endif %}">{{ 'LIVE' if detector.available else 'DEGRADED' }}</span>
     </header>
     <div class="video-wrap">
       <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
-      <div class="video-meta">
-        <span id="video-vehicles">0 vehicles</span>
-        <span id="video-phase">—</span>
-      </div>
+    </div>
+    <div class="video-meta">
+      <span id="video-vehicles">0 vehicles</span>
+      <span id="video-phase">—</span>
     </div>
     <div class="legend">
       <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>

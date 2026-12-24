@@ -28,6 +28,8 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    degradedBanner: document.getElementById("degraded-banner"),
+    degradedText: document.getElementById("degraded-text"),
     auditBody: document.getElementById("audit-body"),
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
@@ -213,25 +215,62 @@
     try {
       const stats = await T.fetchJSON("/api/stats?compact=1");
       const worker = stats.worker || {};
-      const nextConnectionState = worker.running ? "live" : "worker stopped";
+      const detector = stats.detector || {};
+      const detectorAvailable = detector.available !== false;
+      let nextConnectionState;
+      let dotClass;
+      let badgeClass;
+      let badgeText;
+      if (!worker.running) {
+        nextConnectionState = "worker stopped";
+        dotClass = "dot down";
+        badgeClass = "badge";
+        badgeText = "OFFLINE";
+      } else if (!detectorAvailable) {
+        nextConnectionState = "degraded (no detector)";
+        dotClass = "dot degraded";
+        badgeClass = "badge badge-degraded";
+        badgeText = "DEGRADED";
+      } else {
+        nextConnectionState = "live";
+        dotClass = "dot live";
+        badgeClass = "badge badge-live";
+        badgeText = "LIVE";
+      }
       if (!isPaused) {
-        if (el.statusDot) {
-          el.statusDot.className = "dot " + (worker.running ? "live" : "down");
-        }
+        if (el.statusDot) el.statusDot.className = dotClass;
         if (el.statusText) el.statusText.textContent = nextConnectionState;
+        if (el.liveBadge) {
+          el.liveBadge.className = badgeClass;
+          el.liveBadge.textContent = badgeText;
+        }
+      }
+      if (el.degradedBanner) {
+        el.degradedBanner.classList.toggle("hidden", detectorAvailable);
+      }
+      if (el.degradedText) {
+        const baseMsg = "Vehicle counting and violation logging are inactive because the object detector is unavailable.";
+        el.degradedText.textContent = detector.error ? (baseMsg + " (" + detector.error + ")") : baseMsg;
       }
       if (nextConnectionState !== prevConnectionState) {
         if (nextConnectionState === "worker stopped") {
           T.announce("Live telemetry stopped: worker stopped.", "assertive");
+        } else if (nextConnectionState === "degraded (no detector)") {
+          T.announce(
+            "Detector unavailable: running in degraded mode. Vehicle counting and violation logging are inactive.",
+            "assertive"
+          );
+        } else if (prevConnectionState === "degraded (no detector)") {
+          T.announce("Detector restored. Live vehicle detection resumed.", "polite");
         } else if (prevConnectionState !== null) {
           T.announce("Live traffic telemetry restored.", "polite");
         }
         prevConnectionState = nextConnectionState;
       }
-      if (el.detector) el.detector.textContent = (stats.detector && stats.detector.name) || "unavailable";
+      if (el.detector) el.detector.textContent = detector.name || "unavailable";
       if (el.source) el.source.textContent = worker.source || "—";
       if (el.updated) el.updated.textContent = T.time(stats.updated_at);
-      if (el.fps) el.fps.textContent = stats.fps != null ? stats.fps : "0";
+      if (el.fps) el.fps.textContent = !detectorAvailable ? "N/A" : (stats.fps != null ? stats.fps : "0");
       if (el.current) el.current.textContent = stats.vehicles_current_frame || 0;
       if (el.unique) el.unique.textContent = stats.vehicles_total || 0;
       if (el.violations) el.violations.textContent = (stats.db && stats.db.violations) || 0;
@@ -245,6 +284,10 @@
       if (!isPaused) {
         if (el.statusDot) el.statusDot.className = "dot down";
         if (el.statusText) el.statusText.textContent = "connection lost";
+        if (el.liveBadge) {
+          el.liveBadge.className = "badge";
+          el.liveBadge.textContent = "OFFLINE";
+        }
       }
       if (prevConnectionState !== "connection lost") {
         prevConnectionState = "connection lost";
@@ -282,7 +325,7 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") clearTimeout(timerId);
         timerId = null;
       }
     }
@@ -290,7 +333,9 @@
     function schedule() {
       clearTimer();
       if (document.hidden || isPaused) return;
-      timerId = setTimeout(tick, intervalMs);
+      if (typeof setTimeout === "function") {
+        timerId = setTimeout(tick, intervalMs);
+      }
     }
 
     async function tick(force) {
@@ -393,13 +438,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();
