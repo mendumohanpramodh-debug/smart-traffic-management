@@ -28,6 +28,10 @@ logger = logging.getLogger("traffic.jobs")
 TERMINAL = ("done", "error")
 
 
+class JobQueueFullError(RuntimeError):
+    """Raised when active plus queued upload jobs reach the configured cap."""
+
+
 class _WorkerCrashedError(RuntimeError):
     """Raised when the upload worker subprocess exits unexpectedly."""
 
@@ -120,6 +124,7 @@ class JobManager:
         config: dict | None = None,
         *,
         max_jobs: int = 50,
+        max_queue_size: int = 4,
         worker_target: Callable | None = None,
         shutdown_timeout: float = 5.0,
         startup_timeout: float = 120.0,
@@ -132,7 +137,10 @@ class JobManager:
 
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
-        self.max_jobs = max_jobs
+        self.max_jobs = max(1, int(max_jobs))
+        self.max_workers = 1
+        self.max_queue_size = max(0, int(max_queue_size))
+        self.max_in_flight = self.max_workers + self.max_queue_size
 
         self._queue: queue.Queue[dict | None] = queue.Queue()
         self._stop_event = threading.Event()
@@ -145,6 +153,17 @@ class JobManager:
         self._res_conn = None
 
         atexit.register(_shutdown_ref, weakref.ref(self))
+
+    def _in_flight_locked(self) -> int:
+        return sum(1 for job in self._jobs.values() if job["status"] not in TERMINAL)
+
+    def in_flight(self) -> int:
+        with self._lock:
+            return self._in_flight_locked()
+
+    def is_full(self) -> bool:
+        with self._lock:
+            return self._in_flight_locked() >= self.max_in_flight
 
     @property
     def worker_pid(self) -> int | None:
@@ -161,6 +180,8 @@ class JobManager:
         *,
         meta: dict | None = None,
         on_complete: Callable[[dict], dict | None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+        on_finally: Callable[[], None] | None = None,
     ) -> str:
         # Validate plain JSON-serializable IPC payload up front.
         json.dumps(payload)
@@ -180,11 +201,23 @@ class JobManager:
         with self._lock:
             if self._closed:
                 raise RuntimeError("JobManager is shut down")
+            if self._in_flight_locked() >= self.max_in_flight:
+                raise JobQueueFullError(
+                    f"upload queue full ({self.max_in_flight} active/queued jobs max)"
+                )
             self._jobs[job_id] = job
             self._prune()
             self._ensure_dispatcher_locked()
 
-        self._queue.put({"job_id": job_id, "payload": payload, "on_complete": on_complete})
+        self._queue.put(
+            {
+                "job_id": job_id,
+                "payload": payload,
+                "on_complete": on_complete,
+                "on_error": on_error,
+                "on_finally": on_finally,
+            }
+        )
         return job_id
 
     def _ensure_dispatcher_locked(self) -> None:
@@ -354,6 +387,8 @@ class JobManager:
                 job_id = item["job_id"]
                 payload = item["payload"]
                 on_complete = item["on_complete"]
+                on_error = item.get("on_error")
+                on_finally = item.get("on_finally")
 
                 with self._lock:
                     job = self._jobs.get(job_id)
@@ -362,32 +397,48 @@ class JobManager:
                         job["started"] = time.time()
 
                 crashed = False
+                final_status = "done"
+                final_result = None
+                final_error = None
                 try:
                     result = self._run_job_in_worker(job_id, payload)
                     if on_complete is not None:
                         updated = on_complete(result)
                         if updated is not None:
                             result = updated
-                    with self._lock:
-                        if job is not None:
-                            job["status"] = "done"
-                            job["result"] = result
+                    final_result = result
                 except _WorkerCrashedError as exc:
                     crashed = True
+                    final_status = "error"
+                    final_error = str(exc)
                     logger.error("upload job %s failed due to worker exit: %s", job_id, exc)
-                    with self._lock:
-                        if job is not None:
-                            job["status"] = "error"
-                            job["error"] = str(exc)
+                    if on_error is not None:
+                        try:
+                            on_error(exc)
+                        except Exception as cb_exc:
+                            logger.warning("upload job %s error callback failed: %s", job_id, cb_exc)
                 except Exception as exc:
+                    final_status = "error"
+                    final_error = str(exc)
                     logger.warning("upload job %s failed: %s", job_id, exc)
-                    with self._lock:
-                        if job is not None:
-                            job["status"] = "error"
-                            job["error"] = str(exc)
+                    if on_error is not None:
+                        try:
+                            on_error(exc)
+                        except Exception as cb_exc:
+                            logger.warning("upload job %s error callback failed: %s", job_id, cb_exc)
                 finally:
+                    if on_finally is not None:
+                        try:
+                            on_finally()
+                        except Exception as cb_exc:
+                            logger.warning("upload job %s cleanup callback failed: %s", job_id, cb_exc)
                     with self._lock:
                         if job is not None:
+                            job["status"] = final_status
+                            if final_status == "done":
+                                job["result"] = final_result
+                            else:
+                                job["error"] = final_error
                             job["finished"] = time.time()
 
                 if crashed:
@@ -400,7 +451,7 @@ class JobManager:
         finally:
             self._cleanup_worker(graceful=True)
 
-    def shutdown(self, timeout: float | None = None) -> None:
+    def shutdown(self, timeout: float | None = None, *, wait: bool = True) -> None:
         """Cleanly stop the dispatcher thread and terminate the upload worker subprocess."""
         wait_timeout = self._shutdown_timeout if timeout is None else timeout
         with self._lock:
@@ -409,7 +460,7 @@ class JobManager:
         self._stop_event.set()
         self._queue.put(None)
 
-        if dispatcher is not None and dispatcher.is_alive() and dispatcher is not threading.current_thread():
+        if wait and dispatcher is not None and dispatcher.is_alive() and dispatcher is not threading.current_thread():
             dispatcher.join(timeout=wait_timeout)
 
         self._cleanup_worker(graceful=True, timeout=wait_timeout)

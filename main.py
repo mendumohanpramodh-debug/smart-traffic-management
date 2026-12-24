@@ -44,14 +44,20 @@ class SmartTrafficManagementSystem:
         persist: bool = True,
         density_detector: TrafficDensityDetector | None = None,
         emergency_detector: EmergencyAccidentDetector | None = None,
+        db: Database | None = None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
             setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
 
         self.persist = persist
-        db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
-        self.db = Database(db_path) if persist else None
+        if db is not None:
+            self.db = db
+        elif persist:
+            db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
+            self.db = Database(db_path)
+        else:
+            self.db = None
 
         self._lock = threading.RLock()
         self._pipeline_lock = threading.Lock()
@@ -99,7 +105,8 @@ class SmartTrafficManagementSystem:
             "fps": 0.0,
         }
         self._fps_window: list[float] = []
-        logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
+        if density_detector is None:
+            logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
     # ------------------------------------------------------------------
     def _persist_signal_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
@@ -416,7 +423,8 @@ def process_video_with_models(
         density_detector=density_detector,
         emergency_detector=emergency_detector,
     )
-    fps = cap.get(cv2.CAP_PROP_FPS) or config.get("fps", 25)
+    raw_fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(config.get("fps", 25))
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or config["resolution"][0]
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or config["resolution"][1]
     writer = None
@@ -424,12 +432,18 @@ def process_video_with_models(
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
+    if max_frames is None:
+        configured_max = config.get("uploads", {}).get("max_frames")
+        effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
+    else:
+        effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
     frame_total = 0
     processed = 0
     detections = 0
     violations = 0
     peak = {lane: 0 for lane in worker.signal_controller.lanes}
-    interval = int(detection_interval or config.get("uploads", {}).get("detection_interval", 1))
+    interval = max(1, int(detection_interval or config.get("uploads", {}).get("detection_interval", 1)))
     last_results = None
     try:
         while True:
@@ -447,7 +461,7 @@ def process_video_with_models(
                 frame = annotated
             if writer:
                 writer.write(frame)
-            if max_frames and frame_total >= max_frames:
+            if effective_max_frames and frame_total >= effective_max_frames:
                 break
     finally:
         cap.release()
