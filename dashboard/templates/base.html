@@ -8,16 +8,17 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body data-role="{{ user.role if user else '' }}">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <a class="brand" href="{{ url_for('index') }}">
       <span class="brand-mark" aria-hidden="true">◈</span>
       <span>Smart Traffic</span>
       <span class="tag">v{{ version }}</span>
     </a>
-    <nav class="topnav">
-      <a href="{{ url_for('index') }}" class="active">Live</a>
-      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}">Analyse video</a>{% endif %}
-      {% if user and user.role == 'admin' %}<a href="#audit">Audit</a>{% endif %}
+    <nav class="topnav" aria-label="Primary">
+      <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' %} class="active" aria-current="page"{% endif %}>Live</a>
+      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
+      {% if user and user.role == 'admin' %}<a href="{{ url_for('index') }}#audit">Audit</a>{% endif %}
     </nav>
     <div class="userbox">
       {% if user %}
@@ -30,7 +31,8 @@
       {% endif %}
     </div>
   </header>
-  <main class="layout">
+  <main id="main-content" class="layout" tabindex="-1">
+    {% block page_header %}{% endblock %}
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">
