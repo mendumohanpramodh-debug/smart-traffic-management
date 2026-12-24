@@ -19,7 +19,7 @@ from pathlib import Path
 
 import cv2
 
-from core.config import load_config, project_path
+from core.config import load_config, project_path, redact_source
 from core.db import Database
 from core.logging_setup import setup_logging
 from detection.emergency import EmergencyAccidentDetector
@@ -367,12 +367,14 @@ class SmartTrafficManagementSystem:
     # ------------------------------------------------------------------
     def run_system(self, video_source: str | None = None) -> None:
         """Interactive/headless CLI loop over a camera or video file."""
-        source = video_source or self.config.get("camera_source", 0)
-        if isinstance(source, str) and source not in ("0", ""):
+        raw_source = video_source or self.config.get("camera_source", 0)
+        source_label = redact_source(raw_source)
+        source = raw_source
+        if isinstance(source, str) and source not in ("0", "") and "://" not in source:
             source = str(project_path(source))
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
-            logger.error("failed to open video source: %s", source)
+            logger.error("failed to open video source: %s", source_label)
             return
 
         width, height = self.config.get("resolution", [1280, 720])
