@@ -1,43 +1,129 @@
 {% extends "base.html" %}
 {% from "_alerts.html" import alert %}
 {% block title %}Analyse video · {{ app_name }}{% endblock %}
-{% block page_header %}
-<div class="page-header">
-  <h1>Analyse a recorded video</h1>
-</div>
-{% endblock %}
+{% block page_header %}{% endblock %}
 {% block content %}
-<section class="grid grid-single">
-  <article class="panel">
-    <p class="muted">Upload a traffic clip (MP4, AVI, MOV, MKV or WEBM, up to {{ max_mb }} MB). The clip is processed with the same detector and signal logic as the live feed, and an annotated MP4 is produced.</p>
-    <form id="upload-form" class="upload-form" enctype="multipart/form-data">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label id="dropzone" class="dropzone" for="video-input">
-        <span class="drop-icon" aria-hidden="true">⬆</span>
-        <strong>Choose a video or drop it here</strong>
-        <span id="file-name" class="muted">No file selected</span>
-        <input id="video-input" class="sr-only" type="file" name="video" accept=".mp4,.avi,.mov,.mkv,.webm" required>
-      </label>
-      <div class="upload-actions">
-        <button id="upload-button" class="btn btn-primary" type="submit">Start analysis</button>
-        <span id="upload-status" class="muted"></span>
-      </div>
-      <div class="progress hidden" id="progress-wrap" role="progressbar" aria-label="Video analysis progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-bar" class="progress-bar"></div></div>
-    </form>
+<div class="upload-workspace">
+  <div class="upload-main-grid">
+    <div class="upload-left-col">
+      <!-- Panel 1: Analyse a recorded video -->
+      <section class="panel upload-panel">
+        <div class="panel-head">
+          <h1>Analyse a recorded video</h1>
+          <span class="muted small">MP4, AVI, MOV, MKV, WEBM · Max {{ max_mb }} MB</span>
+        </div>
+        <form id="upload-form" class="upload-form" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="dropzone-bar">
+            <label id="dropzone" class="dropzone dropzone-compact" for="video-input">
+              <span class="drop-icon" aria-hidden="true">⬆</span>
+              <span class="drop-copy">
+                <strong>Choose a video or drop it here</strong>
+                <span id="file-name" class="muted small">No file selected</span>
+              </span>
+              <input id="video-input" class="sr-only" type="file" name="video" accept=".mp4,.avi,.mov,.mkv,.webm" required>
+            </label>
+            <button id="upload-button" class="btn btn-primary" type="submit">Start analysis</button>
+          </div>
 
-    <div id="result-panel" class="result hidden" role="status" aria-live="off">
-      <h2>Analysis complete</h2>
-      <div class="kpis kpis-small">
-        <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Vehicle detections</span><strong id="res-detections">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations">0</strong></div>
-      </div>
-      <a id="result-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Open annotated video</a>
+          <div id="active-job-bar" class="active-job-bar hidden">
+            <div class="active-job-head">
+              <div class="active-job-status">
+                <span id="job-status-dot" class="dot live" aria-hidden="true"></span>
+                <span id="upload-status" class="muted"></span>
+                <span id="progress-pct" class="progress-pct"></span>
+              </div>
+              <button id="cancel-job-btn" class="btn btn-danger btn-small hidden" type="button">Cancel</button>
+            </div>
+            <div class="progress hidden" id="progress-wrap" role="progressbar" aria-label="Video analysis progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-bar" class="progress-bar"></div></div>
+          </div>
+        </form>
+
+        {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
+      </section>
+
+      <!-- Panel 2: Selected clip review -->
+      <section class="panel review-panel" id="review-panel">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>Selected clip review</h2>
+            <span id="review-badge" class="badge badge-annotated hidden">ANNOTATED</span>
+          </div>
+          <span id="review-meta" class="muted small">No clip selected</span>
+        </div>
+        <div class="video-wrap clip-player-wrap">
+          <video id="result-video" class="clip-video hidden" controls playsinline preload="metadata"></video>
+          <div id="video-placeholder" class="video-placeholder">
+            <span class="muted">Select a completed upload or run a new analysis to play the annotated clip inline.</span>
+          </div>
+        </div>
+        <p id="codec-warning" class="alert alert-warn hidden" role="status"></p>
+      </section>
     </div>
 
-    {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
-  </article>
-</section>
+    <!-- Right Column: Selected analysis -->
+    <aside class="panel analysis-panel">
+      <div id="analysis-empty" class="analysis-empty">
+        <span class="eyebrow">SELECTED ANALYSIS</span>
+        <p class="muted small">Upload a traffic clip or select a completed entry from Recent uploads to inspect metrics, peak lane counts, and export CSV reports.</p>
+      </div>
+
+      <div id="result-panel" class="result hidden" role="status" aria-live="off">
+        <span class="eyebrow">SELECTED ANALYSIS</span>
+        <h2 id="res-heading">Analysis complete</h2>
+        <p id="res-clip-name" class="muted small res-clip-name"></p>
+
+        <div class="kpis kpis-small">
+          <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
+          <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
+          <div class="kpi"><span class="kpi-label">Vehicle detections</span><strong id="res-detections" class="kpi-accent">0</strong></div>
+          <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations" class="kpi-warn">0</strong></div>
+        </div>
+
+        <div class="peak-section">
+          <div class="peak-head">
+            <h3>Peak lane counts</h3>
+            <span class="eyebrow">PEAK VEHICLES</span>
+          </div>
+          <div id="peak-lane-bars" class="peak-bars"></div>
+        </div>
+
+        <div class="analysis-actions">
+          <a id="result-csv-link" class="btn btn-primary" href="#" download>Download CSV</a>
+          <a id="result-link" class="btn" href="#" target="_blank" rel="noopener">Open video</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Full-width Bottom Panel: Recent uploads -->
+  <section class="panel uploads-history-panel">
+    <div class="panel-head">
+      <h2>Recent uploads</h2>
+      <span id="uploads-count" class="muted small">0 clips</span>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table uploads-table">
+        <caption class="sr-only">Recent uploaded video analyses and active jobs</caption>
+        <thead>
+          <tr>
+            <th scope="col">Clip</th>
+            <th scope="col">Uploaded</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="num">Frames</th>
+            <th scope="col" class="num">Detections</th>
+            <th scope="col" class="num">Violations</th>
+            <th scope="col" class="num">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="uploads-tbody">
+          <tr>
+            <td colspan="7" class="muted">Loading recent uploads…</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/upload.js') }}"></script>{% endblock %}

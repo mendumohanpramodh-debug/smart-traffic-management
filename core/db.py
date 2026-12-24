@@ -85,9 +85,28 @@ CREATE TABLE IF NOT EXISTS uploads (
     detections INTEGER,
     violations INTEGER,
     output_path TEXT,
-    username TEXT
+    username TEXT,
+    peak_lane_counts TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_ts ON uploads(ts);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    finished_at REAL,
+    frames_processed INTEGER NOT NULL DEFAULT 0,
+    frames_total INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    result_json TEXT,
+    upload_id INTEGER,
+    username TEXT,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -195,6 +214,9 @@ class Database:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            upload_cols = {r["name"] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+            if "peak_lane_counts" not in upload_cols:
+                conn.execute("ALTER TABLE uploads ADD COLUMN peak_lane_counts TEXT")
 
     def _invalidate_summary_cache(self) -> None:
         with self._cache_lock:
@@ -279,8 +301,24 @@ class Database:
             )
 
     def log_upload(self, **kwargs: Any) -> int:
-        fields = ("filename", "original_name", "frames", "detections", "violations", "output_path", "username")
-        values = [kwargs.get(f) for f in fields]
+        fields = (
+            "filename",
+            "original_name",
+            "frames",
+            "detections",
+            "violations",
+            "output_path",
+            "username",
+            "peak_lane_counts",
+        )
+        peak = kwargs.get("peak_lane_counts")
+        if isinstance(peak, dict):
+            peak_val: str | None = json.dumps(peak)
+        elif isinstance(peak, str):
+            peak_val = peak
+        else:
+            peak_val = None
+        values = [peak_val if f == "peak_lane_counts" else kwargs.get(f) for f in fields]
         with self._connect() as conn:
             cur = conn.execute(
                 f"INSERT INTO uploads (ts, {', '.join(fields)}) VALUES (?, {', '.join('?' for _ in fields)})",
@@ -289,6 +327,156 @@ class Database:
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
         return lastrowid
+
+    # -- jobs -----------------------------------------------------------
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> dict:
+        result = None
+        if row["result_json"]:
+            try:
+                result = json.loads(row["result_json"])
+            except json.JSONDecodeError:
+                result = None
+        meta = {}
+        if row["meta_json"]:
+            try:
+                parsed_meta = json.loads(row["meta_json"])
+                if isinstance(parsed_meta, dict):
+                    meta = parsed_meta
+            except json.JSONDecodeError:
+                meta = {}
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "status": row["status"],
+            "created": row["created_at"],
+            "started": row["started_at"],
+            "finished": row["finished_at"],
+            "frames_processed": int(row["frames_processed"] or 0),
+            "frames_total": int(row["frames_total"] or 0),
+            "error": row["error"],
+            "result": result,
+            "upload_id": row["upload_id"],
+            "username": row["username"],
+            "meta": meta,
+        }
+
+    def create_job(
+        self,
+        job_id: str,
+        name: str,
+        *,
+        status: str = "queued",
+        created_at: float | None = None,
+        frames_processed: int = 0,
+        frames_total: int = 0,
+        username: str | None = None,
+        meta: dict | None = None,
+    ) -> dict:
+        created = time.time() if created_at is None else float(created_at)
+        meta_dict = dict(meta or {})
+        if username is None and meta_dict.get("username"):
+            username = str(meta_dict["username"])
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id, name, status, created_at, frames_processed, frames_total, username, meta_json) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    job_id,
+                    name,
+                    status,
+                    created,
+                    int(frames_processed),
+                    int(frames_total),
+                    username,
+                    json.dumps(meta_dict),
+                ),
+            )
+        return {
+            "id": job_id,
+            "name": name,
+            "status": status,
+            "created": created,
+            "started": None,
+            "finished": None,
+            "frames_processed": int(frames_processed),
+            "frames_total": int(frames_total),
+            "error": None,
+            "result": None,
+            "upload_id": None,
+            "username": username,
+            "meta": meta_dict,
+        }
+
+    def update_job(self, job_id: str, **fields: Any) -> bool:
+        column_map = {
+            "status": "status",
+            "started": "started_at",
+            "started_at": "started_at",
+            "finished": "finished_at",
+            "finished_at": "finished_at",
+            "frames_processed": "frames_processed",
+            "frames_total": "frames_total",
+            "error": "error",
+            "upload_id": "upload_id",
+            "username": "username",
+        }
+        assignments: list[str] = []
+        params: list[Any] = []
+        for key, value in fields.items():
+            if key == "result":
+                assignments.append("result_json=?")
+                params.append(json.dumps(value) if value is not None else None)
+            elif key == "meta":
+                assignments.append("meta_json=?")
+                params.append(json.dumps(value or {}))
+            elif key in column_map:
+                assignments.append(f"{column_map[key]}=?")
+                params.append(value)
+        if not assignments:
+            return False
+        params.append(job_id)
+        with self._connect() as conn:
+            cur = conn.execute(f"UPDATE jobs SET {', '.join(assignments)} WHERE id=?", params)
+            return cur.rowcount > 0
+
+    def update_job_progress(self, job_id: str, frames_processed: int, frames_total: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET frames_processed=?, frames_total=? WHERE id=?",
+                (int(frames_processed), int(frames_total), job_id),
+            )
+            return cur.rowcount > 0
+
+    def get_job(self, job_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, status, created_at, started_at, finished_at, "
+                "frames_processed, frames_total, error, result_json, upload_id, username, meta_json "
+                "FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+        return self._row_to_job(row) if row else None
+
+    def list_jobs(self, limit: int = 50) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, status, created_at, started_at, finished_at, "
+                "frames_processed, frames_total, error, result_json, upload_id, username, meta_json "
+                "FROM jobs ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def mark_stale_jobs_as_error(self, reason: str = "interrupted by server restart") -> int:
+        now = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status='error', error=?, finished_at=? "
+                "WHERE status IN ('queued', 'running')",
+                (reason, now),
+            )
+            return cur.rowcount
 
     # -- users ----------------------------------------------------------
     def create_user(self, username: str, password_hash: str, role: str = "viewer") -> None:
@@ -403,14 +591,41 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    @staticmethod
+    def _row_to_upload(row: sqlite3.Row) -> dict:
+        item = dict(row)
+        raw_peak = item.get("peak_lane_counts")
+        if isinstance(raw_peak, str) and raw_peak:
+            try:
+                parsed = json.loads(raw_peak)
+                item["peak_lane_counts"] = parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                item["peak_lane_counts"] = {}
+        elif isinstance(raw_peak, dict):
+            item["peak_lane_counts"] = raw_peak
+        else:
+            item["peak_lane_counts"] = {}
+        return item
+
     def recent_uploads(self, limit: int = 20) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                "SELECT id, ts, filename, original_name, frames, detections, violations, "
+                "output_path, username, peak_lane_counts "
                 "FROM uploads ORDER BY id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._row_to_upload(r) for r in rows]
+
+    def get_upload(self, upload_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, ts, filename, original_name, frames, detections, violations, "
+                "output_path, username, peak_lane_counts "
+                "FROM uploads WHERE id=?",
+                (int(upload_id),),
+            ).fetchone()
+        return self._row_to_upload(row) if row else None
 
     def violation_count(self, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
