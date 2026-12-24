@@ -234,11 +234,13 @@
       if (el.fps) el.fps.textContent = stats.fps != null ? stats.fps : "0";
       if (el.current) el.current.textContent = stats.vehicles_current_frame || 0;
       if (el.unique) el.unique.textContent = stats.vehicles_total || 0;
-      if (el.violations) el.violations.textContent = (stats.db && stats.db.violations) || 0;
+      const dbViolations = (stats.db && stats.db.violations) || 0;
+      const dbSignalChanges = (stats.db && stats.db.signal_changes) || 0;
+      if (el.violations) el.violations.textContent = dbViolations;
       if (el.signals) el.signals.textContent = stats.signal_changes || 0;
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
-      if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
+      if (el.dbEvents) el.dbEvents.textContent = dbViolations + dbSignalChanges;
       updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {

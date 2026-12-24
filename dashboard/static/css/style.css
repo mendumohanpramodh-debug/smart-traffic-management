@@ -144,6 +144,7 @@ h2 { font-size: 1.02rem; }
 .panel-kpis { grid-column: 2; }
 .panel-signals { grid-column: 2; }
 .panel-violations { grid-column: 1 / -1; }
+.panel-history { grid-column: 1 / -1; }
 .panel-account { grid-column: 1 / -1; }
 .panel-audit { grid-column: 1 / -1; }
 
@@ -206,6 +207,32 @@ h2 { font-size: 1.02rem; }
 .data-table tr:last-child td { border-bottom: 0; }
 .data-table .type-RED_LIGHT { color: #fdba74; font-weight: 600; }
 .data-table .type-FOOTPATH { color: #fca5a5; font-weight: 600; }
+
+.history-head { flex-wrap: wrap; align-items: center; }
+.history-title-wrap { display: flex; align-items: center; gap: 10px; }
+.history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.range-group, .export-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.history-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.history-summary .kpi strong { display: block; font-size: 1.15rem; margin-top: 3px; overflow-wrap: anywhere; }
+.history-lane-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.history-lane-cards:empty { display: none; }
+.history-lane-card { background: #0f1a2c; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.history-lane-card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.history-lane-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.history-lane-name { font-weight: 600; text-transform: uppercase; font-size: .78rem; letter-spacing: .06em; }
+.history-lane-avg { margin-left: auto; font-size: .88rem; font-variant-numeric: tabular-nums; }
+.history-chart-section { margin-bottom: 18px; }
+.history-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.history-chart-head h3 { font-size: .92rem; color: var(--text); }
+.history-legend { margin-top: 0; gap: 12px; }
+.history-legend-item { display: inline-flex; align-items: center; text-transform: capitalize; }
+.history-chart { background: #0b1424; border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-height: 120px; }
+.history-empty { margin: 28px 0; text-align: center; }
+.trend-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart-grid { stroke: rgba(100, 126, 166, .25); stroke-width: 1; }
+.chart-axis { stroke: var(--line); stroke-width: 1; }
+.chart-axis-label { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.history-signals-section { border-top: 1px solid var(--line); padding-top: 14px; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -270,13 +297,14 @@ h2 { font-size: 1.02rem; }
 
 @media (max-width: 1050px) {
   .grid { grid-template-columns: 1fr; }
-  .panel-live, .panel-kpis, .panel-signals, .panel-violations, .panel-account, .panel-audit { grid-column: auto; grid-row: auto; }
+  .panel-live, .panel-kpis, .panel-signals, .panel-history, .panel-violations, .panel-account, .panel-audit { grid-column: auto; grid-row: auto; }
   .account-form { grid-template-columns: 1fr; }
+  .history-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
   .layout { padding: 14px; }
-  .kpis, .signal-grid { grid-template-columns: 1fr; }
+  .kpis, .signal-grid, .history-summary, .history-lane-cards { grid-template-columns: 1fr; }
   .userbox { margin-left: 0; width: 100%; justify-content: flex-end; }
 }
 

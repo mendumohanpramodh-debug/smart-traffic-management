@@ -418,6 +418,282 @@ class Database:
             row = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()
         return int(row[0]) if row else 0
 
+    def event_counts(self, hours: int = 24) -> dict[str, int]:
+        """Return 24h violation and signal_event counts in a single SQL query."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT "
+                "(SELECT COUNT(*) FROM violations WHERE ts>=?) AS violations, "
+                "(SELECT COUNT(*) FROM signal_events WHERE ts>=?) AS signal_changes",
+                (since, since),
+            ).fetchone()
+        violations = int(row["violations"]) if row else 0
+        signal_changes = int(row["signal_changes"]) if row else 0
+        return {
+            "window_hours": hours,
+            "violations": violations,
+            "signal_changes": signal_changes,
+        }
+
+    @staticmethod
+    def _bucket_sql(bucket_seconds: int) -> str:
+        if bucket_seconds <= 60:
+            return "substr(ts, 1, 16) || ':00+00:00'"
+        if bucket_seconds <= 300:
+            return "substr(ts, 1, 14) || printf('%02d', (CAST(substr(ts, 15, 2) AS INTEGER) / 5) * 5) || ':00+00:00'"
+        if bucket_seconds <= 900:
+            return "substr(ts, 1, 14) || printf('%02d', (CAST(substr(ts, 15, 2) AS INTEGER) / 15) * 15) || ':00+00:00'"
+        if bucket_seconds <= 3600:
+            return "substr(ts, 1, 13) || ':00:00+00:00'"
+        if bucket_seconds <= 21600:
+            return "substr(ts, 1, 11) || printf('%02d', (CAST(substr(ts, 12, 2) AS INTEGER) / 6) * 6) || ':00:00+00:00'"
+        return "substr(ts, 1, 10) || 'T00:00:00+00:00'"
+
+    def lane_metrics_history(
+        self,
+        start_iso: str,
+        end_iso: str,
+        bucket_seconds: int,
+        *,
+        lanes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Return bucketed per-lane vehicle counts and peak-hour summary for [start_iso, end_iso]."""
+        bucket_expr = self._bucket_sql(bucket_seconds)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {bucket_expr} AS bucket_ts, lane_id, "
+                "SUM(vehicle_count) AS sum_count, "
+                "MAX(vehicle_count) AS max_count, "
+                "COUNT(*) AS samples "
+                "FROM lane_metrics "
+                "WHERE ts >= ? AND ts <= ? "
+                "GROUP BY bucket_ts, lane_id "
+                "ORDER BY bucket_ts ASC, lane_id ASC",
+                (start_iso, end_iso),
+            ).fetchall()
+
+            hourly_rows = None
+            if bucket_seconds > 3600 and rows:
+                hourly_rows = conn.execute(
+                    "SELECT substr(ts, 1, 13) || ':00:00+00:00' AS hour_ts, lane_id, "
+                    "SUM(vehicle_count) AS sum_count, "
+                    "MAX(vehicle_count) AS max_count, "
+                    "COUNT(*) AS samples "
+                    "FROM lane_metrics "
+                    "WHERE ts >= ? AND ts <= ? "
+                    "GROUP BY hour_ts, lane_id "
+                    "ORDER BY hour_ts ASC, lane_id ASC",
+                    (start_iso, end_iso),
+                ).fetchall()
+
+        discovered_lanes: list[str] = list(lanes or [])
+        seen_lanes = set(discovered_lanes)
+        buckets_map: dict[str, dict[str, float]] = {}
+        series: dict[str, list[dict[str, Any]]] = {lane: [] for lane in discovered_lanes}
+
+        lane_totals: dict[str, list[float]] = {}  # lane -> [sum_count, samples, max_count]
+        hourly_acc: dict[str, dict[str, list[float]]] = {}  # hour_ts -> lane -> [sum_count, samples, max_count]
+        total_samples = 0
+
+        for r in rows:
+            bucket_ts = r["bucket_ts"]
+            lane_id = r["lane_id"]
+            sum_count = float(r["sum_count"] or 0)
+            max_count = int(r["max_count"] or 0)
+            samples = int(r["samples"] or 0)
+            avg_count = round(sum_count / samples, 2) if samples else 0.0
+            total_samples += samples
+
+            if lane_id not in seen_lanes:
+                seen_lanes.add(lane_id)
+                discovered_lanes.append(lane_id)
+                series[lane_id] = []
+
+            series[lane_id].append(
+                {
+                    "ts": bucket_ts,
+                    "avg": avg_count,
+                    "max": max_count,
+                    "samples": samples,
+                }
+            )
+            buckets_map.setdefault(bucket_ts, {})[lane_id] = avg_count
+
+            acc = lane_totals.get(lane_id)
+            if acc is None:
+                lane_totals[lane_id] = [sum_count, float(samples), float(max_count)]
+            else:
+                acc[0] += sum_count
+                acc[1] += samples
+                if max_count > acc[2]:
+                    acc[2] = float(max_count)
+
+            if hourly_rows is None:
+                hour_ts = f"{bucket_ts[:13]}:00:00+00:00"
+                h_lane = hourly_acc.setdefault(hour_ts, {}).get(lane_id)
+                if h_lane is None:
+                    hourly_acc[hour_ts][lane_id] = [sum_count, float(samples), float(max_count)]
+                else:
+                    h_lane[0] += sum_count
+                    h_lane[1] += samples
+                    if max_count > h_lane[2]:
+                        h_lane[2] = float(max_count)
+
+        if hourly_rows is not None:
+            for r in hourly_rows:
+                hour_ts = r["hour_ts"]
+                lane_id = r["lane_id"]
+                hourly_acc.setdefault(hour_ts, {})[lane_id] = [
+                    float(r["sum_count"] or 0),
+                    float(r["samples"] or 0),
+                    float(r["max_count"] or 0),
+                ]
+
+        buckets: list[dict[str, Any]] = []
+        for bucket_ts in sorted(buckets_map.keys()):
+            counts = {lane: buckets_map[bucket_ts].get(lane, 0.0) for lane in discovered_lanes}
+            buckets.append(
+                {
+                    "ts": bucket_ts,
+                    "counts": counts,
+                    "total": round(sum(counts.values()), 2),
+                }
+            )
+
+        peak_hour: dict[str, Any] | None = None
+        lane_peak_hour: dict[str, tuple[str, float]] = {}
+
+        for hour_ts in sorted(hourly_acc.keys()):
+            lane_avgs: dict[str, float] = {}
+            hour_max_total = 0
+            for lane_id, (s_val, n_val, m_val) in hourly_acc[hour_ts].items():
+                avg_val = round(s_val / n_val, 2) if n_val else 0.0
+                lane_avgs[lane_id] = avg_val
+                hour_max_total += int(m_val)
+                prev = lane_peak_hour.get(lane_id)
+                if prev is None or avg_val > prev[1]:
+                    lane_peak_hour[lane_id] = (hour_ts, avg_val)
+
+            hour_avg_total = round(sum(lane_avgs.values()), 2)
+            if peak_hour is None or hour_avg_total > peak_hour["avg_total"]:
+                peak_hour = {
+                    "hour": hour_ts,
+                    "avg_total": hour_avg_total,
+                    "max_total": hour_max_total,
+                    "by_lane": lane_avgs,
+                }
+
+        by_lane_summary: dict[str, dict[str, Any]] = {}
+        for lane_id in discovered_lanes:
+            acc = lane_totals.get(lane_id)
+            if not acc:
+                continue
+            p_hour, p_avg = lane_peak_hour.get(lane_id, (None, 0.0))
+            by_lane_summary[lane_id] = {
+                "avg_count": round(acc[0] / acc[1], 2) if acc[1] else 0.0,
+                "max_count": int(acc[2]),
+                "peak_hour": p_hour,
+                "peak_hour_avg": p_avg,
+                "samples": int(acc[1]),
+            }
+
+        return {
+            "lanes": discovered_lanes,
+            "buckets": buckets,
+            "series": series,
+            "summary": {
+                "total_samples": total_samples,
+                "peak_hour": peak_hour,
+                "by_lane": by_lane_summary,
+            },
+        }
+
+    def signal_events_in_range(
+        self,
+        start_iso: str,
+        end_iso: str,
+        *,
+        limit: int = 50,
+    ) -> tuple[list[dict], int]:
+        """Return signal transition rows (newest first) and total count within [start_iso, end_iso]."""
+        with self._connect() as conn:
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM signal_events WHERE ts >= ? AND ts <= ?",
+                    (start_iso, end_iso),
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                "SELECT id, ts, lane_id, previous_state, new_state, reason, duration "
+                "FROM signal_events "
+                "WHERE ts >= ? AND ts <= ? "
+                "ORDER BY ts DESC, id DESC LIMIT ?",
+                (start_iso, end_iso, int(limit)),
+            ).fetchall()
+        return [dict(r) for r in rows], total
+
+    def iter_lane_metrics(
+        self,
+        start_iso: str,
+        end_iso: str,
+        *,
+        max_rows: int = 100_000,
+        batch_size: int = 1000,
+    ) -> Iterator[tuple[Any, ...]]:
+        """Stream lane_metrics rows in bounded batches for CSV export."""
+        conn = self._get_connection()
+        cur = conn.execute(
+            "SELECT ts, lane_id, vehicle_count, density_level "
+            "FROM lane_metrics "
+            "WHERE ts >= ? AND ts <= ? "
+            "ORDER BY ts ASC, id ASC LIMIT ?",
+            (start_iso, end_iso, int(max_rows)),
+        )
+        try:
+            while True:
+                batch = cur.fetchmany(batch_size)
+                if not batch:
+                    break
+                for row in batch:
+                    yield (row["ts"], row["lane_id"], row["vehicle_count"], row["density_level"])
+        finally:
+            cur.close()
+
+    def iter_signal_events(
+        self,
+        start_iso: str,
+        end_iso: str,
+        *,
+        max_rows: int = 100_000,
+        batch_size: int = 1000,
+    ) -> Iterator[tuple[Any, ...]]:
+        """Stream signal_events rows in bounded batches for CSV export."""
+        conn = self._get_connection()
+        cur = conn.execute(
+            "SELECT ts, lane_id, previous_state, new_state, reason, duration "
+            "FROM signal_events "
+            "WHERE ts >= ? AND ts <= ? "
+            "ORDER BY ts ASC, id ASC LIMIT ?",
+            (start_iso, end_iso, int(max_rows)),
+        )
+        try:
+            while True:
+                batch = cur.fetchmany(batch_size)
+                if not batch:
+                    break
+                for row in batch:
+                    yield (
+                        row["ts"],
+                        row["lane_id"],
+                        row["previous_state"],
+                        row["new_state"],
+                        row["reason"],
+                        row["duration"],
+                    )
+        finally:
+            cur.close()
+
     def summary(self, hours: int = 24) -> dict:
         now = time.monotonic()
         with self._cache_lock:
