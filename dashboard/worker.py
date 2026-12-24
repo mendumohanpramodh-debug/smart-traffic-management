@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from pathlib import Path
 
 import cv2
 
@@ -21,9 +20,18 @@ logger = logging.getLogger("traffic.worker")
 
 
 class LiveWorker:
-    def __init__(self, system, *, source: str | int | None = None, max_process_fps: float = 3.0, stream_fps: float = 15.0):
+    def __init__(
+        self,
+        system,
+        *,
+        source: str | int | None = None,
+        max_process_fps: float = 3.0,
+        stream_fps: float = 15.0,
+    ):
         self.system = system
-        self.source = source if source is not None else system.config.get("camera_source", 0)
+        self.source = (
+            source if source is not None else system.config.get("camera_source", 0)
+        )
         self.max_process_fps = max(0.2, float(max_process_fps))
         self.stream_fps = max(1.0, float(stream_fps))
         self._stop = threading.Event()
@@ -41,7 +49,9 @@ class LiveWorker:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="traffic-live-worker", daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, name="traffic-live-worker", daemon=True
+        )
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -55,9 +65,13 @@ class LiveWorker:
             "source": self.source_label,
             "frames_read": self.frames_read,
             "frames_processed": self.frames_processed,
-            "last_frame_age_seconds": round(time.time() - self.last_frame_at, 2) if self.last_frame_at else None,
+            "last_frame_age_seconds": round(time.time() - self.last_frame_at, 2)
+            if self.last_frame_at
+            else None,
             "last_error": self.last_error,
-            "uptime_seconds": round(time.time() - self.started_at, 1) if self.started_at else 0,
+            "uptime_seconds": round(time.time() - self.started_at, 1)
+            if self.started_at
+            else 0,
         }
 
     # ------------------------------------------------------------------
@@ -92,7 +106,9 @@ class LiveWorker:
 
         # A file must be paced against the wall clock; otherwise OpenCV reads it
         # as fast as the CPU allows and the "live" feed loops many times a second.
-        video_fps = cap.get(cv2.CAP_PROP_FPS) or float(self.system.config.get("fps", 25))
+        video_fps = cap.get(cv2.CAP_PROP_FPS) or float(
+            self.system.config.get("fps", 25)
+        )
         frame_interval = 1.0 / max(1.0, float(video_fps)) if is_file else 0.0
         next_frame_at = time.monotonic()
 
@@ -138,8 +154,14 @@ class LiveWorker:
                     last_process = now
 
                 if now - last_encode >= stream_interval:
-                    annotated = self.system.draw_complete_analysis(frame, last_results) if last_results else frame
-                    ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                    annotated = (
+                        self.system.draw_complete_analysis(frame, last_results)
+                        if last_results
+                        else frame
+                    )
+                    ok, buffer = cv2.imencode(
+                        ".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+                    )
                     if ok:
                         self.system.set_latest_jpeg(buffer.tobytes())
                         self.last_frame_at = time.time()

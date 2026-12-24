@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
 TERMINAL = ("done", "error")
 
@@ -16,7 +16,9 @@ class JobManager:
         self._lock = threading.Lock()
         self.max_jobs = max_jobs
 
-    def submit(self, name: str, func: Callable[[], dict], meta: dict | None = None) -> str:
+    def submit(
+        self, name: str, func: Callable[[], dict], meta: dict | None = None
+    ) -> str:
         job_id = uuid.uuid4().hex[:12]
         job = {
             "id": job_id,
@@ -70,4 +72,9 @@ class JobManager:
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [dict(j) for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)]
+            return [
+                dict(j)
+                for j in sorted(
+                    self._jobs.values(), key=lambda j: j["created"], reverse=True
+                )
+            ]

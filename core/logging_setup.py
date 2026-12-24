@@ -28,7 +28,10 @@ def setup_logging(level: str = "INFO", log_dir: str | Path = "logs") -> logging.
     console.setFormatter(formatter)
 
     file_handler = RotatingFileHandler(
-        log_path / "traffic.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+        log_path / "traffic.log",
+        maxBytes=10 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
 

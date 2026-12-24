@@ -46,7 +46,10 @@ def test_login_rejects_bad_password(client, app):
     )
     assert response.status_code == 401
     assert "Invalid username or password" in response.get_data(as_text=True)
-    assert app.extensions["traffic"]["system"].db.recent_audit()[0]["action"] == "login_failed"
+    assert (
+        app.extensions["traffic"]["system"].db.recent_audit()[0]["action"]
+        == "login_failed"
+    )
 
 
 def test_dashboard_and_json_apis(admin_client):
@@ -58,7 +61,14 @@ def test_dashboard_and_json_apis(admin_client):
 
     stats = admin_client.get("/api/stats")
     assert stats.status_code == 200
-    for key in ("vehicles_current_frame", "lane_counts", "signal", "detector", "worker", "db"):
+    for key in (
+        "vehicles_current_frame",
+        "lane_counts",
+        "signal",
+        "detector",
+        "worker",
+        "db",
+    ):
         assert key in stats.json
 
     assert admin_client.get("/api/violations").status_code == 200
@@ -139,14 +149,22 @@ def test_admin_can_manage_users(admin_client):
     token = page_csrf(admin_client)
     created = admin_client.post(
         "/api/users",
-        json={"username": "operator1", "password": "OperatorPass!123", "role": "operator"},
+        json={
+            "username": "operator1",
+            "password": "OperatorPass!123",
+            "role": "operator",
+        },
         headers={"X-CSRF-Token": token},
     )
     assert created.status_code == 201
 
     duplicate = admin_client.post(
         "/api/users",
-        json={"username": "operator1", "password": "OperatorPass!123", "role": "operator"},
+        json={
+            "username": "operator1",
+            "password": "OperatorPass!123",
+            "role": "operator",
+        },
         headers={"X-CSRF-Token": token},
     )
     assert duplicate.status_code == 409
@@ -244,8 +262,13 @@ def test_upload_processes_video_and_serves_output(admin_client, tiny_video, app)
 
 
 def test_output_path_traversal_is_blocked(admin_client):
-    assert admin_client.get("/output/../../config/system_config.json").status_code == 404
-    assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
+    assert (
+        admin_client.get("/output/../../config/system_config.json").status_code == 404
+    )
+    assert (
+        admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code
+        == 404
+    )
 
 
 def test_upload_page_file_input_is_keyboard_accessible(admin_client):
@@ -269,14 +292,25 @@ def test_upload_page_file_input_is_keyboard_accessible(admin_client):
     assert not re.search(r"\.dropzone\s+input\s*\{[^}]*display\s*:\s*none", css)
 
 
-def test_compact_stats_skips_db_summary_and_preserves_default(admin_client, client, app, monkeypatch):
+def test_compact_stats_skips_db_summary_and_preserves_default(
+    admin_client, client, app, monkeypatch
+):
     system = app.extensions["traffic"]["system"]
-    system.db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.88)
+    system.db.log_violation(
+        "RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.88
+    )
 
     default_resp = admin_client.get("/api/stats")
     assert default_resp.status_code == 200
     assert default_resp.headers["Cache-Control"] == "no-store"
-    for key in ("window_hours", "violations", "signal_changes", "uploads", "violations_by_type", "average_lane_counts"):
+    for key in (
+        "window_hours",
+        "violations",
+        "signal_changes",
+        "uploads",
+        "violations_by_type",
+        "average_lane_counts",
+    ):
         assert key in default_resp.json["db"]
     assert default_resp.json["db"]["violations"] == 1
 
@@ -289,21 +323,43 @@ def test_compact_stats_skips_db_summary_and_preserves_default(admin_client, clie
     assert compact_resp.status_code == 200
     assert compact_resp.headers["Cache-Control"] == "no-store"
     assert compact_resp.json["db"]["violations"] == 1
-    for key in ("vehicles_current_frame", "lane_counts", "density_levels", "signal", "detector", "worker"):
+    for key in (
+        "vehicles_current_frame",
+        "lane_counts",
+        "density_levels",
+        "signal",
+        "detector",
+        "worker",
+    ):
         assert key in compact_resp.json
 
-    api_key_resp = client.get("/api/stats?compact=1", headers={"X-API-Key": "test-api-key"})
+    api_key_resp = client.get(
+        "/api/stats?compact=1", headers={"X-API-Key": "test-api-key"}
+    )
     assert api_key_resp.status_code == 200
     assert api_key_resp.json["db"]["violations"] == 1
 
 
-def test_compact_violations_skips_snapshot_and_db_summary(admin_client, app, monkeypatch):
+def test_compact_violations_skips_snapshot_and_db_summary(
+    admin_client, app, monkeypatch
+):
     system = app.extensions["traffic"]["system"]
-    system.db.log_violation("FOOTPATH", lane_id="east", vehicle_class="motorcycle", confidence=0.92)
+    system.db.log_violation(
+        "FOOTPATH", lane_id="east", vehicle_class="motorcycle", confidence=0.92
+    )
 
     default_resp = admin_client.get("/api/violations")
     assert default_resp.status_code == 200
-    for key in ("helmet", "red_light", "footpath", "emergency", "emergency_status", "current", "recent", "totals"):
+    for key in (
+        "helmet",
+        "red_light",
+        "footpath",
+        "emergency",
+        "emergency_status",
+        "current",
+        "recent",
+        "totals",
+    ):
         assert key in default_resp.json
     assert len(default_resp.json["recent"]) == 1
 
@@ -355,7 +411,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     def traced_connect():
         conn = original_connect()
         conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            lambda sql: (
+                selects.append(sql)
+                if sql.lstrip().upper().startswith("SELECT")
+                else None
+            )
         )
         return conn
 
@@ -498,13 +558,17 @@ def test_healthz_stays_responsive_at_max_stream_concurrency(app):
         form = urllib.parse.urlencode(
             {"username": "admin", "password": "ChangeMe!123", "csrf_token": token}
         ).encode("utf-8")
-        opener.open(urllib.request.Request(f"{base_url}/login", data=form), timeout=5).read()
+        opener.open(
+            urllib.request.Request(f"{base_url}/login", data=form), timeout=5
+        ).read()
 
         # Hold all max_stream_clients slots open concurrently.
         for _ in range(limit):
             conn = opener.open(f"{base_url}/stream", timeout=5)
             assert conn.status == 200
-            first_bytes = conn.read(len(b"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-live\r\n"))
+            first_bytes = conn.read(
+                len(b"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-live\r\n")
+            )
             assert b"frame-live" in first_bytes
             streams.append(conn)
 

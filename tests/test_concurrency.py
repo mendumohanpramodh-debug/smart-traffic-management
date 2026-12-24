@@ -58,7 +58,9 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
         jpeg_ms = (time.perf_counter() - t0) * 1000.0
 
         t0 = time.perf_counter()
-        system.signal_controller.force_green("east", duration=15.0, reason="test override", now=10.0)
+        system.signal_controller.force_green(
+            "east", duration=15.0, reason="test override", now=10.0
+        )
         sig_status = system.signal_controller.get_signal_status(now=10.0)
         system.signal_controller.clear_emergency(now=11.0)
         override_ms = (time.perf_counter() - t0) * 1000.0
@@ -69,7 +71,9 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
         assert snap_ms < 50.0, f"snapshot() stalled for {snap_ms:.1f} ms"
         assert stats_ms < 50.0, f"stats() stalled for {stats_ms:.1f} ms"
         assert jpeg_ms < 50.0, f"set_latest_jpeg() stalled for {jpeg_ms:.1f} ms"
-        assert override_ms < 50.0, f"override/signal read stalled for {override_ms:.1f} ms"
+        assert override_ms < 50.0, (
+            f"override/signal read stalled for {override_ms:.1f} ms"
+        )
     finally:
         release_detect.set()
         thread.join(timeout=3.0)
@@ -78,7 +82,9 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
     assert system.stats()["frames_processed"] == 1
 
 
-def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monkeypatch):
+def test_readers_do_not_stall_during_violation_io_or_db_persistence(
+    system, monkeypatch
+):
     """Violation snapshot I/O and SQLite persistence must run outside self._lock."""
     monkeypatch.setattr(system.density_detector, "detect", lambda frame: [])
 
@@ -103,7 +109,9 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
     monkeypatch.setattr(system.violation_detector, "analyze", slow_analyze)
     monkeypatch.setattr(system.db, "log_signal_event", slow_log_signal)
 
-    thread = threading.Thread(target=lambda: system.process_frame(_blank_frame(), now=10.0))
+    thread = threading.Thread(
+        target=lambda: system.process_frame(_blank_frame(), now=10.0)
+    )
     thread.start()
     try:
         assert analyze_entered.wait(timeout=2.0), "violation analyze() was not entered"
@@ -111,15 +119,21 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
         system.snapshot()
         system.stats()
         analyze_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert analyze_wait_ms < 50.0, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
+        assert analyze_wait_ms < 50.0, (
+            f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
+        )
         release_analyze.set()
 
-        assert persist_entered.wait(timeout=2.0), "db.log_signal_event() was not entered"
+        assert persist_entered.wait(timeout=2.0), (
+            "db.log_signal_event() was not entered"
+        )
         t0 = time.perf_counter()
         system.snapshot()
         system.stats()
         persist_wait_ms = (time.perf_counter() - t0) * 1000.0
-        assert persist_wait_ms < 50.0, f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
+        assert persist_wait_ms < 50.0, (
+            f"readers stalled during DB persistence: {persist_wait_ms:.1f} ms"
+        )
     finally:
         release_analyze.set()
         release_persist.set()
@@ -182,7 +196,9 @@ def test_concurrent_process_frame_calls_are_serialized(system, monkeypatch):
     monkeypatch.setattr(system.density_detector, "detect", tracked_detect)
 
     threads = [
-        threading.Thread(target=lambda idx=i: system.process_frame(_blank_frame(), now=10.0 + idx))
+        threading.Thread(
+            target=lambda idx=i: system.process_frame(_blank_frame(), now=10.0 + idx)
+        )
         for i in range(4)
     ]
     for t in threads:
@@ -206,7 +222,9 @@ def test_reader_wait_benchmark_under_5ms_p95(system, monkeypatch):
     monkeypatch.setattr(system.density_detector, "detect", slow_detect)
 
     # Warm up one fast snapshot first? No, run directly so latest_results starts empty and gets swapped.
-    worker = threading.Thread(target=lambda: system.process_frame(_blank_frame(), now=10.0))
+    worker = threading.Thread(
+        target=lambda: system.process_frame(_blank_frame(), now=10.0)
+    )
     worker.start()
     assert detect_started.wait(timeout=2.0)
 
@@ -242,7 +260,9 @@ def test_reader_wait_benchmark_under_5ms_p95(system, monkeypatch):
         assert p95 < 5.0, f"{name} p95={p95:.2f} ms >= 5 ms"
 
 
-def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monkeypatch):
+def test_concurrent_flask_endpoints_and_overrides_under_live_inference(
+    app, monkeypatch
+):
     """Concurrent API reads and signal overrides must succeed cleanly while process_frame runs."""
     system = app.extensions["traffic"]["system"]
     monkeypatch.setattr(
@@ -267,14 +287,22 @@ def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monk
     def api_reader_loop():
         client = app.test_client()
         headers = {"X-API-Key": "test-api-key"}
-        endpoints = ("/api/stats", "/api/violations", "/api/status", "/api/signals", "/metrics")
+        endpoints = (
+            "/api/stats",
+            "/api/violations",
+            "/api/status",
+            "/api/signals",
+            "/metrics",
+        )
         for _ in range(15):
             for path in endpoints:
                 try:
                     t0 = time.perf_counter()
                     resp = client.get(path, headers=headers)
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                    assert resp.status_code == 200, f"{path} returned {resp.status_code}"
+                    assert resp.status_code == 200, (
+                        f"{path} returned {resp.status_code}"
+                    )
                     assert elapsed_ms < 250.0, f"{path} took {elapsed_ms:.1f} ms"
                 except BaseException as exc:  # pragma: no cover
                     errors.append(exc)

@@ -14,10 +14,11 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS violations (
@@ -107,7 +108,7 @@ def _hash_session_id(session_id: str) -> str:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class _ManagedConnection:
@@ -238,6 +239,8 @@ class Database:
                     snapshot,
                 ),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into violations did not return a lastrowid")
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
         return lastrowid
@@ -259,9 +262,14 @@ class Database:
             )
         self._invalidate_summary_cache()
 
-    def log_lane_metrics(self, lane_counts: dict[str, int], levels: dict[str, str]) -> None:
+    def log_lane_metrics(
+        self, lane_counts: dict[str, int], levels: dict[str, str]
+    ) -> None:
         ts = utc_now()
-        rows = [(ts, lane, int(count), levels.get(lane, "")) for lane, count in lane_counts.items()]
+        rows = [
+            (ts, lane, int(count), levels.get(lane, ""))
+            for lane, count in lane_counts.items()
+        ]
         if not rows:
             return
         with self._connect() as conn:
@@ -271,7 +279,14 @@ class Database:
             )
         self._invalidate_summary_cache()
 
-    def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:
+    def audit(
+        self,
+        username: str | None,
+        role: str | None,
+        action: str,
+        detail: str = "",
+        ip: str = "",
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO audit_log (ts, username, role, action, detail, ip) VALUES (?,?,?,?,?,?)",
@@ -279,19 +294,31 @@ class Database:
             )
 
     def log_upload(self, **kwargs: Any) -> int:
-        fields = ("filename", "original_name", "frames", "detections", "violations", "output_path", "username")
+        fields = (
+            "filename",
+            "original_name",
+            "frames",
+            "detections",
+            "violations",
+            "output_path",
+            "username",
+        )
         values = [kwargs.get(f) for f in fields]
         with self._connect() as conn:
             cur = conn.execute(
                 f"INSERT INTO uploads (ts, {', '.join(fields)}) VALUES (?, {', '.join('?' for _ in fields)})",
                 [utc_now(), *values],
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into uploads did not return a lastrowid")
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
         return lastrowid
 
     # -- users ----------------------------------------------------------
-    def create_user(self, username: str, password_hash: str, role: str = "viewer") -> None:
+    def create_user(
+        self, username: str, password_hash: str, role: str = "viewer"
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO users (username, password_hash, role, created_at) VALUES (?,?,?,?)",
@@ -308,12 +335,17 @@ class Database:
 
     def list_users(self) -> list[dict]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT id, username, role, active, created_at FROM users ORDER BY id").fetchall()
+            rows = conn.execute(
+                "SELECT id, username, role, active, created_at FROM users ORDER BY id"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def set_user_active(self, username: str, active: bool) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("UPDATE users SET active=? WHERE username=?", (1 if active else 0, username))
+            cur = conn.execute(
+                "UPDATE users SET active=? WHERE username=?",
+                (1 if active else 0, username),
+            )
             if cur.rowcount > 0 and not active:
                 conn.execute(
                     "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
@@ -322,9 +354,11 @@ class Database:
             return cur.rowcount > 0
 
     # -- sessions -------------------------------------------------------
-    def create_session(self, username: str, ttl: int | float | timedelta = 8 * 3600) -> str:
+    def create_session(
+        self, username: str, ttl: int | float | timedelta = 8 * 3600
+    ) -> str:
         raw_sid = secrets.token_urlsafe(32)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         delta = ttl if isinstance(ttl, timedelta) else timedelta(seconds=float(ttl))
         created_at = now.isoformat(timespec="seconds")
         expires_at = (now + delta).isoformat(timespec="seconds")
@@ -373,7 +407,9 @@ class Database:
 
     def purge_expired_sessions(self) -> int:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),))
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),)
+            )
             return cur.rowcount
 
     # -- reads ----------------------------------------------------------
@@ -413,9 +449,13 @@ class Database:
         return [dict(r) for r in rows]
 
     def violation_count(self, hours: int = 24) -> int:
-        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        since = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(
+            timespec="seconds"
+        )
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()
+            row = conn.execute(
+                "SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)
+            ).fetchone()
         return int(row[0]) if row else 0
 
     def summary(self, hours: int = 24) -> dict:
@@ -426,10 +466,16 @@ class Database:
                 return _copy_summary(cached[1])
             version = self._summary_cache_version
 
-        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        since = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(
+            timespec="seconds"
+        )
         with self._connect() as conn:
-            signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
-            uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
+            signals = conn.execute(
+                "SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)
+            ).fetchone()[0]
+            uploads = conn.execute(
+                "SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)
+            ).fetchone()[0]
             by_type = conn.execute(
                 "SELECT type, COUNT(*) AS n FROM violations WHERE ts>=? GROUP BY type ORDER BY n DESC",
                 (since,),
@@ -446,18 +492,25 @@ class Database:
             "signal_changes": signals,
             "uploads": uploads,
             "violations_by_type": violations_by_type,
-            "average_lane_counts": {r["lane_id"]: round(r["avg_count"] or 0, 2) for r in by_lane},
+            "average_lane_counts": {
+                r["lane_id"]: round(r["avg_count"] or 0, 2) for r in by_lane
+            },
         }
 
         if self._summary_cache_ttl > 0:
             with self._cache_lock:
                 if self._summary_cache_version == version:
-                    self._summary_cache[hours] = (time.monotonic() + self._summary_cache_ttl, result)
+                    self._summary_cache[hours] = (
+                        time.monotonic() + self._summary_cache_ttl,
+                        result,
+                    )
 
         return _copy_summary(result)
 
     def purge_older_than(self, days: int = 90) -> int:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(
+            timespec="seconds"
+        )
         now = utc_now()
         removed = 0
         with self._connect() as conn:

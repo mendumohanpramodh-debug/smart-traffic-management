@@ -12,7 +12,7 @@ is handled by the signal controller.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from core.config import project_path
@@ -48,7 +48,9 @@ class EmergencyAccidentDetector:
     def available(self) -> bool:
         return self.model is not None
 
-    def analyze_emergency_situation(self, frame, detections: list[dict] | None = None) -> dict:
+    def analyze_emergency_situation(
+        self, frame, detections: list[dict] | None = None
+    ) -> dict:
         emergencies: list[dict] = []
         if self.model is not None and frame is not None:
             try:
@@ -57,12 +59,19 @@ class EmergencyAccidentDetector:
                 for box in getattr(result, "boxes", []) or []:
                     coords = [int(v) for v in box.xyxy[0].tolist()]
                     class_id = int(box.cls[0].item())
-                    name = names.get(class_id, str(class_id)) if isinstance(names, dict) else str(class_id)
+                    name = (
+                        names.get(class_id, str(class_id))
+                        if isinstance(names, dict)
+                        else str(class_id)
+                    )
                     emergencies.append(
                         {
                             "type": name.upper(),
                             "bbox": coords,
-                            "center": ((coords[0] + coords[2]) // 2, (coords[1] + coords[3]) // 2),
+                            "center": (
+                                (coords[0] + coords[2]) // 2,
+                                (coords[1] + coords[3]) // 2,
+                            ),
                             "confidence": round(float(box.conf[0].item()), 4),
                         }
                     )
@@ -70,7 +79,7 @@ class EmergencyAccidentDetector:
                 logger.error("emergency inference failed: %s", exc)
 
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "emergency_vehicles": emergencies,
             "accidents": [],
             "available": self.available,

@@ -45,7 +45,6 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 from core.config import load_config, project_path, redact
-from core.db import Database
 from core.logging_setup import setup_logging
 from core.security import (
     RateLimiter,
@@ -89,21 +88,33 @@ def _ext(filename: str) -> str:
 
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
     config = load_config(config_path)
-    setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
+    setup_logging(
+        config.get("logging", {}).get("level", "INFO"),
+        config.get("logging", {}).get("dir", "logs"),
+    )
 
     app = Flask(__name__, template_folder="templates", static_folder="static")
-    secret = config.get("security", {}).get("secret_key") or os.environ.get("TRAFFIC_SECRET_KEY", "")
+    secret = config.get("security", {}).get("secret_key") or os.environ.get(
+        "TRAFFIC_SECRET_KEY", ""
+    )
     if not secret:
         secret = secrets.token_hex(32)
-        logger.warning("TRAFFIC_SECRET_KEY is not set; using an ephemeral key (sessions end on restart)")
+        logger.warning(
+            "TRAFFIC_SECRET_KEY is not set; using an ephemeral key (sessions end on restart)"
+        )
     app.config.update(
         SECRET_KEY=secret,
-        API_KEY=config.get("security", {}).get("api_key") or os.environ.get("TRAFFIC_API_KEY", ""),
+        API_KEY=config.get("security", {}).get("api_key")
+        or os.environ.get("TRAFFIC_API_KEY", ""),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("TRAFFIC_COOKIE_SECURE") == "1",
-        PERMANENT_SESSION_LIFETIME=timedelta(hours=int(config.get("security", {}).get("session_hours", 8))),
-        MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
+        PERMANENT_SESSION_LIFETIME=timedelta(
+            hours=int(config.get("security", {}).get("session_hours", 8))
+        ),
+        MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200))
+        * 1024
+        * 1024,
         JSON_SORT_KEYS=False,
     )
 
@@ -112,7 +123,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     if retention.get("purge_on_start"):
         try:
             removed = system.db.purge_older_than(int(retention.get("days", 90)))
-            logger.info("retention purge removed %s rows older than %s days", removed, retention.get("days", 90))
+            logger.info(
+                "retention purge removed %s rows older than %s days",
+                removed,
+                retention.get("days", 90),
+            )
         except Exception as exc:  # pragma: no cover - startup must not fail
             logger.warning("retention purge failed: %s", exc)
     else:
@@ -142,7 +157,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
-    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
+    max_stream_clients = max(
+        1, int(config.get("processing", {}).get("max_stream_clients", 6))
+    )
     stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
@@ -179,7 +196,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -201,20 +220,32 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 int(config.get("security", {}).get("login_window_seconds", 300)),
             ):
                 logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
+                return render_template(
+                    "login.html",
+                    error="Too many attempts. Try again later.",
+                    next_url=next_url,
+                ), 429
             if not validate_csrf(request.form.get("csrf_token")):
-                return render_template("login.html", error="Session expired. Try again.", next_url=next_url), 403
+                return render_template(
+                    "login.html", error="Session expired. Try again.", next_url=next_url
+                ), 403
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
             user = users.authenticate(username, password)
             if not user:
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
-                return render_template("login.html", error="Invalid username or password.", next_url=next_url), 401
+                return render_template(
+                    "login.html",
+                    error="Invalid username or password.",
+                    next_url=next_url,
+                ), 401
             old_sid = session.get("sid")
             if old_sid:
                 system.db.revoke_session(old_sid)
             system.db.purge_expired_sessions()
-            sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
+            sid = system.db.create_session(
+                user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"]
+            )
             session.clear()
             session["sid"] = sid
             session.permanent = True
@@ -238,13 +269,17 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if len(new_password) < 10 or new_password != confirm:
             return redirect(url_for("index", password="invalid"))
         users.change_password(user["username"], new_password)
-        new_sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
+        new_sid = system.db.create_session(
+            user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"]
+        )
         session.clear()
         session["sid"] = new_sid
         session.permanent = True
         generate_csrf()
         g.user = {"username": user["username"], "role": user["role"]}
-        system.db.audit(user["username"], user["role"], "password_change", "", client_ip())
+        system.db.audit(
+            user["username"], user["role"], "password_change", "", client_ip()
+        )
         return redirect(url_for("index", password="changed"))
 
     @app.post("/logout")
@@ -495,14 +530,26 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = (payload.get("username") or "").strip()
         password = payload.get("password") or ""
         role = payload.get("role") or "viewer"
-        if not username or len(password) < 10 or role not in ("viewer", "operator", "admin"):
-            return jsonify({"error": "username, password (>=10 chars) and valid role are required"}), 400
+        if (
+            not username
+            or len(password) < 10
+            or role not in ("viewer", "operator", "admin")
+        ):
+            return jsonify(
+                {"error": "username, password (>=10 chars) and valid role are required"}
+            ), 400
         if system.db.get_user(username):
             return jsonify({"error": "user already exists"}), 409
         from core.security import hash_password
 
         system.db.create_user(username, hash_password(password), role)
-        system.db.audit(current_user()["username"], current_user()["role"], "user_create", f"{username}:{role}", client_ip())
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "user_create",
+            f"{username}:{role}",
+            client_ip(),
+        )
         return jsonify({"status": "created", "username": username, "role": role}), 201
 
     @app.route("/api/override", methods=["POST"])
@@ -516,9 +563,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         except (TypeError, ValueError):
             return jsonify({"error": "duration must be a number"}), 400
         if lane not in system.signal_controller.lanes:
-            return jsonify({"error": f"unknown lane {lane!r}", "lanes": system.signal_controller.lanes}), 400
+            return jsonify(
+                {
+                    "error": f"unknown lane {lane!r}",
+                    "lanes": system.signal_controller.lanes,
+                }
+            ), 400
         duration = max(5.0, min(duration, 300.0))
-        system.signal_controller.force_green(lane, duration, reason=f"operator override ({current_user()['username']})")
+        system.signal_controller.force_green(
+            lane, duration, reason=f"operator override ({current_user()['username']})"
+        )
         system.db.audit(
             current_user()["username"],
             current_user()["role"],
@@ -526,23 +580,42 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             f"{lane}:{duration:.0f}s {payload.get('reason', '')}".strip(),
             client_ip(),
         )
-        return jsonify({"status": "ok", "lane": lane, "duration": duration, "signals": system.signal_controller.get_signal_status()})
+        return jsonify(
+            {
+                "status": "ok",
+                "lane": lane,
+                "duration": duration,
+                "signals": system.signal_controller.get_signal_status(),
+            }
+        )
 
     @app.route("/api/override/clear", methods=["POST"])
     @login_required("operator")
     @require_csrf
     def api_override_clear():
         system.signal_controller.clear_emergency()
-        system.db.audit(current_user()["username"], current_user()["role"], "signal_override_clear", "", client_ip())
-        return jsonify({"status": "ok", "signals": system.signal_controller.get_signal_status()})
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "signal_override_clear",
+            "",
+            client_ip(),
+        )
+        return jsonify(
+            {"status": "ok", "signals": system.signal_controller.get_signal_status()}
+        )
 
     # ------------------------------------------------------------------
     @app.route("/upload", methods=["GET", "POST"])
     @login_required("operator")
     def upload():
         if request.method == "GET":
-            return render_template("upload.html", max_mb=config.get("uploads", {}).get("max_mb", 200))
-        if not validate_csrf(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
+            return render_template(
+                "upload.html", max_mb=config.get("uploads", {}).get("max_mb", 200)
+            )
+        if not validate_csrf(
+            request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+        ):
             return jsonify({"error": "invalid or missing CSRF token"}), 403
         ip = client_ip()
         if not limiter.allow(f"upload:{ip}", 10, 3600):
@@ -551,7 +624,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if not file or not file.filename:
             return jsonify({"error": "no video file provided"}), 400
         if _ext(file.filename) not in ALLOWED_VIDEO:
-            return jsonify({"error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"}), 400
+            return jsonify(
+                {
+                    "error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"
+                }
+            ), 400
 
         uploads_dir = project_path(config.get("uploads", {}).get("dir", "uploads"))
         output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
@@ -595,7 +672,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 return result
 
         job_id = jobs.submit(safe, run, meta={"username": username})
-        return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
+        return jsonify(
+            {
+                "status": "queued",
+                "job_id": job_id,
+                "poll": url_for("api_job", job_id=job_id),
+            }
+        ), 202
 
     @app.route("/api/jobs/<job_id>")
     @login_required("operator")
@@ -626,7 +709,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "days must be an integer"}), 400
         days = max(1, min(days, 3650))
         removed = system.db.purge_older_than(days)
-        system.db.audit(current_user()["username"], current_user()["role"], "purge", f"{days}d removed={removed}", client_ip())
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "purge",
+            f"{days}d removed={removed}",
+            client_ip(),
+        )
         return jsonify({"status": "ok", "days": days, "removed": removed})
 
     # ------------------------------------------------------------------
@@ -640,7 +729,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def forbidden(_):
         if request.path.startswith("/api/"):
             return jsonify({"error": "forbidden"}), 403
-        return render_template("error.html", code=403, message="You do not have permission to view this page."), 403
+        return render_template(
+            "error.html",
+            code=403,
+            message="You do not have permission to view this page.",
+        ), 403
 
     @app.errorhandler(404)
     def not_found(_):
@@ -650,14 +743,22 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     @app.errorhandler(413)
     def too_large(_):
-        return jsonify({"error": f"file exceeds {config.get('uploads', {}).get('max_mb', 200)} MB limit"}), 413
+        return jsonify(
+            {
+                "error": f"file exceeds {config.get('uploads', {}).get('max_mb', 200)} MB limit"
+            }
+        ), 413
 
     @app.errorhandler(500)
     def server_error(exc):
         logger.exception("unhandled error: %s", exc)
         return jsonify({"error": "internal server error"}), 500
 
-    logger.info("dashboard ready (detector=%s, worker=%s)", system.density_detector.model_name or "none", "on" if worker.running else "off")
+    logger.info(
+        "dashboard ready (detector=%s, worker=%s)",
+        system.density_detector.model_name or "none",
+        "on" if worker.running else "off",
+    )
     return app
 
 

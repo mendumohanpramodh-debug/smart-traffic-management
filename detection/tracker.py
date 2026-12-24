@@ -199,7 +199,11 @@ class SimpleTracker:
         return matched_tracks
 
     def active(self) -> list[Track]:
-        return [t for t in self.tracks.values() if self.frame_index - t.last_seen <= self.max_age]
+        return [
+            t
+            for t in self.tracks.values()
+            if self.frame_index - t.last_seen <= self.max_age
+        ]
 
     def reset(self) -> None:
         self.tracks.clear()

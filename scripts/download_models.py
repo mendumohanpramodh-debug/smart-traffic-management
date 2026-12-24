@@ -46,7 +46,11 @@ def sha256(path: Path) -> str:
 
 
 def verify(path: Path, expected: dict) -> bool:
-    return path.exists() and path.stat().st_size == expected["size"] and sha256(path) == expected["sha256"]
+    return (
+        path.exists()
+        and path.stat().st_size == expected["size"]
+        and sha256(path) == expected["sha256"]
+    )
 
 
 def download(name: str, expected: dict, target_dir: Path) -> Path:
@@ -57,7 +61,9 @@ def download(name: str, expected: dict, target_dir: Path) -> Path:
 
     target_dir.mkdir(parents=True, exist_ok=True)
     print(f"{name}: downloading {expected['url']}")
-    with tempfile.NamedTemporaryFile(dir=target_dir, suffix=".part", delete=False) as temp:
+    with tempfile.NamedTemporaryFile(
+        dir=target_dir, suffix=".part", delete=False
+    ) as temp:
         temp_path = Path(temp.name)
         with urllib.request.urlopen(expected["url"], timeout=60) as response:
             total = int(response.headers.get("Content-Length") or expected["size"])
@@ -69,12 +75,17 @@ def download(name: str, expected: dict, target_dir: Path) -> Path:
                 temp.write(chunk)
                 read += len(chunk)
                 percent = read * 100 // max(total, 1)
-                print(f"\r  {read / 1_048_576:5.1f} / {total / 1_048_576:5.1f} MB ({percent:3d}%)", end="")
+                print(
+                    f"\r  {read / 1_048_576:5.1f} / {total / 1_048_576:5.1f} MB ({percent:3d}%)",
+                    end="",
+                )
     print()
 
     if not verify(temp_path, expected):
         temp_path.unlink(missing_ok=True)
-        raise SystemExit(f"{name}: checksum/size mismatch; refusing to install the file")
+        raise SystemExit(
+            f"{name}: checksum/size mismatch; refusing to install the file"
+        )
     temp_path.replace(destination)
     print(f"{name}: installed {destination}")
     return destination
@@ -98,7 +109,9 @@ def check() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=[*MODELS, "all"], default="all")
-    parser.add_argument("--check", action="store_true", help="verify installed weights and exit")
+    parser.add_argument(
+        "--check", action="store_true", help="verify installed weights and exit"
+    )
     parser.add_argument("--dir", default="models", help="destination directory")
     args = parser.parse_args()
 

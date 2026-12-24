@@ -27,7 +27,9 @@ def test_violation_signal_metrics_audit_and_uploads(tmp_path):
         snapshot="/tmp/snap.jpg",
     )
     assert violation_id == 1
-    db.log_signal_event("north", "GREEN", previous_state="RED", reason="test", duration=8)
+    db.log_signal_event(
+        "north", "GREEN", previous_state="RED", reason="test", duration=8
+    )
     db.log_lane_metrics({"north": 4, "south": 0}, {"north": "LIGHT", "south": "CLEAR"})
     db.audit("admin", "admin", "login", "ok", "127.0.0.1")
     upload_id = db.log_upload(
@@ -143,13 +145,21 @@ def test_summary_queries_use_covering_indexes(tmp_path):
             ).fetchall()
         ]
 
-    assert any("SEARCH uploads USING COVERING INDEX idx_uploads_ts" in line for line in uploads_plan), uploads_plan
-    assert not any(line.startswith("SCAN uploads") for line in uploads_plan), uploads_plan
     assert any(
-        "SEARCH violations USING COVERING INDEX idx_violations_ts_type" in line for line in violations_plan
+        "SEARCH uploads USING COVERING INDEX idx_uploads_ts" in line
+        for line in uploads_plan
+    ), uploads_plan
+    assert not any(line.startswith("SCAN uploads") for line in uploads_plan), (
+        uploads_plan
+    )
+    assert any(
+        "SEARCH violations USING COVERING INDEX idx_violations_ts_type" in line
+        for line in violations_plan
     ), violations_plan
     assert any(
-        "SEARCH lane_metrics USING COVERING INDEX idx_lane_metrics_ts_lane_count" in line for line in lane_metrics_plan
+        "SEARCH lane_metrics USING COVERING INDEX idx_lane_metrics_ts_lane_count"
+        in line
+        for line in lane_metrics_plan
     ), lane_metrics_plan
     db.close()
 
@@ -181,7 +191,9 @@ def test_summary_cache_copy_isolation_and_write_invalidation(tmp_path):
     assert s1["violations"] == 1
     assert s1["violations_by_type"] == {"RED_LIGHT": 1}
 
-    db.log_signal_event("north", "GREEN", previous_state="RED", reason="test", duration=5)
+    db.log_signal_event(
+        "north", "GREEN", previous_state="RED", reason="test", duration=5
+    )
     assert db.summary(24)["signal_changes"] == 1
 
     db.log_lane_metrics({"north": 6, "south": 2}, {"north": "MEDIUM", "south": "LIGHT"})
@@ -230,7 +242,9 @@ def test_summary_cache_ttl_expires(tmp_path):
 
 def test_concurrent_summary_metrics_and_password_changes(tmp_path):
     db = Database(tmp_path / "traffic.db")
-    store = UserStore(db, bootstrap_user="admin", bootstrap_password="InitialPassword!1")
+    store = UserStore(
+        db, bootstrap_user="admin", bootstrap_password="InitialPassword!1"
+    )
     db.create_user("operator", hash_password("OpPass!1"), "operator")
 
     errors: list[BaseException] = []
@@ -251,7 +265,10 @@ def test_concurrent_summary_metrics_and_password_changes(tmp_path):
         try:
             barrier.wait()
             for i in range(25):
-                db.log_lane_metrics({"north": i % 10, "south": (i + 3) % 10}, {"north": "LIGHT", "south": "LIGHT"})
+                db.log_lane_metrics(
+                    {"north": i % 10, "south": (i + 3) % 10},
+                    {"north": "LIGHT", "south": "LIGHT"},
+                )
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
@@ -289,7 +306,10 @@ def test_violation_count_filters_by_window(tmp_path):
     db.log_violation("RED_LIGHT", lane_id="north")
     old_id = db.log_violation("FOOTPATH", lane_id="west")
     with db._connect() as conn:
-        conn.execute("UPDATE violations SET ts=? WHERE id=?", ("2000-01-01T00:00:00+00:00", old_id))
+        conn.execute(
+            "UPDATE violations SET ts=? WHERE id=?",
+            ("2000-01-01T00:00:00+00:00", old_id),
+        )
     assert db.violation_count(hours=24) == 1
     assert db.violation_count(hours=24) == db.summary(hours=24)["violations"]
 
@@ -306,7 +326,10 @@ def test_session_lifecycle_revocation_and_purge(tmp_path):
 
     # Raw session ID is hashed before storage
     with db._connect() as conn:
-        stored_ids = {r["session_id"] for r in conn.execute("SELECT session_id FROM sessions").fetchall()}
+        stored_ids = {
+            r["session_id"]
+            for r in conn.execute("SELECT session_id FROM sessions").fetchall()
+        }
     assert sid1 not in stored_ids
     assert sid2 not in stored_ids
 

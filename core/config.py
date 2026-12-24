@@ -82,7 +82,12 @@ DEFAULTS: dict[str, Any] = {
     },
     "database": {"path": "data/traffic.db"},
     "logging": {"level": "INFO", "dir": "logs"},
-    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2},
+    "uploads": {
+        "dir": "uploads",
+        "output_dir": "output",
+        "max_mb": 200,
+        "detection_interval": 2,
+    },
     "retention": {"days": 90, "purge_on_start": False},
     "security": {
         "host": "127.0.0.1",
@@ -148,7 +153,10 @@ def _apply_env(config: dict) -> dict:
 
 
 def _validate(config: dict) -> None:
-    if not isinstance(config.get("resolution"), (list, tuple)) or len(config["resolution"]) != 2:
+    if (
+        not isinstance(config.get("resolution"), (list, tuple))
+        or len(config["resolution"]) != 2
+    ):
         raise ConfigError("resolution must be [width, height]")
     if int(config["resolution"][0]) <= 0 or int(config["resolution"][1]) <= 0:
         raise ConfigError("resolution values must be positive")
@@ -181,7 +189,11 @@ def _validate(config: dict) -> None:
 
 def load_config(path: str | os.PathLike | None = None) -> dict:
     """Load, merge, validate and return the effective configuration."""
-    config_path = Path(path) if path else project_path(_env("TRAFFIC_CONFIG", "config/system_config.json"))
+    config_path = (
+        Path(path)
+        if path
+        else project_path(_env("TRAFFIC_CONFIG") or "config/system_config.json")
+    )
     loaded: dict[str, Any] = {}
     if config_path.exists():
         try:
@@ -235,7 +247,9 @@ def redact_source(source: Any) -> Any:
     if "@" in parsed.netloc:
         userinfo, hostport = parsed.netloc.rsplit("@", 1)
         redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
-        return urlunsplit((parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment))
+        return urlunsplit(
+            (parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment)
+        )
 
     # Handle unencoded '/' inside a URL password (e.g. rtsp://user:pa/ss@host:554/live),
     # which causes urlsplit to split the authority at '/' and leave '@' in parsed.path.
@@ -251,7 +265,15 @@ def redact_source(source: Any) -> Any:
             hostport, sep, path_tail = rest.partition("/")
             new_path = f"/{path_tail}" if sep else ""
             redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
-            return urlunsplit((parsed.scheme, redacted_netloc, new_path, parsed.query, parsed.fragment))
+            return urlunsplit(
+                (
+                    parsed.scheme,
+                    redacted_netloc,
+                    new_path,
+                    parsed.query,
+                    parsed.fragment,
+                )
+            )
 
     return source
 

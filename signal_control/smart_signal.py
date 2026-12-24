@@ -16,13 +16,24 @@ import logging
 import math
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import TypedDict
 
 logger = logging.getLogger("traffic.signal")
 
 
+class _LaneState(TypedDict):
+    state: str
+    remaining: float
+
+
 class SmartSignalController:
-    def __init__(self, config: dict | None = None, on_change=None, lock: threading.RLock | None = None):
+    def __init__(
+        self,
+        config: dict | None = None,
+        on_change=None,
+        lock: threading.RLock | None = None,
+    ):
         cfg = config or {}
         signal_cfg = cfg.get("signal", cfg)
         lanes_raw = cfg.get("lanes", ["north", "east", "south", "west"])
@@ -42,7 +53,9 @@ class SmartSignalController:
         self._lock = lock if lock is not None else threading.RLock()
         self._pending_events: list[tuple[str, str, str, str, float | None]] = []
 
-        self.state = {lane: {"state": "RED", "remaining": 0.0} for lane in self.lanes}
+        self.state: dict[str, _LaneState] = {
+            lane: {"state": "RED", "remaining": 0.0} for lane in self.lanes
+        }
         self.demand = {lane: 0 for lane in self.lanes}
         self.green_lane: str | None = None
         self.phase_state = "ALL_RED"
@@ -57,7 +70,14 @@ class SmartSignalController:
     def _now(self, now: float | None) -> float:
         return time.monotonic() if now is None else now
 
-    def _emit(self, lane: str, previous: str, new: str, reason: str, duration: float | None = None) -> None:
+    def _emit(
+        self,
+        lane: str,
+        previous: str,
+        new: str,
+        reason: str,
+        duration: float | None = None,
+    ) -> None:
         if previous == new:
             return
         self._pending_events.append((lane, previous, new, reason, duration))
@@ -67,16 +87,22 @@ class SmartSignalController:
         self._pending_events = []
         return events
 
-    def _dispatch_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
+    def _dispatch_events(
+        self, events: list[tuple[str, str, str, str, float | None]]
+    ) -> None:
         if not events or not self.on_change:
             return
         for lane, previous, new, reason, duration in events:
             try:
                 self.on_change(lane, previous, new, reason, duration)
-            except Exception as exc:  # pragma: no cover - persistence must not break control
+            except (
+                Exception
+            ) as exc:  # pragma: no cover - persistence must not break control
                 logger.warning("signal change callback failed: %s", exc)
 
-    def _set_lane(self, lane: str, new_state: str, remaining: float, reason: str) -> None:
+    def _set_lane(
+        self, lane: str, new_state: str, remaining: float, reason: str
+    ) -> None:
         previous = self.state[lane]["state"]
         self.state[lane] = {"state": new_state, "remaining": max(0.0, remaining)}
         self._emit(lane, previous, new_state, reason, remaining)
@@ -118,7 +144,9 @@ class SmartSignalController:
         if self.adaptive:
             # Highest demand first; tie-break round-robin for fairness.
             best_demand = max(self.demand.get(lane, 0) for lane in candidates)
-            shortlist = [lane for lane in candidates if self.demand.get(lane, 0) == best_demand]
+            shortlist = [
+                lane for lane in candidates if self.demand.get(lane, 0) == best_demand
+            ]
         else:
             shortlist = candidates
         if not shortlist:
@@ -127,10 +155,14 @@ class SmartSignalController:
         indexed = sorted(shortlist, key=lambda lane: self.lanes.index(lane))
         next_lane = indexed[(self._last_index + 1) % len(indexed)]
         self._last_index = self.lanes.index(next_lane)
-        self._start_phase(next_lane, now, "adaptive demand" if self.adaptive else "round-robin")
+        self._start_phase(
+            next_lane, now, "adaptive demand" if self.adaptive else "round-robin"
+        )
 
     # ------------------------------------------------------------------
-    def _update_locked(self, density_analysis: dict | None = None, now: float | None = None) -> None:
+    def _update_locked(
+        self, density_analysis: dict | None = None, now: float | None = None
+    ) -> None:
         now = self._now(now)
         if density_analysis:
             counts = density_analysis.get("lane_counts")
@@ -159,14 +191,15 @@ class SmartSignalController:
         if self.phase_state == "GREEN":
             remaining = self.phase_until - now
             # Extend a busy lane while it is under max_green.
-            if self.adaptive and self.demand.get(self.green_lane, 0) >= 6:
-                elapsed = now - self.phase_started
-                if elapsed < self.max_green and remaining < 2.0:
-                    extension = min(self.max_green - elapsed, 5.0)
-                    if extension > 0:
-                        self.phase_until += extension
-                        remaining = self.phase_until - now
-            self.state[self.green_lane]["remaining"] = max(0.0, remaining)
+            if self.green_lane is not None:
+                if self.adaptive and self.demand.get(self.green_lane, 0) >= 6:
+                    elapsed = now - self.phase_started
+                    if elapsed < self.max_green and remaining < 2.0:
+                        extension = min(self.max_green - elapsed, 5.0)
+                        if extension > 0:
+                            self.phase_until += extension
+                            remaining = self.phase_until - now
+                self.state[self.green_lane]["remaining"] = max(0.0, remaining)
             if remaining <= 0:
                 self._to_yellow(now)
             return
@@ -183,7 +216,9 @@ class SmartSignalController:
             if now >= self.phase_until:
                 self._pick_next(now)
 
-    def update(self, density_analysis: dict | None = None, now: float | None = None) -> None:
+    def update(
+        self, density_analysis: dict | None = None, now: float | None = None
+    ) -> None:
         with self._lock:
             try:
                 self._update_locked(density_analysis, now)
@@ -237,7 +272,9 @@ class SmartSignalController:
     @property
     def emergency_active(self) -> bool:
         with self._lock:
-            return bool(self._emergency_lane and time.monotonic() < self._emergency_until)
+            return bool(
+                self._emergency_lane and time.monotonic() < self._emergency_until
+            )
 
     # ------------------------------------------------------------------
     def get_signal_status(self, now: float | None = None) -> dict:
@@ -262,18 +299,25 @@ class SmartSignalController:
                 "emergency_lane": self._emergency_lane if emergency else None,
                 "min_green": self.min_green,
                 "max_green": self.max_green,
-                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             }
 
     def draw_signal_status(self, frame):
         import cv2
 
         with self._lock:
-            snapshot = [(lane, info["state"], info["remaining"]) for lane, info in self.state.items()]
+            snapshot = [
+                (lane, info["state"], info["remaining"])
+                for lane, info in self.state.items()
+            ]
 
         y = 24
         for lane, state, remaining_val in snapshot:
-            color = {"GREEN": (0, 220, 0), "YELLOW": (0, 220, 255), "RED": (0, 0, 255)}.get(state, (200, 200, 200))
+            color = {
+                "GREEN": (0, 220, 0),
+                "YELLOW": (0, 220, 255),
+                "RED": (0, 0, 255),
+            }.get(state, (200, 200, 200))
             remaining = int(math.ceil(remaining_val))
             cv2.putText(
                 frame,
