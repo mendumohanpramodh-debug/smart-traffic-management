@@ -7,7 +7,8 @@ services:
     ports:
       - "127.0.0.1:5000:5000"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       TRAFFIC_DB_PATH: /app/data/traffic.db
       TRAFFIC_LOG_LEVEL: INFO
@@ -23,8 +24,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/readyz', timeout=3).status == 200 else 1)"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
