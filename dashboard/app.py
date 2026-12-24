@@ -58,6 +58,7 @@ from core.security import (
     require_csrf,
     validate_csrf,
 )
+from dashboard.export_routes import export_bp
 from dashboard.jobs import JobManager, JobQueueFullError
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
@@ -781,6 +782,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             client_ip(),
         )
         return jsonify({"status": "ok", "days": days, "removed": removed, "removed_files": removed_files})
+
+    app.register_blueprint(export_bp)
 
     # ------------------------------------------------------------------
     @app.errorhandler(401)
