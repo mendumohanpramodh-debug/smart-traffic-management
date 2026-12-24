@@ -28,7 +28,7 @@ if __package__ in (None, ""):
 
 from flask import Flask
 
-from core.config import load_config
+from core.config import load_config, project_path
 from core.logging_setup import setup_logging
 from core.security import RateLimiter, UserStore
 from dashboard import VERSION
@@ -36,13 +36,21 @@ from dashboard.jobs import JobManager
 from dashboard.middleware import register_middleware
 from dashboard.routes import register_error_handlers, register_routes
 from dashboard.routes.auth import _safe_next
-from dashboard.routes.uploads import ALLOWED_VIDEO, _ext
+from dashboard.routes.uploads import ALLOWED_VIDEO, _cleanup_output_dir, _cleanup_stale_files, _ext
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
 logger = logging.getLogger("traffic.web")
 
-__all__ = ["ALLOWED_VIDEO", "VERSION", "_ext", "_safe_next", "create_app"]
+__all__ = [
+    "ALLOWED_VIDEO",
+    "VERSION",
+    "_cleanup_output_dir",
+    "_cleanup_stale_files",
+    "_ext",
+    "_safe_next",
+    "create_app",
+]
 
 
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
@@ -66,11 +74,23 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     )
 
     system = processor or SmartTrafficManagementSystem(config=config)
+    uploads_cfg = config.get("uploads", {})
     retention = config.get("retention", {})
     if retention.get("purge_on_start"):
         try:
-            removed = system.db.purge_older_than(int(retention.get("days", 90)))
-            logger.info("retention purge removed %s rows older than %s days", removed, retention.get("days", 90))
+            days = int(retention.get("days", 90))
+            removed = system.db.purge_older_than(days)
+            removed_files = _cleanup_output_dir(
+                project_path(uploads_cfg.get("output_dir", "output")),
+                uploads_cfg,
+                max_age_seconds=days * 86400,
+            )
+            logger.info(
+                "retention purge removed %s rows and %s files older than %s days",
+                removed,
+                removed_files,
+                days,
+            )
         except Exception as exc:  # pragma: no cover - startup must not fail
             logger.warning("retention purge failed: %s", exc)
     else:
@@ -84,7 +104,10 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
     )
-    jobs = JobManager()
+    jobs = JobManager(
+        max_workers=int(uploads_cfg.get("max_workers", 1)),
+        max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
+    )
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:

@@ -6,9 +6,11 @@ import time
 
 from flask import Response, current_app, jsonify, request
 
+from core.config import project_path
 from core.security import api_auth, client_ip, current_user, login_required, require_csrf
 from dashboard import VERSION
 from dashboard.routes._blueprint import UnprefixedBlueprint
+from dashboard.routes.uploads import _cleanup_output_dir, _cleanup_stale_files
 
 bp = UnprefixedBlueprint("ops", __name__)
 
@@ -86,7 +88,9 @@ def metrics():
 @login_required("admin")
 @require_csrf
 def api_purge():
-    system = current_app.extensions["traffic"]["system"]
+    ext = current_app.extensions["traffic"]
+    config = ext["config"]
+    system = ext["system"]
     payload = request.get_json(silent=True) or request.form
     try:
         days = int(payload.get("days", 90))
@@ -94,5 +98,16 @@ def api_purge():
         return jsonify({"error": "days must be an integer"}), 400
     days = max(1, min(days, 3650))
     removed = system.db.purge_older_than(days)
-    system.db.audit(current_user()["username"], current_user()["role"], "purge", f"{days}d removed={removed}", client_ip())
-    return jsonify({"status": "ok", "days": days, "removed": removed})
+    uploads_cfg = config.get("uploads", {})
+    output_dir = project_path(uploads_cfg.get("output_dir", "output"))
+    uploads_dir = project_path(uploads_cfg.get("dir", "uploads"))
+    removed_files = _cleanup_output_dir(output_dir, uploads_cfg, max_age_seconds=days * 86400)
+    removed_files += _cleanup_stale_files(uploads_dir, days * 86400)
+    system.db.audit(
+        current_user()["username"],
+        current_user()["role"],
+        "purge",
+        f"{days}d removed={removed} files={removed_files}",
+        client_ip(),
+    )
+    return jsonify({"status": "ok", "days": days, "removed": removed, "removed_files": removed_files})
