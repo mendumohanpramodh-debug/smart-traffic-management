@@ -59,6 +59,7 @@ from core.security import (
     validate_csrf,
 )
 from dashboard.jobs import JobManager, JobQueueFullError
+from dashboard.ops_routes import ops_bp
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
@@ -274,6 +275,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     if worker_enabled:
         worker.start()
+
+    app.register_blueprint(ops_bp)
 
     # ------------------------------------------------------------------
     def ctx():
