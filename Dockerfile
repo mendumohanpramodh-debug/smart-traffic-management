@@ -25,16 +25,16 @@ RUN if [ "$DOWNLOAD_MODELS" = "1" ]; then \
     fi \
     && python scripts/download_models.py --check
 
-RUN mkdir -p data logs uploads output data/violations \
-    && useradd --create-home --uid 10001 traffic \
-    && chown -R traffic:traffic /app
+RUN mkdir -p data data/violations logs uploads output models \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin traffic \
+    && chown -R traffic:traffic data logs uploads output models
 
 USER traffic
 
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"
+    CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
 
 # A single worker is required: the live capture worker, signal state and rate
 # limiter are in-process.  Scale inference with threads, or move the worker out
