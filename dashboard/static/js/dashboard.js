@@ -360,7 +360,9 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") {
+          clearTimeout(timerId);
+        }
         timerId = null;
       }
     }
@@ -368,7 +370,9 @@
     function schedule() {
       clearTimer();
       if (document.hidden || isPaused) return;
-      timerId = setTimeout(tick, intervalMs);
+      if (typeof setTimeout === "function") {
+        timerId = setTimeout(tick, intervalMs);
+      }
     }
 
     async function tick(force) {
@@ -510,13 +514,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();
