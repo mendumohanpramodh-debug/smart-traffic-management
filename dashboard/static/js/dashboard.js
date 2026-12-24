@@ -29,7 +29,15 @@
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
     auditBody: document.getElementById("audit-body"),
+    toggleLive: document.getElementById("toggle-live-updates"),
+    liveBadge: document.getElementById("live-badge"),
+    liveFeed: document.getElementById("live-feed"),
   };
+
+  let isPaused = false;
+  let statsTimer = null;
+  let violationsTimer = null;
+  let auditTimer = null;
 
   const cards = {};
 
@@ -145,10 +153,12 @@
     try {
       const stats = await T.fetchJSON("/api/stats");
       const worker = stats.worker || {};
-      if (el.statusDot) {
-        el.statusDot.className = "dot " + (worker.running ? "live" : "down");
+      if (!isPaused) {
+        if (el.statusDot) {
+          el.statusDot.className = "dot " + (worker.running ? "live" : "down");
+        }
+        if (el.statusText) el.statusText.textContent = worker.running ? "live" : "worker stopped";
       }
-      if (el.statusText) el.statusText.textContent = worker.running ? "live" : "worker stopped";
       if (el.detector) el.detector.textContent = (stats.detector && stats.detector.name) || "unavailable";
       if (el.source) el.source.textContent = worker.source || "—";
       if (el.updated) el.updated.textContent = T.time(stats.updated_at);
@@ -163,8 +173,10 @@
       updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
-      if (el.statusDot) el.statusDot.className = "dot down";
-      if (el.statusText) el.statusText.textContent = "connection lost";
+      if (!isPaused) {
+        if (el.statusDot) el.statusDot.className = "dot down";
+        if (el.statusText) el.statusText.textContent = "connection lost";
+      }
     }
   }
 
@@ -187,6 +199,80 @@
     } catch (err) { /* admin only */ }
   }
 
+  function stopPolling() {
+    if (statsTimer !== null) {
+      clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    if (violationsTimer !== null) {
+      clearInterval(violationsTimer);
+      violationsTimer = null;
+    }
+    if (auditTimer !== null) {
+      clearInterval(auditTimer);
+      auditTimer = null;
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    statsTimer = setInterval(refresh, 1000);
+    violationsTimer = setInterval(refreshViolations, 3000);
+    if (el.auditBody) {
+      auditTimer = setInterval(refreshAudit, 5000);
+    }
+  }
+
+  function setPaused(paused) {
+    isPaused = Boolean(paused);
+    if (el.toggleLive) {
+      el.toggleLive.setAttribute("aria-pressed", isPaused ? "true" : "false");
+    }
+    if (isPaused) {
+      stopPolling();
+      if (el.statusDot) el.statusDot.className = "dot paused";
+      if (el.statusText) el.statusText.textContent = "paused";
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "PAUSED";
+        el.liveBadge.className = "badge badge-paused";
+      }
+      if (el.liveFeed) {
+        const snapshotUrl = el.liveFeed.dataset.snapshotUrl || "/snapshot.jpg";
+        el.liveFeed.alt = "Live traffic feed (paused)";
+        el.liveFeed.src = snapshotUrl + "?t=" + Date.now();
+      }
+    } else {
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "LIVE";
+        el.liveBadge.className = "badge badge-live";
+      }
+      if (el.liveFeed) {
+        const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl;
+      }
+      startPolling();
+      refresh();
+      refreshViolations();
+      if (el.auditBody) refreshAudit();
+    }
+  }
+
+  if (el.liveFeed) {
+    el.liveFeed.addEventListener("error", function () {
+      if (isPaused) {
+        el.liveFeed.removeAttribute("src");
+        el.liveFeed.alt = "Live traffic feed paused (no snapshot available)";
+      }
+    });
+  }
+
+  if (el.toggleLive) {
+    el.toggleLive.addEventListener("click", function () {
+      setPaused(!isPaused);
+    });
+  }
+
   buildSignals();
   const clear1 = document.getElementById("clear-emergency");
   const clear2 = document.getElementById("clear-emergency-2");
@@ -195,7 +281,6 @@
 
   refresh();
   refreshViolations();
-  setInterval(refresh, 1000);
-  setInterval(refreshViolations, 3000);
-  if (el.auditBody) { refreshAudit(); setInterval(refreshAudit, 5000); }
+  if (el.auditBody) refreshAudit();
+  startPolling();
 })();
