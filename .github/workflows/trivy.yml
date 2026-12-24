@@ -1,0 +1,157 @@
+name: Trivy Security Scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy-fs:
+    name: Trivy Filesystem, IaC & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy filesystem, IaC, and secret scan (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,config,secret'
+          severity: 'CRITICAL,HIGH'
+          format: 'table'
+          output: 'trivy-fs-report.txt'
+          exit-code: '0'
+          hide-progress: true
+
+      - name: Run Trivy filesystem, IaC, and secret scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,config,secret'
+          severity: 'CRITICAL,HIGH'
+          format: 'sarif'
+          output: 'trivy-fs-results.sarif'
+          exit-code: '0'
+          hide-progress: true
+
+      - name: Write filesystem scan summary
+        if: always()
+        run: |
+          {
+            echo '## Trivy Filesystem, IaC & Secret Scan (CRITICAL, HIGH)'
+            echo ''
+            if [ -s trivy-fs-report.txt ]; then
+              echo '```text'
+              head -c 60000 trivy-fs-report.txt
+              echo ''
+              echo '```'
+            else
+              echo 'No CRITICAL or HIGH findings detected.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload filesystem SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('trivy-fs-results.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'trivy-fs-results.sarif'
+          category: 'trivy-fs'
+
+      - name: Upload filesystem scan artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-fs-report
+          path: |
+            trivy-fs-report.txt
+            trivy-fs-results.sarif
+          if-no-files-found: warn
+          retention-days: 30
+
+  trivy-image:
+    name: Trivy Container Image Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch production weights
+        run: python scripts/download_models.py --model yolo11m
+
+      - name: Build Docker image
+        run: docker build -t smart-traffic:trivy-scan .
+
+      - name: Run Trivy container image scan (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'smart-traffic:trivy-scan'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'table'
+          output: 'trivy-image-report.txt'
+          exit-code: '0'
+          hide-progress: true
+
+      - name: Run Trivy container image scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'smart-traffic:trivy-scan'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-image-results.sarif'
+          exit-code: '0'
+          hide-progress: true
+
+      - name: Write container image scan summary
+        if: always()
+        run: |
+          {
+            echo '## Trivy Container Image Scan — `smart-traffic:trivy-scan` (CRITICAL, HIGH, fixable)'
+            echo ''
+            if [ -s trivy-image-report.txt ]; then
+              echo '```text'
+              head -c 60000 trivy-image-report.txt
+              echo ''
+              echo '```'
+            else
+              echo 'No fixable CRITICAL or HIGH vulnerabilities detected.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload container image SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('trivy-image-results.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'trivy-image-results.sarif'
+          category: 'trivy-image'
+
+      - name: Upload container image scan artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-image-report
+          path: |
+            trivy-image-report.txt
+            trivy-image-results.sarif
+          if-no-files-found: warn
+          retention-days: 30
