@@ -1,0 +1,6 @@
+# GPU runtime dependencies. Pick the CUDA index that matches the driver on the target host.
+# Default below is CUDA 12.6; see https://pytorch.org/get-started/locally/
+--extra-index-url https://download.pytorch.org/whl/cu126
+-r requirements.in
+torch>=2.2,<3
+torchvision>=0.17,<1

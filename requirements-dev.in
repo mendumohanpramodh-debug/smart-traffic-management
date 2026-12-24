@@ -1,0 +1,2 @@
+# Development and test-only dependencies.
+pytest>=8,<10

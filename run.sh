@@ -11,7 +11,7 @@ fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
 
-python -m pip install --upgrade pip
+# Install locked runtime dependencies only (for tests, also install requirements-dev.txt).
 pip install -r requirements-cpu.txt
 python scripts/download_models.py --model yolo11m
 
