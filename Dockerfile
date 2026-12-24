@@ -33,8 +33,8 @@ USER traffic
 
 EXPOSE 5000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/readyz', timeout=3).status == 200 else 1)"
 
 # A single worker is required: the live capture worker, signal state and rate
 # limiter are in-process.  Scale inference with threads, or move the worker out
