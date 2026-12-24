@@ -99,6 +99,8 @@ class SmartTrafficManagementSystem:
         self.running = False
         self.frame_count = 0
         self.frames_processed = 0
+        self._frame_cond = threading.Condition()
+        self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._unique_tracks: set[int] = set()
         self._stats = {
@@ -447,13 +449,21 @@ class SmartTrafficManagementSystem:
         return dict(self._published.stats)
 
     def set_latest_jpeg(self, jpeg: bytes | None) -> None:
-        with self._publish_lock:
-            current = self._published
-            self._published = PublishedSnapshot(
-                results=current.results,
-                stats=current.stats,
-                frame_jpeg=jpeg,
-            )
+        with self._frame_cond:
+            with self._publish_lock:
+                current = self._published
+                self._published = PublishedSnapshot(
+                    results=current.results,
+                    stats=current.stats,
+                    frame_jpeg=jpeg,
+                )
+            self._frame_seq += 1
+            self._frame_cond.notify_all()
+
+    def wait_for_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, bytes | None]:
+        with self._frame_cond:
+            self._frame_cond.wait_for(lambda: self._frame_seq != last_seq, timeout=timeout)
+            return self._frame_seq, self.latest_frame_jpeg
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait for all queued async persistence writes to finish."""
