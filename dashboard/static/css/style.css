@@ -223,6 +223,7 @@ h2 { font-size: 1.02rem; }
 .btn-block { width: 100%; }
 
 .alert { padding: 10px 12px; border-radius: 9px; margin: 10px 0; font-size: .86rem; }
+.alert-dismissible { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .alert-error { background: rgba(239,68,68,.12); border: 1px solid #7f1d1d; color: #fecaca; }
 .alert-success { background: rgba(34,197,94,.12); border: 1px solid #166534; color: #bbf7d0; }
 
@@ -262,8 +263,44 @@ h2 { font-size: 1.02rem; }
 .login-card .muted { margin: 4px 0 20px; }
 .field { display: block; margin-bottom: 14px; }
 .field span { display: block; font-size: .8rem; color: var(--muted); margin-bottom: 6px; }
-.field input { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: #0b1626; color: var(--text); font-size: .95rem; }
-.field input:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
+.field input,
+.field select { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: #0b1626; color: var(--text); font-size: .95rem; }
+.field input:focus,
+.field select:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 10, 19, .76);
+  backdrop-filter: blur(4px);
+}
+.modal-dialog {
+  width: 100%;
+  max-width: 440px;
+  background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 22px;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.modal-dialog > p { margin: 0 0 16px; }
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
 .login-foot { margin-top: 16px; font-size: .76rem; color: var(--muted); }
 
 .footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 26px 26px; color: var(--muted); font-size: .76rem; border-top: 1px solid var(--line); max-width: 1600px; margin: 0 auto; }

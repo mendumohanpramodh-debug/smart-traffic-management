@@ -28,6 +28,17 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    overrideErrorBanner: document.getElementById("override-error-banner"),
+    overrideErrorText: document.getElementById("override-error-text"),
+    dismissOverrideError: document.getElementById("dismiss-override-error"),
+    overrideBackdrop: document.getElementById("override-dialog-backdrop"),
+    overrideDialog: document.getElementById("override-dialog"),
+    overrideDialogLane: document.getElementById("override-dialog-lane"),
+    overrideForm: document.getElementById("override-dialog-form"),
+    overrideDuration: document.getElementById("override-duration"),
+    overrideReason: document.getElementById("override-reason"),
+    overrideCancel: document.getElementById("override-cancel"),
+    overrideClose: document.getElementById("override-dialog-close"),
     auditBody: document.getElementById("audit-body"),
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
@@ -43,6 +54,8 @@
   let prevConnectionState = null;
   let prevEmergency = null;
   let prevEmergencyLane = null;
+  let pendingOverrideLane = null;
+  let lastOverrideTrigger = null;
 
   function rowsKey(items) {
     if (!items || !items.length) return "0";
@@ -76,7 +89,11 @@
     if (canOperate) {
       signalGrid.querySelectorAll(".override").forEach(function (button) {
         button.addEventListener("click", function () {
-          override(button.dataset.lane);
+          if (el.overrideBackdrop && el.overrideDialog && el.overrideForm) {
+            openOverrideDialog(button.dataset.lane, button);
+          } else {
+            override(button.dataset.lane, 30, "");
+          }
         });
       });
     }
@@ -121,7 +138,16 @@
     if (el.green) el.green.textContent = signals.green_lane || "—";
     if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
     if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
-    if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
+    if (el.bannerText) {
+      if (signals.emergency && signals.emergency_lane) {
+        const rem = signals.emergency_remaining != null
+          ? " (" + Math.ceil(Number(signals.emergency_remaining)) + "s remaining)"
+          : "";
+        el.bannerText.textContent = "Lane " + signals.emergency_lane + " has priority" + rem + ".";
+      } else {
+        el.bannerText.textContent = "";
+      }
+    }
     const isEmergency = Boolean(signals.emergency);
     const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
@@ -183,29 +209,74 @@
     }).join("");
   }
 
-  async function override(lane) {
+  function showOverrideError(message) {
+    if (el.overrideErrorText) el.overrideErrorText.textContent = message;
+    if (el.overrideErrorBanner) el.overrideErrorBanner.classList.remove("hidden");
+    T.announce(message, "assertive", { force: true });
+  }
+
+  function clearOverrideError() {
+    if (el.overrideErrorBanner) el.overrideErrorBanner.classList.add("hidden");
+    if (el.overrideErrorText) el.overrideErrorText.textContent = "";
+  }
+
+  function isOverrideDialogOpen() {
+    return Boolean(el.overrideBackdrop && !el.overrideBackdrop.classList.contains("hidden"));
+  }
+
+  function openOverrideDialog(lane, triggerButton) {
+    if (!el.overrideBackdrop || !el.overrideDialog) return;
+    pendingOverrideLane = lane;
+    lastOverrideTrigger = triggerButton || null;
+    if (el.overrideDialogLane) el.overrideDialogLane.textContent = lane;
+    if (el.overrideDuration) el.overrideDuration.value = "30";
+    if (el.overrideReason) el.overrideReason.value = "";
+    el.overrideBackdrop.classList.remove("hidden");
+    if (el.overrideDuration && typeof el.overrideDuration.focus === "function") {
+      el.overrideDuration.focus();
+    } else if (typeof el.overrideDialog.focus === "function") {
+      el.overrideDialog.focus();
+    }
+  }
+
+  function closeOverrideDialog(restoreFocus) {
+    if (!el.overrideBackdrop) return;
+    el.overrideBackdrop.classList.add("hidden");
+    pendingOverrideLane = null;
+    const trigger = lastOverrideTrigger;
+    lastOverrideTrigger = null;
+    if (restoreFocus !== false && trigger && typeof trigger.focus === "function") {
+      trigger.focus();
+    }
+  }
+
+  async function override(lane, duration, reason) {
+    const dur = Number(duration) || 30;
+    const trimmedReason = typeof reason === "string" ? reason.trim() : "";
+    const payload = { lane: lane, duration: dur };
+    if (trimmedReason) {
+      payload.reason = trimmedReason;
+    }
     try {
       await T.fetchJSON("/api/override", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
+        body: JSON.stringify(payload),
       });
+      clearOverrideError();
       await statsPoller.trigger();
     } catch (err) {
-      const message = "Override failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
-      T.announce(message, "assertive", { force: true });
+      showOverrideError("Override failed: " + err.message);
     }
   }
 
   async function clearEmergency() {
     try {
       await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      clearOverrideError();
       await statsPoller.trigger();
     } catch (err) {
-      const message = "Clear failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
-      T.announce(message, "assertive", { force: true });
+      showOverrideError("Clear failed: " + err.message);
     }
   }
 
@@ -239,7 +310,14 @@
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
       if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
-      updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
+      updateSignals({
+        signals: stats.signal,
+        green_lane: stats.green_lane,
+        phase: stats.phase,
+        emergency: stats.emergency,
+        emergency_lane: stats.emergency_lane,
+        emergency_remaining: stats.emergency_remaining,
+      });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
       if (!isPaused) {
@@ -282,7 +360,9 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") {
+          clearTimeout(timerId);
+        }
         timerId = null;
       }
     }
@@ -290,7 +370,9 @@
     function schedule() {
       clearTimer();
       if (document.hidden || isPaused) return;
-      timerId = setTimeout(tick, intervalMs);
+      if (typeof setTimeout === "function") {
+        timerId = setTimeout(tick, intervalMs);
+      }
     }
 
     async function tick(force) {
@@ -338,6 +420,45 @@
   const clear2 = document.getElementById("clear-emergency-2");
   if (clear1) clear1.addEventListener("click", clearEmergency);
   if (clear2) clear2.addEventListener("click", clearEmergency);
+  if (el.dismissOverrideError) {
+    el.dismissOverrideError.addEventListener("click", clearOverrideError);
+  }
+  if (el.overrideCancel) {
+    el.overrideCancel.addEventListener("click", function () {
+      closeOverrideDialog(true);
+    });
+  }
+  if (el.overrideClose) {
+    el.overrideClose.addEventListener("click", function () {
+      closeOverrideDialog(true);
+    });
+  }
+  if (el.overrideBackdrop) {
+    el.overrideBackdrop.addEventListener("click", function (event) {
+      if (event.target === el.overrideBackdrop) {
+        closeOverrideDialog(true);
+      }
+    });
+  }
+  if (el.overrideForm) {
+    el.overrideForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!pendingOverrideLane) return;
+      const lane = pendingOverrideLane;
+      const duration = el.overrideDuration ? Number(el.overrideDuration.value) : 30;
+      const reason = el.overrideReason ? el.overrideReason.value : "";
+      closeOverrideDialog(true);
+      override(lane, duration, reason);
+    });
+  }
+  if (el.overrideBackdrop && typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && isOverrideDialogOpen()) {
+        event.preventDefault();
+        closeOverrideDialog(true);
+      }
+    });
+  }
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
@@ -393,13 +514,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();
