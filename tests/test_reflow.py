@@ -112,7 +112,7 @@ def test_dashboard_reflow_at_320px(app):
                             rowWidth: row.getBoundingClientRect().width,
                             rowScrollWidth: row.scrollWidth,
                             rowClientWidth: row.clientWidth,
-                            trackWidth: row.querySelector('.density-track').getBoundingClientRect().width,
+                            trackWidth: row.querySelector('.density-meter').getBoundingClientRect().width,
                         }));
                         const topbar = document.querySelector('.topbar').getBoundingClientRect();
                         const statusbar = document.querySelector('.statusbar').getBoundingClientRect();

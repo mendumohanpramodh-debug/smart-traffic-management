@@ -90,6 +90,16 @@ def test_writes_are_visible_from_a_second_connection(tmp_path):
     assert time.monotonic() - started < 1.0
 
 
+def test_violation_count_filters_by_window(tmp_path):
+    db = Database(tmp_path / "traffic.db")
+    db.log_violation("RED_LIGHT", lane_id="north")
+    old_id = db.log_violation("FOOTPATH", lane_id="west")
+    with db._connect() as conn:
+        conn.execute("UPDATE violations SET ts=? WHERE id=?", ("2000-01-01T00:00:00+00:00", old_id))
+    assert db.violation_count(hours=24) == 1
+    assert db.violation_count(hours=24) == db.summary(hours=24)["violations"]
+
+
 def test_session_lifecycle_revocation_and_purge(tmp_path):
     db = Database(tmp_path / "traffic.db")
     db.create_user("alice", "hash", "operator")
