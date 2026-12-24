@@ -13,6 +13,8 @@ Security model
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import os
 import secrets
@@ -20,7 +22,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -66,6 +68,91 @@ logger = logging.getLogger("traffic.web")
 
 ALLOWED_VIDEO = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 VERSION = "2.0.0"
+HISTORY_PRESETS: dict[str, tuple[int, int]] = {
+    "1h": (3600, 60),
+    "6h": (6 * 3600, 300),
+    "24h": (24 * 3600, 900),
+    "7d": (7 * 86400, 3600),
+}
+MAX_CUSTOM_RANGE_SECONDS = 366 * 86400
+MAX_EXPORT_ROWS = 100_000
+
+
+def _parse_utc_timestamp(raw: str) -> datetime:
+    text = raw.strip()
+    if not text or ("T" not in text and " " not in text):
+        raise ValueError("invalid ISO-8601 UTC timestamp")
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _bucket_for_span(span_seconds: float) -> int:
+    if span_seconds <= 3600:
+        return 60
+    if span_seconds <= 6 * 3600:
+        return 300
+    if span_seconds <= 24 * 3600:
+        return 900
+    if span_seconds <= 7 * 86400:
+        return 3600
+    if span_seconds <= 30 * 86400:
+        return 21600
+    return 86400
+
+
+def _parse_time_range(args, *, default_range: str = "24h") -> tuple[str, str, str, int]:
+    start_raw = args.get("start")
+    end_raw = args.get("end")
+    if start_raw is not None or end_raw is not None:
+        if not (start_raw and start_raw.strip()) or not (end_raw and end_raw.strip()):
+            raise ValueError("both start and end UTC timestamps are required for custom ranges")
+        try:
+            start_dt = _parse_utc_timestamp(start_raw)
+            end_dt = _parse_utc_timestamp(end_raw)
+        except ValueError as exc:
+            raise ValueError("invalid ISO-8601 UTC timestamp for start or end") from exc
+        if start_dt >= end_dt:
+            raise ValueError("start timestamp must be earlier than end timestamp")
+        span = (end_dt - start_dt).total_seconds()
+        if span > MAX_CUSTOM_RANGE_SECONDS:
+            raise ValueError("custom time range cannot exceed 366 days")
+        return (
+            "custom",
+            start_dt.isoformat(timespec="seconds"),
+            end_dt.isoformat(timespec="seconds"),
+            _bucket_for_span(span),
+        )
+
+    range_key = args.get("range") if "range" in args else default_range
+    if range_key not in HISTORY_PRESETS:
+        raise ValueError(f"invalid range {range_key!r}; expected one of: 1h, 6h, 24h, 7d")
+    span_seconds, bucket_seconds = HISTORY_PRESETS[range_key]
+    end_dt = datetime.now(timezone.utc)
+    start_dt = end_dt - timedelta(seconds=span_seconds)
+    return (
+        range_key,
+        start_dt.isoformat(timespec="seconds"),
+        end_dt.isoformat(timespec="seconds"),
+        bucket_seconds,
+    )
+
+
+def _csv_safe(value) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    if text and (text[0] in ("=", "+", "-", "@", "\t", "\r") or text.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _export_filename(prefix: str, range_label: str, ext: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{prefix}-{range_label}-{stamp}.{ext}"
 
 
 def _safe_next(target: str | None) -> str | None:
@@ -517,6 +604,20 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def _is_compact() -> bool:
         return request.args.get("compact", "").strip().lower() in ("1", "true", "yes")
 
+    def _is_download() -> bool:
+        return request.args.get("download", "").strip().lower() in ("1", "true", "yes")
+
+    def _parse_limit(raw_limit: str | None, *, default: int, max_value: int) -> int:
+        if raw_limit is None or raw_limit == "":
+            return default
+        try:
+            value = int(raw_limit)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("limit must be an integer") from exc
+        if value < 1:
+            raise ValueError("limit must be at least 1")
+        return min(value, max_value)
+
     @app.route("/api/stats")
     @api_auth
     def api_stats():
@@ -525,7 +626,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         stats = system.stats()
         signals = results.get("signals", system.signal_controller.get_signal_status())
         db_info = (
-            {"window_hours": 24, "violations": system.db.violation_count(24)}
+            system.db.event_counts(24)
             if _is_compact()
             else system.db.summary()
         )
@@ -574,11 +675,148 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/signals")
     @api_auth
     def api_signals():
-        return jsonify(
-            {
+        has_range_filter = any(k in request.args for k in ("range", "start", "end"))
+        try:
+            limit = _parse_limit(
+                request.args.get("limit"),
+                default=50 if has_range_filter else 25,
+                max_value=500,
+            )
+            if has_range_filter:
+                range_label, start_iso, end_iso, _ = _parse_time_range(request.args)
+            else:
+                range_label = "recent"
+                start_iso = end_iso = None
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        if has_range_filter and start_iso is not None and end_iso is not None:
+            recent, total = system.db.signal_events_in_range(start_iso, end_iso, limit=limit)
+            payload = {
                 "signals": system.signal_controller.get_signal_status(),
-                "recent": system.db.recent_signals(25),
+                "recent": recent,
+                "range": range_label,
+                "start": start_iso,
+                "end": end_iso,
+                "total": total,
             }
+        else:
+            payload = {
+                "signals": system.signal_controller.get_signal_status(),
+                "recent": system.db.recent_signals(limit),
+            }
+
+        response = jsonify(payload)
+        if _is_download():
+            filename = _export_filename("signal-events", range_label, "json")
+            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+    @app.route("/api/metrics/history")
+    @api_auth
+    def api_metrics_history():
+        try:
+            range_label, start_iso, end_iso, bucket_seconds = _parse_time_range(request.args)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        history = system.db.lane_metrics_history(
+            start_iso,
+            end_iso,
+            bucket_seconds,
+            lanes=list(system.signal_controller.lanes),
+        )
+        payload = {
+            "range": range_label,
+            "start": start_iso,
+            "end": end_iso,
+            "bucket_seconds": bucket_seconds,
+            **history,
+        }
+        response = jsonify(payload)
+        if _is_download():
+            filename = _export_filename("lane-metrics", range_label, "json")
+            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+    @app.route("/api/metrics/export.csv")
+    @api_auth
+    def api_metrics_export_csv():
+        try:
+            range_label, start_iso, end_iso, _ = _parse_time_range(request.args)
+            max_rows = _parse_limit(request.args.get("limit"), default=MAX_EXPORT_ROWS, max_value=MAX_EXPORT_ROWS)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        filename = _export_filename("lane-metrics", range_label, "csv")
+
+        def generate():
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["ts", "lane_id", "vehicle_count", "density_level"])
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+            for ts, lane_id, vehicle_count, density_level in system.db.iter_lane_metrics(
+                start_iso, end_iso, max_rows=max_rows
+            ):
+                writer.writerow(
+                    [
+                        _csv_safe(ts),
+                        _csv_safe(lane_id),
+                        "" if vehicle_count is None else vehicle_count,
+                        _csv_safe(density_level),
+                    ]
+                )
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+
+        return Response(
+            generate(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.route("/api/signals/export.csv")
+    @api_auth
+    def api_signals_export_csv():
+        try:
+            range_label, start_iso, end_iso, _ = _parse_time_range(request.args)
+            max_rows = _parse_limit(request.args.get("limit"), default=MAX_EXPORT_ROWS, max_value=MAX_EXPORT_ROWS)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        filename = _export_filename("signal-events", range_label, "csv")
+
+        def generate():
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["ts", "lane_id", "previous_state", "new_state", "reason", "duration"])
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+            for ts, lane_id, previous_state, new_state, reason, duration in system.db.iter_signal_events(
+                start_iso, end_iso, max_rows=max_rows
+            ):
+                writer.writerow(
+                    [
+                        _csv_safe(ts),
+                        _csv_safe(lane_id),
+                        _csv_safe(previous_state),
+                        _csv_safe(new_state),
+                        _csv_safe(reason),
+                        "" if duration is None else duration,
+                    ]
+                )
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+
+        return Response(
+            generate(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     @app.route("/api/audit")

@@ -87,6 +87,89 @@
     <div id="density-bars" class="density-bars"></div>
   </article>
 
+  <article class="panel panel-history" id="history-panel" data-lanes='{{ lanes|tojson }}'>
+    <header class="panel-head history-head">
+      <div class="history-title-wrap">
+        <h2>Historical analytics</h2>
+        <span id="history-range-badge" class="badge">24h</span>
+      </div>
+      <div class="history-controls">
+        <div class="range-group" role="group" aria-label="Historical time range">
+          <button class="btn btn-small btn-ghost history-range-btn" type="button" data-range="1h" aria-pressed="false">1h</button>
+          <button class="btn btn-small btn-ghost history-range-btn" type="button" data-range="6h" aria-pressed="false">6h</button>
+          <button class="btn btn-small btn-ghost history-range-btn" type="button" data-range="24h" aria-pressed="true">24h</button>
+          <button class="btn btn-small btn-ghost history-range-btn" type="button" data-range="7d" aria-pressed="false">7d</button>
+        </div>
+        <div class="export-group" role="group" aria-label="Export historical data">
+          <a id="export-metrics-csv" class="btn btn-small btn-ghost" href="/api/metrics/export.csv?range=24h" download aria-label="Download lane metrics as CSV">Metrics CSV</a>
+          <a id="export-metrics-json" class="btn btn-small btn-ghost" href="/api/metrics/history?range=24h&amp;download=1" download aria-label="Download lane metrics as JSON">Metrics JSON</a>
+          <a id="export-signals-csv" class="btn btn-small btn-ghost" href="/api/signals/export.csv?range=24h" download aria-label="Download signal transitions as CSV">Signals CSV</a>
+          <a id="export-signals-json" class="btn btn-small btn-ghost" href="/api/signals?range=24h&amp;download=1" download aria-label="Download signal transitions as JSON">Signals JSON</a>
+        </div>
+      </div>
+    </header>
+
+    <div id="history-summary" class="history-summary" aria-label="Peak hour summary">
+      <div class="kpi">
+        <span class="kpi-label">Peak hour</span>
+        <strong id="history-peak-hour">—</strong>
+        <span id="history-peak-detail" class="muted small">No samples yet</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Busiest lane</span>
+        <strong id="history-busiest-lane">—</strong>
+        <span id="history-busiest-detail" class="muted small">—</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Avg intersection volume</span>
+        <strong id="history-avg-volume">0</strong>
+        <span id="history-samples-detail" class="muted small">0 samples</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Signal transitions</span>
+        <strong id="history-signal-total">0</strong>
+        <span id="history-window-detail" class="muted small">Last 24h</span>
+      </div>
+    </div>
+
+    <div id="history-lane-cards" class="history-lane-cards" aria-label="Per-lane historical averages"></div>
+
+    <div class="history-chart-section">
+      <div class="history-chart-head">
+        <h3>Lane volume trend</h3>
+        <div id="history-legend" class="legend history-legend" aria-label="Lane chart legend"></div>
+      </div>
+      <div id="history-chart" class="history-chart">
+        <p class="muted small history-empty">Loading historical trend…</p>
+      </div>
+    </div>
+
+    <div class="history-signals-section">
+      <div class="history-chart-head">
+        <h3>Signal transition history</h3>
+        <span id="history-signals-count" class="badge">0</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <caption class="sr-only">Signal transition history for selected time range</caption>
+          <thead>
+            <tr>
+              <th scope="col">Timestamp</th>
+              <th scope="col">Lane</th>
+              <th scope="col">Previous state</th>
+              <th scope="col">New state</th>
+              <th scope="col">Reason</th>
+              <th scope="col">Duration</th>
+            </tr>
+          </thead>
+          <tbody id="signals-history-body">
+            <tr><td colspan="6" class="muted">No signal transitions recorded in this time range.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </article>
+
   <article class="panel panel-violations">
     <header class="panel-head">
       <h2>Recent violations</h2>
@@ -126,4 +209,7 @@
   {% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script src="{{ url_for('static', filename='js/history.js') }}"></script>
+{% endblock %}
