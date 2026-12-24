@@ -186,6 +186,155 @@ def test_footpath_region_violation(tmp_path):
     assert result["counts"]["footpath"] == 1
 
 
+def test_violation_detector_caches_prepared_footpath_polygons_and_rebuilds_on_resize(tmp_path, monkeypatch):
+    from shapely.prepared import PreparedGeometry
+
+    import detection.violations as violations_mod
+
+    config = detector_config()
+    config["footpath_regions"] = {
+        "west_walk": [[0, 0], [0.4, 0], [0.4, 1], [0, 1]],
+        "east_walk": [[0.6, 0], [1, 0], [1, 1], [0.6, 1]],
+    }
+    detector = ViolationDetector(config, snapshot_dir=tmp_path)
+
+    poly_calls = 0
+    orig_polygon = detector._polygon
+
+    def counting_polygon(region, width, height):
+        nonlocal poly_calls
+        poly_calls += 1
+        return orig_polygon(region, width, height)
+
+    monkeypatch.setattr(detector, "_polygon", counting_polygon)
+
+    point_calls = 0
+    orig_point = violations_mod.Point
+
+    def counting_point(*args, **kwargs):
+        nonlocal point_calls
+        point_calls += 1
+        return orig_point(*args, **kwargs)
+
+    monkeypatch.setattr(violations_mod, "Point", counting_point)
+
+    tracker = SimpleTracker(iou_threshold=0.3, max_age=5)
+    tracks = tracker.update([det([10, 10, 30, 30]), det([70, 10, 90, 30])])
+    frame_100 = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    first = detector.analyze(frame_100, tracks, {"south": "GREEN"}, now=100.0)
+    assert first["counts"]["footpath"] == 2
+    # Built once per region for (100, 100), not once per (track x region).
+    assert poly_calls == 2
+    # Point constructed once per track, not once per (track x region).
+    assert point_calls == 2
+    assert isinstance(detector._poly_cache[("west_walk", 100, 100)], PreparedGeometry)
+    assert isinstance(detector._poly_cache[("east_walk", 100, 100)], PreparedGeometry)
+
+    # Subsequent frame of the same dimensions reuses cached prepared polygons.
+    detector.analyze(frame_100, tracks, {"south": "GREEN"}, now=101.0)
+    assert poly_calls == 2
+    assert point_calls == 4
+
+    # Frame resize rebuilds scaled prepared polygons once per region for the new dimensions.
+    frame_200 = np.zeros((150, 200, 3), dtype=np.uint8)
+    detector.analyze(frame_200, tracks, {"south": "GREEN"}, now=102.0)
+    assert poly_calls == 4
+    assert isinstance(detector._poly_cache[("west_walk", 200, 150)], PreparedGeometry)
+    assert isinstance(detector._poly_cache[("east_walk", 200, 150)], PreparedGeometry)
+
+    # Calling _polygon directly still returns a raw Polygon.
+    from shapely.geometry import Polygon
+
+    raw = orig_polygon(config["footpath_regions"]["west_walk"], 100, 100)
+    assert isinstance(raw, Polygon)
+
+
+def test_violation_detector_skips_invalid_footpath_regions_and_caches_none(tmp_path, monkeypatch):
+    import detection.violations as violations_mod
+
+    config = detector_config()
+    config["footpath_regions"] = {
+        "empty": [],
+        "degenerate": [[0, 0], [1, 1]],
+    }
+    detector = ViolationDetector(config, snapshot_dir=tmp_path)
+
+    poly_calls = 0
+    orig_polygon = detector._polygon
+
+    def counting_polygon(region, width, height):
+        nonlocal poly_calls
+        poly_calls += 1
+        return orig_polygon(region, width, height)
+
+    monkeypatch.setattr(detector, "_polygon", counting_polygon)
+
+    point_calls = 0
+    orig_point = violations_mod.Point
+
+    def counting_point(*args, **kwargs):
+        nonlocal point_calls
+        point_calls += 1
+        return orig_point(*args, **kwargs)
+
+    monkeypatch.setattr(violations_mod, "Point", counting_point)
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    tracks = _crossing_tracker()
+
+    res1 = detector.analyze(frame, tracks, {"south": "GREEN"}, now=100.0)
+    res2 = detector.analyze(frame, tracks, {"south": "GREEN"}, now=101.0)
+    assert res1["counts"]["footpath"] == 0
+    assert res2["counts"]["footpath"] == 0
+    # Each invalid region is evaluated once and cached as None.
+    assert poly_calls == 2
+    assert detector._poly_cache[("empty", 100, 100)] is None
+    assert detector._poly_cache[("degenerate", 100, 100)] is None
+    # No valid footpath polygons exist, so Point is never constructed.
+    assert point_calls == 0
+
+
+def test_traffic_density_caches_prepared_lane_polygons(monkeypatch):
+    from shapely.prepared import PreparedGeometry
+
+    import detection.traffic_density as density_mod
+
+    density = TrafficDensityDetector(detector_config())
+
+    polygon_calls = 0
+    orig_polygon = density_mod.Polygon
+
+    def counting_polygon(*args, **kwargs):
+        nonlocal polygon_calls
+        polygon_calls += 1
+        return orig_polygon(*args, **kwargs)
+
+    monkeypatch.setattr(density_mod, "Polygon", counting_polygon)
+
+    frame_100 = np.zeros((100, 100, 3), dtype=np.uint8)
+    detections = [det([10, 10, 30, 40]), det([70, 70, 90, 90])]
+
+    density.process_frame(frame_100, detections)
+    assert polygon_calls == len(QUADRANTS)
+    for lane in QUADRANTS:
+        assert isinstance(density._poly_cache[(lane, 100, 100)], PreparedGeometry)
+
+    # Repeated process_frame and lane_for_point calls reuse the cached prepared polygons.
+    density.process_frame(frame_100, detections)
+    assert density.lane_for_point((20, 40), 100, 100) == "north"
+    assert density.lane_for_point((80, 90), 100, 100) == "south"
+    assert density.lane_for_point((50, 50), 100, 100) is None
+    assert polygon_calls == len(QUADRANTS)
+
+    # Resized frame builds prepared polygons once for the new dimensions.
+    frame_200 = np.zeros((200, 200, 3), dtype=np.uint8)
+    density.process_frame(frame_200, detections)
+    assert polygon_calls == len(QUADRANTS) * 2
+    for lane in QUADRANTS:
+        assert isinstance(density._poly_cache[(lane, 200, 200)], PreparedGeometry)
+
+
 def test_draw_detections_matches_reference_for_non_overlapping_lanes():
     import cv2
     from detection.traffic_density import DENSITY_COLORS
@@ -315,4 +464,3 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert hd_pts is not None
         assert hd_pts is not first_pts
         assert not np.array_equal(hd_pts, first_pts)
-
