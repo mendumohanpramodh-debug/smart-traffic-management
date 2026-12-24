@@ -48,6 +48,7 @@
 
   function buildSignals() {
     if (!signalGrid) return;
+    const overrideLabel = "Priority 30s";
     signalGrid.innerHTML = "";
     lanes.forEach(function (lane) {
       const card = document.createElement("div");
@@ -57,7 +58,7 @@
         '<span class="signal-state RED">RED</span></div>' +
         '<div class="signal-timer">--</div>' +
         '<div class="signal-meta"><span class="demand">0 waiting</span><span class="phase">--</span></div>' +
-        (canOperate ? '<button class="btn btn-small btn-ghost override" type="button" data-lane="' + T.esc(lane) + '">Priority 30s</button>' : "");
+        (canOperate ? '<button class="btn btn-small btn-ghost override" type="button" data-lane="' + T.esc(lane) + '" aria-label="' + overrideLabel + ' for ' + T.esc(lane) + ' lane">' + overrideLabel + '</button>' : "");
       signalGrid.appendChild(card);
       cards[lane] = {
         card: card,
