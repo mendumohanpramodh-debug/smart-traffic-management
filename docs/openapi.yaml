@@ -1,0 +1,1119 @@
+openapi: "3.0.3"
+info:
+  title: Smart Traffic Management API
+  version: "2.0.0"
+  description: |
+    HTTP API for the Smart Traffic Management dashboard and video analytics pipeline.
+
+    ### Authentication
+    Two authentication mechanisms are supported:
+    - **Session cookie (`cookieAuth`)**: Obtain a session cookie via `POST /login`.
+      State-changing requests from browser sessions must also include a valid CSRF token
+      in the `X-CSRF-Token` header or `csrf_token` form field.
+    - **Machine API key (`apiKeyAuth`)**: Pass the configured key in the `X-API-Key` header
+      for read-only telemetry and metrics endpoints.
+
+    ### Roles
+    Session users are assigned one of three hierarchical roles: `viewer < operator < admin`.
+servers:
+  - url: /
+    description: Current server
+  - url: http://127.0.0.1:5000
+    description: Local development server
+
+tags:
+  - name: Operations
+    description: Health probes and Prometheus metrics
+  - name: Monitoring
+    description: Live traffic status, statistics, violations, signals, and video streams
+  - name: Signal Control
+    description: Operator signal priority overrides
+  - name: Video Analysis
+    description: Asynchronous video upload processing and annotated output retrieval
+  - name: Administration
+    description: Audit log, user management, and data retention
+  - name: Documentation
+    description: OpenAPI specification and local interactive API reference
+
+paths:
+  /healthz:
+    get:
+      tags: [Operations]
+      summary: Liveness probe
+      description: Returns process liveness status and application version. Always public.
+      operationId: getHealthz
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /readyz:
+    get:
+      tags: [Operations]
+      summary: Readiness probe
+      description: Verifies detector availability, live worker state, and SQLite connectivity. Always public.
+      operationId: getReadyz
+      security: []
+      responses:
+        "200":
+          description: Service is ready to handle traffic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: One or more dependencies are not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+
+  /metrics:
+    get:
+      tags: [Operations]
+      summary: Prometheus metrics
+      description: Returns runtime gauges and counters in Prometheus text exposition format.
+      operationId: getMetrics
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      responses:
+        "200":
+          description: Prometheus metrics payload
+          content:
+            text/plain; version=0.0.4:
+              schema:
+                type: string
+                example: |
+                  # HELP traffic_vehicles_current Vehicles in the current frame
+                  # TYPE traffic_vehicles_current gauge
+                  traffic_vehicles_current 4
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/status:
+    get:
+      tags: [Monitoring]
+      summary: System and worker status
+      description: Returns overall runtime state, worker diagnostics, detector metadata, current signal status, and aggregate stats.
+      operationId: getApiStatus
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      responses:
+        "200":
+          description: Current system status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/stats:
+    get:
+      tags: [Monitoring]
+      summary: Live traffic statistics
+      description: Returns current frame vehicle counts, per-lane density levels, signal state, FPS, detector/worker info, and 24-hour DB summary.
+      operationId: getApiStats
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: compact
+          in: query
+          required: false
+          description: Set to `1`, `true`, or `yes` to skip full DB aggregation and return a lightweight 24-hour violation count.
+          schema:
+            type: string
+            enum: ["1", "true", "yes", "0", "false"]
+      responses:
+        "200":
+          description: Live traffic statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/violations:
+    get:
+      tags: [Monitoring]
+      summary: Current and recent traffic violations
+      description: Returns active frame violation counts, emergency vehicle state, recent persisted violations, and 24-hour totals.
+      operationId: getApiViolations
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: compact
+          in: query
+          required: false
+          description: Set to `1`, `true`, or `yes` to return only the `recent` violations list.
+          schema:
+            type: string
+            enum: ["1", "true", "yes", "0", "false"]
+      responses:
+        "200":
+          description: Violations snapshot and recent history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViolationsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/signals:
+    get:
+      tags: [Monitoring]
+      summary: Signal state and recent transitions
+      description: Returns the current adaptive signal controller state and the 25 most recent signal phase change events.
+      operationId: getApiSignals
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      responses:
+        "200":
+          description: Signal state and recent events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /snapshot.jpg:
+    get:
+      tags: [Monitoring]
+      summary: Latest annotated JPEG frame
+      description: Returns the most recently processed video frame encoded as JPEG. Requires `viewer` role or higher.
+      operationId: getSnapshot
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Latest JPEG frame
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: No frame available yet
+
+  /stream:
+    get:
+      tags: [Monitoring]
+      summary: Live MJPEG video stream
+      description: Streams annotated frames as `multipart/x-mixed-replace`. Concurrent clients are capped by `processing.max_stream_clients`. Requires `viewer` role or higher.
+      operationId: getStream
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Continuous MJPEG stream
+          content:
+            multipart/x-mixed-replace; boundary=frame:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: Maximum concurrent stream clients reached
+          headers:
+            Retry-After:
+              description: Suggested wait time in seconds
+              schema:
+                type: integer
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/override:
+    post:
+      tags: [Signal Control]
+      summary: Force green signal on a lane
+      description: Forces the specified lane to GREEN for 5–300 seconds (clamped). Requires `operator` role and a valid CSRF token (`X-CSRF-Token` header or `csrf_token` form field).
+      operationId: postSignalOverride
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OverrideRequest"
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/OverrideRequest"
+      responses:
+        "200":
+          description: Override applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverrideResponse"
+        "400":
+          description: Invalid duration or unknown lane
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LaneErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/override/clear:
+    post:
+      tags: [Signal Control]
+      summary: Clear active signal override
+      description: Clears any active emergency or operator signal override and returns control to adaptive scheduling. Requires `operator` role and a valid CSRF token.
+      operationId: postSignalOverrideClear
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      responses:
+        "200":
+          description: Override cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverrideClearResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /upload:
+    post:
+      tags: [Video Analysis]
+      summary: Upload a video for background analysis
+      description: |
+        Accepts a video file (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm`), probes readability with OpenCV,
+        and queues an asynchronous background job. Rate limited to 10 uploads/hour per IP.
+        Requires `operator` role and a valid CSRF token.
+      operationId: postUploadVideo
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video:
+                  type: string
+                  format: binary
+                  description: Video file to analyze
+                csrf_token:
+                  type: string
+                  description: Optional CSRF token when not provided in `X-CSRF-Token` header
+      responses:
+        "202":
+          description: Video accepted and analysis job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadQueuedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Uploaded file exceeds configured size limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Upload rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/jobs/{job_id}:
+    get:
+      tags: [Video Analysis]
+      summary: Poll video analysis job status
+      description: Returns current status and results for an uploaded video analysis job. Requires `operator` role.
+      operationId: getJobStatus
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Unique job identifier returned by `POST /upload`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job status record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /output/{name}:
+    get:
+      tags: [Video Analysis]
+      summary: Download annotated output video
+      description: Serves a processed annotated video produced by a completed upload job. Path traversal is rejected. Requires `operator` role.
+      operationId: getOutputVideo
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: Output filename within the configured output directory
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Annotated MP4 video
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/audit:
+    get:
+      tags: [Administration]
+      summary: List recent audit log entries
+      description: Returns recent security and operational audit records. Requires `admin` role.
+      operationId: getApiAudit
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of records to return (clamped to 1–100, default 100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+      responses:
+        "200":
+          description: Recent audit entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/users:
+    get:
+      tags: [Administration]
+      summary: List users
+      description: Returns all registered user accounts (excluding password hashes). Requires `admin` role.
+      operationId: getApiUsers
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: List of user accounts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsersListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Administration]
+      summary: Create a user account
+      description: Creates a new user with a PBKDF2-SHA256 hashed password (minimum 10 characters). Requires `admin` role and CSRF token.
+      operationId: postApiUsers
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateUserResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Username already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/purge:
+    post:
+      tags: [Administration]
+      summary: Purge old database records
+      description: Deletes violations, signal events, lane metrics, and audit entries older than `days` (1–3650), plus expired sessions. Requires `admin` role and CSRF token.
+      operationId: postApiPurge
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PurgeRequest"
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PurgeRequest"
+      responses:
+        "200":
+          description: Records purged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurgeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/openapi.yaml:
+    get:
+      tags: [Documentation]
+      summary: OpenAPI 3.0.3 specification
+      description: Serves this OpenAPI 3.0.3 YAML document. Requires authentication by default, or public when `TRAFFIC_DOCS_PUBLIC=1`.
+      operationId: getOpenApiSpec
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      responses:
+        "200":
+          description: OpenAPI 3.0.3 YAML specification
+          content:
+            application/yaml:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/docs:
+    get:
+      tags: [Documentation]
+      summary: Local interactive API documentation
+      description: Serves a zero-CDN, CSP-compliant HTML API reference generated from `docs/openapi.yaml`. Requires authentication by default, or public when `TRAFFIC_DOCS_PUBLIC=1`.
+      operationId: getApiDocs
+      security:
+        - cookieAuth: []
+        - apiKeyAuth: []
+      responses:
+        "200":
+          description: HTML API documentation page
+          content:
+            text/html:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Session cookie issued by `POST /login` (HttpOnly, SameSite=Lax).
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Machine API key configured via `TRAFFIC_API_KEY` or `security.api_key`.
+
+  parameters:
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: Signed CSRF token from `<meta name="csrf-token">` (required for cookie-authenticated mutations unless supplied via `csrf_token` form field).
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters or payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Authentication required or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient role or missing/invalid CSRF token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/RoleErrorResponse"
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: authentication required
+
+    RoleErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: insufficient role
+        required:
+          type: string
+          enum: [viewer, operator, admin]
+
+    LaneErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: "unknown lane 'center'"
+        lanes:
+          type: array
+          items:
+            type: string
+          example: [north, east, south, west]
+
+    HealthResponse:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+          example: "2.0.0"
+
+    ReadyResponse:
+      type: object
+      required: [status, detector, worker, database]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        detector:
+          type: boolean
+        worker:
+          type: boolean
+        database:
+          type: boolean
+
+    DetectorInfo:
+      type: object
+      properties:
+        available:
+          type: boolean
+        name:
+          type: string
+          nullable: true
+          example: yolo11m.pt
+        device:
+          type: string
+          example: cpu
+      additionalProperties: true
+
+    WorkerStatus:
+      type: object
+      properties:
+        running:
+          type: boolean
+        source:
+          type: string
+          description: Redacted camera or video source label
+        frames_read:
+          type: integer
+        frames_processed:
+          type: integer
+        last_frame_age_seconds:
+          type: number
+          nullable: true
+        last_error:
+          type: string
+        uptime_seconds:
+          type: number
+
+    LaneSignal:
+      type: object
+      properties:
+        state:
+          type: string
+          enum: [RED, YELLOW, GREEN]
+        remaining:
+          type: number
+        demand:
+          type: integer
+
+    SignalStatus:
+      type: object
+      properties:
+        signals:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/LaneSignal"
+        phase:
+          type: string
+          nullable: true
+        green_lane:
+          type: string
+          nullable: true
+        emergency:
+          type: boolean
+
+    SystemStats:
+      type: object
+      properties:
+        current_vehicles:
+          type: integer
+        unique_vehicles:
+          type: integer
+        total_vehicles_detected:
+          type: integer
+        total_violations:
+          type: integer
+        signal_changes:
+          type: integer
+        fps:
+          type: number
+      additionalProperties: true
+
+    StatusResponse:
+      type: object
+      required: [status, version, worker, detector, signals, stats]
+      properties:
+        status:
+          type: string
+          enum: [running, idle]
+        version:
+          type: string
+        worker:
+          $ref: "#/components/schemas/WorkerStatus"
+        detector:
+          $ref: "#/components/schemas/DetectorInfo"
+        signals:
+          $ref: "#/components/schemas/SignalStatus"
+        stats:
+          $ref: "#/components/schemas/SystemStats"
+
+    DbSummary:
+      type: object
+      properties:
+        window_hours:
+          type: integer
+          example: 24
+        violations:
+          type: integer
+        signal_changes:
+          type: integer
+        uploads:
+          type: integer
+        violations_by_type:
+          type: object
+          additionalProperties:
+            type: integer
+        average_lane_counts:
+          type: object
+          additionalProperties:
+            type: number
+
+    LaneDensity:
+      type: object
+      properties:
+        vehicle_count:
+          type: integer
+        level:
+          type: string
+          enum: [CLEAR, LIGHT, MODERATE, HEAVY, CONGESTED]
+      additionalProperties: true
+
+    StatsResponse:
+      type: object
+      properties:
+        vehicles_current_frame:
+          type: integer
+        vehicles_total:
+          type: integer
+        vehicles_detected_total:
+          type: integer
+        lane_counts:
+          type: object
+          additionalProperties:
+            type: integer
+        density_levels:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/LaneDensity"
+        signal:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/LaneSignal"
+        phase:
+          type: string
+          nullable: true
+        green_lane:
+          type: string
+          nullable: true
+        emergency:
+          type: boolean
+        fps:
+          type: number
+        violations:
+          type: integer
+        signal_changes:
+          type: integer
+        detector:
+          $ref: "#/components/schemas/DetectorInfo"
+        worker:
+          $ref: "#/components/schemas/WorkerStatus"
+        db:
+          $ref: "#/components/schemas/DbSummary"
+        updated_at:
+          type: number
+          nullable: true
+
+    ViolationRecord:
+      type: object
+      properties:
+        id:
+          type: integer
+        ts:
+          type: string
+          format: date-time
+        lane_id:
+          type: string
+          nullable: true
+        type:
+          type: string
+          example: RED_LIGHT
+        vehicle_class:
+          type: string
+          nullable: true
+        confidence:
+          type: number
+          nullable: true
+        snapshot:
+          type: string
+          nullable: true
+
+    ViolationsResponse:
+      type: object
+      properties:
+        helmet:
+          type: integer
+        red_light:
+          type: integer
+        footpath:
+          type: integer
+        emergency:
+          type: integer
+        emergency_status:
+          type: string
+        current:
+          type: object
+          additionalProperties: true
+        recent:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViolationRecord"
+        totals:
+          $ref: "#/components/schemas/DbSummary"
+
+    SignalEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+        ts:
+          type: string
+          format: date-time
+        lane_id:
+          type: string
+        previous_state:
+          type: string
+          nullable: true
+        new_state:
+          type: string
+        reason:
+          type: string
+          nullable: true
+        duration:
+          type: number
+          nullable: true
+
+    SignalsResponse:
+      type: object
+      required: [signals, recent]
+      properties:
+        signals:
+          $ref: "#/components/schemas/SignalStatus"
+        recent:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignalEvent"
+
+    OverrideRequest:
+      type: object
+      required: [lane]
+      properties:
+        lane:
+          type: string
+          example: north
+        duration:
+          type: number
+          minimum: 5
+          maximum: 300
+          default: 30
+        reason:
+          type: string
+          example: incident 42
+
+    OverrideResponse:
+      type: object
+      required: [status, lane, duration, signals]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        lane:
+          type: string
+        duration:
+          type: number
+        signals:
+          $ref: "#/components/schemas/SignalStatus"
+
+    OverrideClearResponse:
+      type: object
+      required: [status, signals]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        signals:
+          $ref: "#/components/schemas/SignalStatus"
+
+    UploadQueuedResponse:
+      type: object
+      required: [status, job_id, poll]
+      properties:
+        status:
+          type: string
+          enum: [queued]
+        job_id:
+          type: string
+        poll:
+          type: string
+          example: /api/jobs/a1b2c3d4e5f6
+
+    JobStatus:
+      type: object
+      required: [id, name, status, created]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, done, error]
+        created:
+          type: number
+        started:
+          type: number
+          nullable: true
+        finished:
+          type: number
+          nullable: true
+        result:
+          type: object
+          nullable: true
+          additionalProperties: true
+        error:
+          type: string
+          nullable: true
+        meta:
+          type: object
+          additionalProperties: true
+
+    AuditRecord:
+      type: object
+      properties:
+        id:
+          type: integer
+        ts:
+          type: string
+          format: date-time
+        username:
+          type: string
+          nullable: true
+        role:
+          type: string
+          nullable: true
+        action:
+          type: string
+        detail:
+          type: string
+        ip:
+          type: string
+
+    AuditResponse:
+      type: object
+      required: [recent]
+      properties:
+        recent:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditRecord"
+
+    UserRecord:
+      type: object
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        active:
+          type: integer
+          enum: [0, 1]
+        created_at:
+          type: string
+          format: date-time
+
+    UsersListResponse:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserRecord"
+
+    CreateUserRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 10
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+          default: viewer
+
+    CreateUserResponse:
+      type: object
+      required: [status, username, role]
+      properties:
+        status:
+          type: string
+          enum: [created]
+        username:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+
+    PurgeRequest:
+      type: object
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          default: 90
+
+    PurgeResponse:
+      type: object
+      required: [status, days, removed]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        days:
+          type: integer
+        removed:
+          type: integer
