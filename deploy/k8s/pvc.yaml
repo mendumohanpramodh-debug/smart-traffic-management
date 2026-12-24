@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: smart-traffic-data
+  namespace: smart-traffic
+  labels:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: storage
+    app.kubernetes.io/part-of: smart-traffic-management
+spec:
+  # ReadWriteOnce matches the single-replica Deployment required for SQLite WAL safety.
+  accessModes:
+    - ReadWriteOnce
+  # Uncomment and set to match your cluster's StorageClass if not using the default:
+  # storageClassName: standard
+  resources:
+    requests:
+      storage: 20Gi

@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: smart-traffic
+  namespace: smart-traffic
+  labels:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: app
+    app.kubernetes.io/part-of: smart-traffic-management
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: smart-traffic
+    app.kubernetes.io/component: app
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+      protocol: TCP

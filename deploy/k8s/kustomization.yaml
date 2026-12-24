@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: smart-traffic
+
+# secret.example.yaml is intentionally omitted so placeholder credentials are
+# never applied to a cluster. Create `smart-traffic-secret` out-of-band (or via
+# a Kustomize overlay / ExternalSecret) before applying this base.
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
