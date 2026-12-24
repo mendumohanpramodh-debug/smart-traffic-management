@@ -12,8 +12,9 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from functools import wraps
 from typing import Callable, Iterable
 
@@ -83,21 +84,74 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
+    _SWEEP_INTERVAL = 256
+
     def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._windows: dict[str, int] = {}
+        self._writes = 0
+
+    def _prune_bucket(self, key: str, now: float, window_seconds: int) -> deque[float] | None:
+        bucket = self._hits.get(key)
+        if bucket is None:
+            return None
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
+            return None
+        return bucket
+
+    def _maybe_sweep(self, now: float) -> None:
+        self._writes += 1
+        if self._writes % self._SWEEP_INTERVAL != 0 or len(self._hits) <= self._SWEEP_INTERVAL:
+            return
+        for key in list(self._hits.keys()):
+            window = self._windows.get(key, 0)
+            self._prune_bucket(key, now, window)
+
+    def is_allowed(self, key: str, limit: int, window_seconds: int) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._prune_bucket(key, now, window_seconds)
+            count = len(bucket) if bucket is not None else 0
+            return count < limit
+
+    def record(self, key: str, window_seconds: int) -> int:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._prune_bucket(key, now, window_seconds)
+            if bucket is None:
+                bucket = deque()
+                self._hits[key] = bucket
+            bucket.append(now)
+            self._windows[key] = window_seconds
+            count = len(bucket)
+            self._maybe_sweep(now)
+            return count
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
-        bucket = self._hits[key]
-        while bucket and bucket[0] <= now - window_seconds:
-            bucket.popleft()
-        if len(bucket) >= limit:
-            return False
-        bucket.append(now)
-        return True
+        with self._lock:
+            bucket = self._prune_bucket(key, now, window_seconds)
+            count = len(bucket) if bucket is not None else 0
+            if count >= limit:
+                return False
+            if bucket is None:
+                bucket = deque()
+                self._hits[key] = bucket
+            bucket.append(now)
+            self._windows[key] = window_seconds
+            self._maybe_sweep(now)
+            return True
 
     def reset(self, key: str) -> None:
-        self._hits.pop(key, None)
+        with self._lock:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
 
 
 def client_ip() -> str:

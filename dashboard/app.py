@@ -173,27 +173,34 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
-            ip = client_ip()
-            if not limiter.allow(
-                f"login:{ip}",
-                int(config.get("security", {}).get("max_login_attempts", 5)),
-                int(config.get("security", {}).get("login_window_seconds", 300)),
-            ):
-                logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later."), 429
             if not validate_csrf(request.form.get("csrf_token")):
                 return render_template("login.html", error="Session expired. Try again."), 403
+            ip = client_ip()
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
+            normalized_user = username.lower()
+            security_cfg = config.get("security", {})
+            max_attempts = int(security_cfg.get("max_login_attempts", 5))
+            ip_max_attempts = int(security_cfg.get("max_ip_login_attempts", max_attempts * 3))
+            window_seconds = int(security_cfg.get("login_window_seconds", 300))
+            ip_key = f"login:ip:{ip}"
+            pair_key = f"login:pair:{ip}:{normalized_user}"
+            if not limiter.is_allowed(ip_key, ip_max_attempts, window_seconds) or not limiter.is_allowed(
+                pair_key, max_attempts, window_seconds
+            ):
+                logger.warning("login rate limit hit for %s (user=%s)", ip, normalized_user or "unknown")
+                return render_template("login.html", error="Too many attempts. Try again later."), 429
             user = users.authenticate(username, password)
             if not user:
+                limiter.record(ip_key, window_seconds)
+                limiter.record(pair_key, window_seconds)
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
                 return render_template("login.html", error="Invalid username or password."), 401
             session.clear()
             session["username"] = user["username"]
             session["role"] = user["role"]
             session.permanent = True
-            limiter.reset(f"login:{ip}")
+            limiter.reset(pair_key)
             system.db.audit(user["username"], user["role"], "login", "", ip)
             return redirect(_safe_next(request.args.get("next")) or url_for("index"))
         return render_template("login.html", error=None)
