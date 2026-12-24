@@ -28,6 +28,9 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    signalError: document.getElementById("signal-error"),
+    signalErrorText: document.getElementById("signal-error-text"),
+    signalErrorDismiss: document.getElementById("signal-error-dismiss"),
     auditBody: document.getElementById("audit-body"),
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
@@ -183,6 +186,16 @@
     }).join("");
   }
 
+  function showSignalError(message) {
+    if (el.signalErrorText) el.signalErrorText.textContent = message;
+    if (el.signalError) el.signalError.classList.remove("hidden");
+  }
+
+  function clearSignalError() {
+    if (el.signalErrorText) el.signalErrorText.textContent = "";
+    if (el.signalError) el.signalError.classList.add("hidden");
+  }
+
   async function override(lane) {
     try {
       await T.fetchJSON("/api/override", {
@@ -190,10 +203,11 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
       });
+      clearSignalError();
       await statsPoller.trigger();
     } catch (err) {
       const message = "Override failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
+      showSignalError(message);
       T.announce(message, "assertive", { force: true });
     }
   }
@@ -201,10 +215,11 @@
   async function clearEmergency() {
     try {
       await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      clearSignalError();
       await statsPoller.trigger();
     } catch (err) {
       const message = "Clear failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
+      showSignalError(message);
       T.announce(message, "assertive", { force: true });
     }
   }
@@ -334,10 +349,15 @@
 
   buildSignals();
   buildDensity();
-  const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
-  if (clear1) clear1.addEventListener("click", clearEmergency);
-  if (clear2) clear2.addEventListener("click", clearEmergency);
+  if (el.signalErrorDismiss) {
+    el.signalErrorDismiss.addEventListener("click", clearSignalError);
+  }
+  if (canOperate) {
+    const clear1 = document.getElementById("clear-emergency");
+    const clear2 = document.getElementById("clear-emergency-2");
+    if (clear1) clear1.addEventListener("click", clearEmergency);
+    if (clear2) clear2.addEventListener("click", clearEmergency);
+  }
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
