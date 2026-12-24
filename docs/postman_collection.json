@@ -1,0 +1,507 @@
+{
+  "info": {
+    "_postman_id": "c7e8a9b0-1d2e-4f3a-8b5c-6d7e8f9a0b1c",
+    "name": "Smart Traffic Management API",
+    "description": "Postman Collection v2.1.0 for the Smart Traffic Management API covering health and observability probes, authentication and sessions, live traffic telemetry and analytics, manual signal overrides, and video upload/export endpoints. Configure `api_key` and `csrf_token` in the collection variables before calling protected or state-changing endpoints.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:5000",
+      "type": "string",
+      "description": "Base URL of the Smart Traffic Management server."
+    },
+    {
+      "key": "api_key",
+      "value": "",
+      "type": "string",
+      "description": "Optional machine API key sent in the X-API-Key header. Leave blank in version control and populate locally."
+    },
+    {
+      "key": "csrf_token",
+      "value": "",
+      "type": "string",
+      "description": "CSRF token sent in the X-CSRF-Token header for cookie-authenticated mutations. Leave blank in version control and populate locally."
+    },
+    {
+      "key": "lane",
+      "value": "lane_1",
+      "type": "string",
+      "description": "Target lane identifier used for signal override requests."
+    }
+  ],
+  "item": [
+    {
+      "name": "Health & Observability",
+      "description": "Liveness, readiness, and Prometheus metrics endpoints for service monitoring.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Liveness probe confirming that the Smart Traffic Management HTTP service is running."
+          },
+          "response": []
+        },
+        {
+          "name": "Readiness Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/ready",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": "Readiness probe verifying that the detector, database, and live worker are ready to serve traffic."
+          },
+          "response": []
+        },
+        {
+          "name": "Prometheus Metrics",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text",
+                "description": "Machine API key for scraping Prometheus metrics."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/metrics",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "metrics"
+              ]
+            },
+            "description": "Exposes operational and traffic telemetry metrics in Prometheus exposition format."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Authentication & Sessions",
+      "description": "Endpoints for establishing, inspecting, and terminating authenticated sessions.",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-CSRF-Token",
+                "value": "{{csrf_token}}",
+                "type": "text",
+                "description": "CSRF token for browser-session login requests."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"operator\",\n  \"password\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "login"
+              ]
+            },
+            "description": "Authenticate a user and start an operator or admin session. Populate the password value locally at runtime."
+          },
+          "response": []
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Token",
+                "value": "{{csrf_token}}",
+                "type": "text",
+                "description": "CSRF token required for session-authenticated logout."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "logout"
+              ]
+            },
+            "description": "Invalidate the current authenticated session."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Current User",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text",
+                "description": "Optional machine API key if not using a session cookie."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "me"
+              ]
+            },
+            "description": "Return profile and role details for the currently authenticated user."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Traffic Telemetry & Analytics",
+      "description": "Read-only endpoints for live intersection telemetry, violations, signal history, and analytics summaries.",
+      "item": [
+        {
+          "name": "Get Live Stats",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/stats",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "stats"
+              ]
+            },
+            "description": "Retrieve full real-time intersection statistics including per-lane vehicle counts, density levels, signal phases, and worker health."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Compact Live Stats",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/stats?compact=1",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "stats"
+              ],
+              "query": [
+                {
+                  "key": "compact",
+                  "value": "1",
+                  "description": "Request a reduced-size telemetry payload."
+                }
+              ]
+            },
+            "description": "Retrieve a compact snapshot of live traffic statistics suitable for low-bandwidth polling."
+          },
+          "response": []
+        },
+        {
+          "name": "List Violations",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/violations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "violations"
+              ]
+            },
+            "description": "List current and recent traffic violations such as red-light crossings and footpath encroachments."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Signal States",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/signals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "signals"
+              ]
+            },
+            "description": "Retrieve active signal states for each approach along with recent phase transition history."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Analytics Summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/analytics/summary",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "analytics",
+                "summary"
+              ]
+            },
+            "description": "Retrieve aggregated traffic analytics summary including throughput, lane utilization, and violation totals."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Signal Control",
+      "description": "Operator and admin endpoints for manual traffic signal priority overrides.",
+      "item": [
+        {
+          "name": "Override Traffic Signal",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text",
+                "description": "Machine API key with operator or admin permissions."
+              },
+              {
+                "key": "X-CSRF-Token",
+                "value": "{{csrf_token}}",
+                "type": "text",
+                "description": "CSRF token required when authenticating via browser session cookie."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lane\": \"{{lane}}\",\n  \"duration\": 30,\n  \"reason\": \"Manual operator priority\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/signal/override",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "signal",
+                "override"
+              ]
+            },
+            "description": "Force a priority green signal phase for the target lane for a bounded duration in seconds. Requires operator or admin privileges."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Uploads & Exports",
+      "description": "Endpoints for uploading traffic video clips for offline processing and exporting telemetry/violation datasets.",
+      "item": [
+        {
+          "name": "Upload Video for Analysis",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "X-CSRF-Token",
+                "value": "{{csrf_token}}",
+                "type": "text",
+                "description": "CSRF token required when authenticating via browser session cookie."
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "video",
+                  "type": "file",
+                  "src": "",
+                  "description": "Traffic video clip (.mp4, .avi, .mov, .mkv, .webm) to queue for offline analysis."
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/upload",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "upload"
+              ]
+            },
+            "description": "Upload a video file as multipart/form-data to queue an asynchronous vehicle detection and annotation job."
+          },
+          "response": []
+        },
+        {
+          "name": "Export Stats (CSV)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/export/stats?format=csv",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "export",
+                "stats"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "csv",
+                  "description": "Export output format."
+                }
+              ]
+            },
+            "description": "Download historical traffic telemetry statistics in CSV format."
+          },
+          "response": []
+        },
+        {
+          "name": "Export Violations (JSON)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/export/violations?format=json",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "export",
+                "violations"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "json",
+                  "description": "Export output format."
+                }
+              ]
+            },
+            "description": "Download recorded traffic violations as a structured JSON export."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
