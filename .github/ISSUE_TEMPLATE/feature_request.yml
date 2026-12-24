@@ -1,0 +1,62 @@
+name: Feature Request
+description: Suggest a new feature or enhancement for Smart Traffic Management
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to improve Smart Traffic Management? Please describe the problem you are trying to solve and your proposed approach below.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem, limitation, or workflow gap does this feature address?
+      placeholder: As an operator, I need to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, API, or UI change you would like to see.
+      placeholder: Add support for...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any workarounds or alternative solutions you have considered.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area of the system
+      description: Which part of the project does this request relate to?
+      options:
+        - Detection & Tracking
+        - Lane Analytics
+        - Adaptive Signal Control
+        - Violation Detection
+        - Dashboard / UI
+        - Video Analysis / Upload
+        - API / Authentication / RBAC
+        - Operations / Deployment
+        - Documentation
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional context
+      description: Add any other context, mockups, metrics, or references that help explain the request.
+    validations:
+      required: false

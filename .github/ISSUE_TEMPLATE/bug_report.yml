@@ -1,0 +1,81 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Smart Traffic Management
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill out the fields below with as much detail as possible.
+        **Do not include secrets, passwords, API keys (`TRAFFIC_SECRET_KEY`, `TRAFFIC_API_KEY`), or credentials in camera URLs.**
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including both actual behavior and expected behavior.
+      placeholder: Expected the signal phase to transition after max_green, but it remained stuck...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      description: Which area of the system is affected?
+      options:
+        - Detection & Tracking
+        - Lane Analytics
+        - Adaptive Signal Control
+        - Violation Detection
+        - Dashboard / UI
+        - Video Analysis / Upload
+        - API / Authentication / RBAC
+        - Docker / Deployment
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal steps to reproduce the issue.
+      placeholder: |
+        1. Start the server with ...
+        2. Navigate to ...
+        3. Click / send request ...
+        4. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Share your runtime and configuration details.
+      value: |
+        - OS:
+        - Python version / Docker image:
+        - Detector model & device (e.g., yolo11m on CPU / cuda:0):
+        - Camera or video source (e.g., data/demo.mp4, RTSP stream):
+        - Browser (if UI-related):
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      description: Paste any relevant stack traces, application logs, or `/healthz` / `/readyz` output (with sensitive values redacted).
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional context
+      description: Add screenshots, redacted config snippets, or any other helpful context.
+    validations:
+      required: false
