@@ -1,0 +1,23 @@
+{
+  "name": "Smart Traffic Management Command Center",
+  "short_name": "SmartTraffic",
+  "description": "Real-time AI traffic monitoring, adaptive signal control, and incident response operator dashboard.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1220",
+  "theme_color": "#111b2e",
+  "categories": [
+    "utilities",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "/static/icons/traffic-icon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "any maskable"
+    }
+  ]
+}
