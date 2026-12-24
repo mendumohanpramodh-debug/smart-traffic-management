@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="traffic-icon-title">
+  <title id="traffic-icon-title">Smart Traffic Management</title>
+  <defs>
+    <linearGradient id="badge-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#162844"/>
+      <stop offset="55%" stop-color="#0f1a2e"/>
+      <stop offset="100%" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="badge-ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#647ea6" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="housing-bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1b2b48"/>
+      <stop offset="100%" stop-color="#101a2e"/>
+    </linearGradient>
+    <radialGradient id="red-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="amber-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="green-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22c55e" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="red-lamp" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#fca5a5"/>
+      <stop offset="35%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#b91c1c"/>
+    </radialGradient>
+    <radialGradient id="amber-lamp" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="35%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </radialGradient>
+    <radialGradient id="green-lamp" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#86efac"/>
+      <stop offset="35%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#15803d"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded dark command-center badge -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#badge-bg)"/>
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="url(#badge-ring)" stroke-width="5"/>
+
+  <!-- Subtle command-center telemetry brackets -->
+  <path d="M126 168 L148 168 M116 256 L148 256 M126 344 L148 344" stroke="#2dd4bf" stroke-width="6" stroke-linecap="round" stroke-opacity="0.45"/>
+  <path d="M364 168 L386 168 M364 256 L396 256 M364 344 L386 344" stroke="#38bdf8" stroke-width="6" stroke-linecap="round" stroke-opacity="0.45"/>
+
+  <!-- Sleek traffic signal housing -->
+  <rect x="172" y="76" width="168" height="360" rx="52" fill="url(#housing-bg)" stroke="#647ea6" stroke-width="5" stroke-opacity="0.7"/>
+  <rect x="184" y="88" width="144" height="336" rx="42" fill="none" stroke="#0b1220" stroke-width="4" stroke-opacity="0.65"/>
+
+  <!-- Red lamp -->
+  <circle cx="256" cy="154" r="52" fill="url(#red-glow)"/>
+  <circle cx="256" cy="154" r="40" fill="#080e1a"/>
+  <circle cx="256" cy="154" r="34" fill="url(#red-lamp)"/>
+  <ellipse cx="244" cy="141" rx="11" ry="7" transform="rotate(-28 244 141)" fill="#ffffff" fill-opacity="0.4"/>
+
+  <!-- Amber lamp -->
+  <circle cx="256" cy="256" r="52" fill="url(#amber-glow)"/>
+  <circle cx="256" cy="256" r="40" fill="#080e1a"/>
+  <circle cx="256" cy="256" r="34" fill="url(#amber-lamp)"/>
+  <ellipse cx="244" cy="243" rx="11" ry="7" transform="rotate(-28 244 243)" fill="#ffffff" fill-opacity="0.42"/>
+
+  <!-- Green lamp -->
+  <circle cx="256" cy="358" r="52" fill="url(#green-glow)"/>
+  <circle cx="256" cy="358" r="40" fill="#080e1a"/>
+  <circle cx="256" cy="358" r="34" fill="url(#green-lamp)"/>
+  <ellipse cx="244" cy="345" rx="11" ry="7" transform="rotate(-28 244 345)" fill="#ffffff" fill-opacity="0.4"/>
+</svg>
