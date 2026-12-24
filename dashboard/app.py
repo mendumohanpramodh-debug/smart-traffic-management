@@ -13,6 +13,7 @@ Security model
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import secrets
@@ -20,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -42,6 +44,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 
 from core.config import load_config, project_path, redact
@@ -185,6 +188,23 @@ def _cleanup_stale_files(directory: Path, max_age_seconds: float) -> int:
     return removed
 
 
+def _trusted_proxy_hops() -> int:
+    if os.environ.get("TRAFFIC_TRUST_PROXY") != "1":
+        return 0
+    raw = os.environ.get("TRAFFIC_TRUST_PROXY_HOPS")
+    if raw is None or not raw.strip():
+        return 1
+    try:
+        hops = int(raw.strip())
+    except ValueError:
+        logger.warning("Invalid TRAFFIC_TRUST_PROXY_HOPS=%r; disabling ProxyFix", raw)
+        return 0
+    if hops <= 0:
+        logger.warning("Non-positive TRAFFIC_TRUST_PROXY_HOPS=%r; disabling ProxyFix", raw)
+        return 0
+    return hops
+
+
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
     config = load_config(config_path)
     setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
@@ -204,6 +224,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
         JSON_SORT_KEYS=False,
     )
+    proxy_hops = _trusted_proxy_hops()
+    if proxy_hops > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=proxy_hops,
+            x_proto=proxy_hops,
+            x_host=0,
+            x_port=0,
+            x_prefix=0,
+        )
 
     system = processor or SmartTrafficManagementSystem(config=config)
     uploads_cfg = config.get("uploads", {})
@@ -240,6 +270,14 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_workers=int(uploads_cfg.get("max_workers", 1)),
         max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
     )
+    jobs_ref = weakref.ref(jobs)
+
+    def _shutdown_jobs() -> None:
+        manager = jobs_ref()
+        if manager is not None:
+            manager.shutdown(wait=False)
+
+    atexit.register(_shutdown_jobs)
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:
@@ -255,8 +293,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
-    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
-    stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
+    stream_lock = threading.Lock()
+    stream_state = {
+        "lock": stream_lock,
+        "active_total": 0,
+        "active_by_user": {},
+    }
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -267,8 +309,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
-        "max_stream_clients": max_stream_clients,
-        "stream_semaphore": stream_semaphore,
+        "streams": stream_state,
         "started_at": time.time(),
     }
 
@@ -307,20 +348,27 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def login():
         next_url = _safe_next(request.args.get("next"))
         if request.method == "POST":
-            ip = client_ip()
-            if not limiter.allow(
-                f"login:{ip}",
-                int(config.get("security", {}).get("max_login_attempts", 5)),
-                int(config.get("security", {}).get("login_window_seconds", 300)),
-            ):
-                logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
             if not validate_csrf(request.form.get("csrf_token")):
                 return render_template("login.html", error="Session expired. Try again.", next_url=next_url), 403
+            ip = client_ip()
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
+            normalized_user = username.lower()
+            security_cfg = config.get("security", {})
+            max_attempts = int(security_cfg.get("max_login_attempts", 5))
+            ip_max_attempts = int(security_cfg.get("max_ip_login_attempts", max_attempts * 3))
+            window_seconds = int(security_cfg.get("login_window_seconds", 300))
+            ip_key = f"login:ip:{ip}"
+            pair_key = f"login:pair:{ip}:{normalized_user}"
+            if not limiter.is_allowed(ip_key, ip_max_attempts, window_seconds) or not limiter.is_allowed(
+                pair_key, max_attempts, window_seconds
+            ):
+                logger.warning("login rate limit hit for %s (user=%s)", ip, normalized_user or "unknown")
+                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
             user = users.authenticate(username, password)
             if not user:
+                limiter.record(ip_key, window_seconds)
+                limiter.record(pair_key, window_seconds)
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
                 return render_template("login.html", error="Invalid username or password.", next_url=next_url), 401
             old_sid = session.get("sid")
@@ -333,7 +381,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             session.permanent = True
             generate_csrf()
             g.pop("user", None)
-            limiter.reset(f"login:{ip}")
+            limiter.reset(pair_key)
             system.db.audit(user["username"], user["role"], "login", "", ip)
             return redirect(next_url or url_for("index"))
         return render_template("login.html", error=None, next_url=next_url)
@@ -384,54 +432,96 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream(release_slot):
-        boundary = "frame"
+    def _stream(release, max_seconds: float, idle_seconds: float):
+        boundary = b"frame"
         last_seq = 0
+        now = time.monotonic()
+        deadline = now + max_seconds
+        last_frame_at = now
         try:
             while True:
-                seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                idle_remaining = idle_seconds - (now - last_frame_at)
+                if idle_remaining <= 0:
+                    break
+                wait_timeout = min(1.0, remaining, idle_remaining)
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=wait_timeout)
                 if seq != last_seq:
                     last_seq = seq
                     if jpeg:
+                        last_frame_at = time.monotonic()
                         yield (
                             b"--"
-                            + boundary.encode()
+                            + boundary
                             + b"\r\nContent-Type: image/jpeg\r\n\r\n"
                             + jpeg
                             + b"\r\n"
                         )
         finally:
-            release_slot()
+            release()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        if not stream_semaphore.acquire(blocking=False):
-            return Response(
-                "Too many active streams\n",
-                status=503,
-                mimetype="text/plain",
-                headers={"Retry-After": "5"},
+        user = current_user()
+        username = user["username"]
+        processing_cfg = config.get("processing", {})
+        max_global = int(
+            processing_cfg.get(
+                "max_concurrent_streams",
+                processing_cfg.get("max_stream_clients", 4),
             )
-        released = False
-        release_lock = threading.Lock()
+        )
+        max_per_user = int(processing_cfg.get("max_streams_per_user", 2))
+        max_seconds = float(processing_cfg.get("max_stream_seconds", 600))
+        idle_seconds = float(processing_cfg.get("stream_idle_seconds", 30))
 
-        def _release_slot() -> None:
+        with stream_lock:
+            user_count = stream_state["active_by_user"].get(username, 0)
+            if user_count >= max_per_user:
+                logger.warning("stream per-user limit hit for %s (%s/%s)", username, user_count, max_per_user)
+                resp = jsonify({"error": "too many concurrent streams for user"})
+                resp.status_code = 429
+                resp.headers["Retry-After"] = "5"
+                return resp
+            if stream_state["active_total"] >= max_global:
+                logger.warning(
+                    "stream global limit hit (%s/%s)", stream_state["active_total"], max_global
+                )
+                resp = jsonify({"error": "maximum concurrent streams reached"})
+                resp.status_code = 503
+                resp.headers["Retry-After"] = "5"
+                return resp
+            stream_state["active_total"] += 1
+            stream_state["active_by_user"][username] = user_count + 1
+
+        released = False
+
+        def release() -> None:
             nonlocal released
-            with release_lock:
-                if not released:
-                    released = True
-                    stream_semaphore.release()
+            with stream_lock:
+                if released:
+                    return
+                released = True
+                stream_state["active_total"] = max(0, stream_state["active_total"] - 1)
+                remaining = stream_state["active_by_user"].get(username, 0) - 1
+                if remaining > 0:
+                    stream_state["active_by_user"][username] = remaining
+                else:
+                    stream_state["active_by_user"].pop(username, None)
 
         try:
             response = Response(
-                _stream(_release_slot),
+                _stream(release, max_seconds=max_seconds, idle_seconds=idle_seconds),
                 mimetype="multipart/x-mixed-replace; boundary=frame",
             )
-            response.call_on_close(_release_slot)
+            response.call_on_close(release)
             return response
         except Exception:
-            _release_slot()
+            release()
             raise
 
     @app.route("/snapshot.jpg")

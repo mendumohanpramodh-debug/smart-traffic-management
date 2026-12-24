@@ -1,15 +1,27 @@
 from __future__ import annotations
 
+import http.cookiejar
+import json
+import os
 import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
 from urllib.parse import urlsplit
 
 import pytest
 from flask import session
 
+from core import security
 from core.db import Database
 from core.security import (
     RateLimiter,
     UserStore,
+    client_ip,
     current_user,
     generate_csrf,
     hash_password,
@@ -17,8 +29,8 @@ from core.security import (
     validate_csrf,
     verify_password,
 )
-from dashboard.app import _safe_next
-from tests.conftest import login, page_csrf
+from dashboard.app import _safe_next, create_app
+from tests.conftest import ROOT, base_config, login, page_csrf
 
 
 def test_password_hash_roundtrip():
@@ -67,6 +79,289 @@ def test_user_store_authenticates_and_respects_active_flag(system):
     assert store.change_password("viewer1", "AnotherPass!123")
     system.db.set_user_active("viewer1", True)
     assert store.authenticate("viewer1", "AnotherPass!123") is not None
+
+
+def _make_proxy_app(config_file, monkeypatch, trust_proxy: str, hops: str | None = None):
+    monkeypatch.setenv("TRAFFIC_ADMIN_USER", "admin")
+    monkeypatch.setenv("TRAFFIC_ADMIN_PASSWORD", "ChangeMe!123")
+    monkeypatch.setenv("TRAFFIC_TRUST_PROXY", trust_proxy)
+    if hops is None:
+        monkeypatch.delenv("TRAFFIC_TRUST_PROXY_HOPS", raising=False)
+    else:
+        monkeypatch.setenv("TRAFFIC_TRUST_PROXY_HOPS", hops)
+    application = create_app(config_path=str(config_file), start_worker=False)
+    application.config.update(TESTING=True)
+
+    @application.route("/_test_ip")
+    def _test_ip():
+        return client_ip()
+
+    return application
+
+
+def test_client_ip_without_trusted_proxy_ignores_xff_and_validates_syntax(config_file, monkeypatch):
+    application = _make_proxy_app(config_file, monkeypatch, trust_proxy="0")
+    try:
+        client = application.test_client()
+        resp = client.get(
+            "/_test_ip",
+            headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.5"},
+            environ_base={"REMOTE_ADDR": "127.0.0.1"},
+        )
+        assert resp.get_data(as_text=True) == "127.0.0.1"
+
+        bad = client.get("/_test_ip", environ_base={"REMOTE_ADDR": "not-an-ip"})
+        assert bad.get_data(as_text=True) == "unknown"
+    finally:
+        application.extensions["traffic"]["worker"].stop()
+
+
+def test_stream_per_user_cap_and_slot_release(app):
+    traffic = app.extensions["traffic"]
+    traffic["system"].set_latest_jpeg(b"\xff\xd8\xff\xd9")
+    traffic["system"].db.create_user("viewer_cap", hash_password("ViewerPass!123"), "viewer")
+
+    client = app.test_client()
+    login(client, "viewer_cap", "ViewerPass!123")
+
+    open_streams = []
+    try:
+        for _ in range(2):
+            resp = client.get("/stream", buffered=False)
+            assert resp.status_code == 200
+            chunk = next(resp.response)
+            assert b"--frame" in chunk
+            open_streams.append(resp)
+
+        rejected = client.get("/stream")
+        assert rejected.status_code == 429
+        assert "Retry-After" in rejected.headers
+
+        # Closing one stream must immediately release its slot.
+        open_streams.pop().close()
+        replacement = client.get("/stream", buffered=False)
+        assert replacement.status_code == 200
+        open_streams.append(replacement)
+    finally:
+        for resp in open_streams:
+            resp.close()
+
+    assert traffic["streams"]["active_total"] == 0
+    assert traffic["streams"]["active_by_user"] == {}
+
+
+def test_stream_global_cap_across_users(app):
+    traffic = app.extensions["traffic"]
+    traffic["system"].set_latest_jpeg(b"\xff\xd8\xff\xd9")
+    for name in ("v1", "v2", "v3"):
+        traffic["system"].db.create_user(name, hash_password("ViewerPass!123"), "viewer")
+
+    clients = {}
+    for name in ("v1", "v2", "v3"):
+        c = app.test_client()
+        login(c, name, "ViewerPass!123")
+        clients[name] = c
+
+    open_streams = []
+    try:
+        for name in ("v1", "v2"):
+            for _ in range(2):
+                resp = clients[name].get("/stream", buffered=False)
+                assert resp.status_code == 200
+                next(resp.response)
+                open_streams.append(resp)
+
+        # Global cap (4) is now full; a third user must receive 503 + Retry-After.
+        rejected = clients["v3"].get("/stream")
+        assert rejected.status_code == 503
+        assert "Retry-After" in rejected.headers
+
+        # Releasing one global slot allows v3 to connect.
+        open_streams.pop().close()
+        allowed = clients["v3"].get("/stream", buffered=False)
+        assert allowed.status_code == 200
+        open_streams.append(allowed)
+    finally:
+        for resp in open_streams:
+            resp.close()
+
+    assert traffic["streams"]["active_total"] == 0
+    assert traffic["streams"]["active_by_user"] == {}
+
+
+def test_stream_stops_after_max_duration_and_releases_slot(app):
+    traffic = app.extensions["traffic"]
+    traffic["config"]["processing"]["max_stream_seconds"] = 0.15
+    traffic["system"].set_latest_jpeg(b"\xff\xd8\xff\xd9")
+
+    client = app.test_client()
+    login(client)
+
+    started = time.monotonic()
+    resp = client.get("/stream", buffered=True)
+    elapsed = time.monotonic() - started
+    assert resp.status_code == 200
+    assert b"--frame" in resp.get_data()
+    assert elapsed < 2.0
+    assert traffic["streams"]["active_total"] == 0
+    assert traffic["streams"]["active_by_user"] == {}
+
+
+def test_stream_stops_after_idle_timeout_when_no_frames(app):
+    traffic = app.extensions["traffic"]
+    traffic["config"]["processing"]["stream_idle_seconds"] = 0.15
+    traffic["system"].set_latest_jpeg(None)
+
+    client = app.test_client()
+    login(client)
+
+    started = time.monotonic()
+    resp = client.get("/stream", buffered=True)
+    elapsed = time.monotonic() - started
+    assert resp.status_code == 200
+    assert resp.get_data() == b""
+    assert elapsed < 2.0
+    assert traffic["streams"]["active_total"] == 0
+    assert traffic["streams"]["active_by_user"] == {}
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _open_raw_stream(host: str, port: int, cookie_header: str) -> tuple[socket.socket, int]:
+    sock = socket.create_connection((host, port), timeout=5.0)
+    req = (
+        f"GET /stream HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        f"Cookie: {cookie_header}\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii")
+    sock.sendall(req)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    status_line = buf.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+    match = re.match(r"HTTP/\d\.\d\s+(\d+)", status_line)
+    assert match, f"unexpected HTTP response: {status_line!r}"
+    return sock, int(match.group(1))
+
+
+def test_gunicorn_healthz_stays_responsive_under_eight_viewer_streams(tmp_path):
+    cfg = base_config(tmp_path)
+    cfg_path = tmp_path / "gunicorn_config.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    # Seed a viewer account in the SQLite DB before starting Gunicorn.
+    db = Database(cfg["database"]["path"])
+    db.create_user("viewer", hash_password("ViewerPass!123"), "viewer")
+
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env.update(
+        {
+            "TRAFFIC_CONFIG": str(cfg_path),
+            "TRAFFIC_ADMIN_USER": "admin",
+            "TRAFFIC_ADMIN_PASSWORD": "ChangeMe!123",
+            "TRAFFIC_SECRET_KEY": "test-secret-key",
+            "TRAFFIC_DISABLE_WORKER": "0",
+        }
+    )
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "gunicorn",
+            "--bind",
+            f"127.0.0.1:{port}",
+            "--workers",
+            "1",
+            "--threads",
+            "8",
+            "--timeout",
+            "30",
+            "wsgi:app",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    sockets: list[socket.socket] = []
+    try:
+        # Wait for Gunicorn to start serving /healthz.
+        ready = False
+        for _ in range(60):
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(f"{base}/healthz", timeout=1.0) as resp:
+                    if resp.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.25)
+        assert ready, f"gunicorn failed to start: {proc.stderr.read().decode(errors='replace') if proc.stderr else ''}"
+
+        # Log in as viewer and capture session cookie.
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        login_html = opener.open(f"{base}/login", timeout=3.0).read().decode("utf-8")
+        csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', login_html)
+        assert csrf_match, "missing CSRF token on /login"
+        form = urllib.parse.urlencode(
+            {
+                "username": "viewer",
+                "password": "ViewerPass!123",
+                "csrf_token": csrf_match.group(1),
+            }
+        ).encode("utf-8")
+        opener.open(urllib.request.Request(f"{base}/login", data=form), timeout=3.0)
+        cookie_header = "; ".join(f"{c.name}={c.value}" for c in jar)
+        assert "session=" in cookie_header
+
+        # Wait briefly for the live worker to encode at least one frame so /stream
+        # flushes HTTP 200 headers immediately for accepted streams.
+        for _ in range(40):
+            try:
+                with opener.open(f"{base}/snapshot.jpg", timeout=1.0) as snap:
+                    if snap.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.1)
+
+        statuses: list[int] = []
+        for _ in range(8):
+            sock, status = _open_raw_stream("127.0.0.1", port, cookie_header)
+            sockets.append(sock)
+            statuses.append(status)
+
+        assert statuses.count(200) == 2, f"expected 2 allowed streams for single viewer, got {statuses}"
+        assert all(s in (429, 503) for s in statuses[2:]), f"expected excess streams rejected, got {statuses}"
+
+        # /healthz must stay responsive while streams are held open.
+        with urllib.request.urlopen(f"{base}/healthz", timeout=3.0) as resp:
+            assert resp.status == 200
+    finally:
+        for sock in sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 @pytest.mark.parametrize(
@@ -283,6 +578,270 @@ def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, m
         application.extensions["traffic"]["worker"].stop()
 
 
+def test_client_ip_with_trusted_proxy_extracts_rightmost_hop_and_validates(config_file, monkeypatch):
+    application = _make_proxy_app(config_file, monkeypatch, trust_proxy="1")
+    try:
+        client = application.test_client()
+        # Spoofed leftmost entry must be ignored in favor of the rightmost trusted hop.
+        spoofed = client.get(
+            "/_test_ip",
+            headers={"X-Forwarded-For": "198.51.100.7, 127.0.0.1"},
+            environ_base={"REMOTE_ADDR": "10.0.0.1"},
+        )
+        assert spoofed.get_data(as_text=True) == "127.0.0.1"
+
+        # Single-proxy overwrite (nginx X-Forwarded-For: $remote_addr) works with default 1 hop.
+        single = client.get(
+            "/_test_ip",
+            headers={"X-Forwarded-For": "203.0.113.42"},
+            environ_base={"REMOTE_ADDR": "10.0.0.1"},
+        )
+        assert single.get_data(as_text=True) == "203.0.113.42"
+
+        # Invalid IP syntax falls back safely to "unknown".
+        invalid = client.get(
+            "/_test_ip",
+            headers={"X-Forwarded-For": "198.51.100.7, invalid-ip"},
+            environ_base={"REMOTE_ADDR": "10.0.0.1"},
+        )
+        assert invalid.get_data(as_text=True) == "unknown"
+    finally:
+        application.extensions["traffic"]["worker"].stop()
+
+
+def test_trusted_proxy_hops_multi_hop_and_invalid_values(config_file, monkeypatch):
+    multi = _make_proxy_app(config_file, monkeypatch, trust_proxy="1", hops="2")
+    try:
+        resp = multi.test_client().get(
+            "/_test_ip",
+            headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.9, 10.0.0.1"},
+            environ_base={"REMOTE_ADDR": "10.0.0.2"},
+        )
+        assert resp.get_data(as_text=True) == "203.0.113.9"
+    finally:
+        multi.extensions["traffic"]["worker"].stop()
+
+    for bad_hops in ("0", "-1", "not-a-number"):
+        disabled = _make_proxy_app(config_file, monkeypatch, trust_proxy="1", hops=bad_hops)
+        try:
+            resp = disabled.test_client().get(
+                "/_test_ip",
+                headers={"X-Forwarded-For": "203.0.113.9"},
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            assert resp.get_data(as_text=True) == "127.0.0.1"
+        finally:
+            disabled.extensions["traffic"]["worker"].stop()
+
+
+def test_login_spoofed_xff_hits_rate_limit_and_audits_real_ip(config_file, monkeypatch):
+    application = _make_proxy_app(config_file, monkeypatch, trust_proxy="1")
+    try:
+        client = application.test_client()
+        html = client.get("/login").get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+
+        statuses = []
+        for i in range(1, 11):
+            resp = client.post(
+                "/login",
+                data={"csrf_token": token, "username": "admin", "password": "WrongPassword!999"},
+                headers={"X-Forwarded-For": f"198.51.100.{i}, 127.0.0.1"},
+                environ_base={"REMOTE_ADDR": "10.0.0.1"},
+            )
+            statuses.append(resp.status_code)
+
+        assert statuses[:5] == [401] * 5
+        assert statuses[5:] == [429] * 5
+
+        audit_rows = application.extensions["traffic"]["system"].db.recent_audit(20)
+        failed = [row for row in audit_rows if row["action"] == "login_failed"]
+        assert len(failed) == 5
+        assert all(row["ip"] == "127.0.0.1" for row in failed)
+    finally:
+        application.extensions["traffic"]["worker"].stop()
+
+
+def test_login_invalid_csrf_does_not_insert_rate_limiter_keys(config_file, monkeypatch):
+    application = _make_proxy_app(config_file, monkeypatch, trust_proxy="1")
+    try:
+        client = application.test_client()
+        limiter = application.extensions["traffic"]["limiter"]
+        for i in range(1, 11):
+            resp = client.post(
+                "/login",
+                data={"username": "admin", "password": "WrongPassword!999"},
+                headers={"X-Forwarded-For": f"198.51.100.{i}, 127.0.0.1"},
+                environ_base={"REMOTE_ADDR": "10.0.0.1"},
+            )
+            assert resp.status_code == 403
+        assert len(limiter._hits) == 0
+    finally:
+        application.extensions["traffic"]["worker"].stop()
+
+
+def test_rate_limiter_evicts_expired_keys_and_enforces_cap(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(security.time, "monotonic", lambda: now[0])
+
+    limiter = RateLimiter(max_keys=3, sweep_interval=10.0)
+    assert limiter.allow("k1", limit=2, window_seconds=5)
+    assert limiter.allow("k2", limit=2, window_seconds=5)
+    assert set(limiter._hits.keys()) == {"k1", "k2"}
+
+    # Advance past both window_seconds and sweep_interval; periodic sweep evicts expired keys.
+    now[0] += 11.0
+    assert limiter.allow("k3", limit=2, window_seconds=5)
+    assert set(limiter._hits.keys()) == {"k3"}
+
+    # Enforce hard key cap by evicting least-recently active keys when full.
+    for idx in range(10):
+        now[0] += 0.1
+        assert limiter.allow(f"active-{idx}", limit=5, window_seconds=60)
+        assert len(limiter._hits) <= 3
+    assert set(limiter._hits.keys()) == {"active-7", "active-8", "active-9"}
+
+    # Invalid max_keys is rejected.
+    with pytest.raises(ValueError):
+        RateLimiter(max_keys=0)
+
+
+def test_rate_limiter_is_allowed_record_and_prunes_expired(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(security.time, "monotonic", lambda: now)
+
+    limiter = RateLimiter(max_keys=10, sweep_interval=60.0)
+    assert limiter.is_allowed("k", limit=2, window_seconds=10)
+    assert "k" not in limiter._hits
+
+    assert limiter.record("k", window_seconds=10) == 1
+    assert limiter.is_allowed("k", limit=2, window_seconds=10)
+    assert limiter.record("k", window_seconds=10) == 2
+    assert not limiter.is_allowed("k", limit=2, window_seconds=10)
+
+    now = 111.0
+    assert limiter.is_allowed("k", limit=2, window_seconds=10)
+    assert "k" not in limiter._hits
+
+
+def _csrf_token(client) -> str:
+    html = client.get("/login").get_data(as_text=True)
+    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
+    assert match, "login form is missing a CSRF token"
+    return match.group(1)
+
+
+def test_login_rate_limit_not_bypassed_by_other_account_login(app):
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer1", hash_password("ViewerTestPassword!2026"), "viewer"
+    )
+    client = app.test_client()
+    max_attempts = int(app.extensions["traffic"]["config"]["security"]["max_login_attempts"])
+
+    csrf = _csrf_token(client)
+    for i in range(max_attempts - 1):
+        resp = client.post(
+            "/login",
+            data={"username": "admin", "password": f"wrong-pass-batch1-{i}", "csrf_token": csrf},
+        )
+        assert resp.status_code == 401
+
+    # Valid login on a different account from the same IP must succeed without resetting admin's counter.
+    ok = client.post(
+        "/login",
+        data={"username": "viewer1", "password": "ViewerTestPassword!2026", "csrf_token": csrf},
+    )
+    assert ok.status_code == 302
+
+    # Subsequent failed admin attempts from the same IP must hit HTTP 429 once max_attempts is reached.
+    csrf = _csrf_token(client)
+    codes = [
+        client.post(
+            "/login",
+            data={"username": "admin", "password": f"wrong-pass-batch2-{i}", "csrf_token": csrf},
+        ).status_code
+        for i in range(max_attempts - 1)
+    ]
+    assert codes[0] == 401
+    assert 429 in codes
+    assert all(code == 429 for code in codes[1:])
+
+
+def test_login_rate_limit_normalizes_username_and_isolates_nat_users(app):
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer1", hash_password("ViewerTestPassword!2026"), "viewer"
+    )
+    client = app.test_client()
+    max_attempts = int(app.extensions["traffic"]["config"]["security"]["max_login_attempts"])
+
+    csrf = _csrf_token(client)
+    variants = ["admin", "Admin", "ADMIN", " admin ", "AdMiN"]
+    for i in range(max_attempts):
+        resp = client.post(
+            "/login",
+            data={"username": variants[i % len(variants)], "password": f"wrong-{i}", "csrf_token": csrf},
+        )
+        assert resp.status_code == 401
+
+    # Case variation of the locked-out username must still be rate-limited.
+    blocked = client.post(
+        "/login",
+        data={"username": "ADMIN", "password": "ChangeMe!123", "csrf_token": csrf},
+    )
+    assert blocked.status_code == 429
+
+    # Another legitimate user behind the same NAT IP is not locked out by admin's failures.
+    viewer_resp = client.post(
+        "/login",
+        data={"username": "viewer1", "password": "ViewerTestPassword!2026", "csrf_token": csrf},
+    )
+    assert viewer_resp.status_code == 302
+
+
+def test_login_rate_limit_enforces_ip_cap_across_accounts(app):
+    client = app.test_client()
+    security_cfg = app.extensions["traffic"]["config"]["security"]
+    max_attempts = int(security_cfg["max_login_attempts"])
+    ip_max_attempts = int(security_cfg.get("max_ip_login_attempts", max_attempts * 3))
+
+    csrf = _csrf_token(client)
+    for i in range(ip_max_attempts):
+        resp = client.post(
+            "/login",
+            data={"username": f"user_{i}", "password": "wrong-password", "csrf_token": csrf},
+        )
+        assert resp.status_code == 401
+
+    # Further attempts from the same IP for a brand-new username must hit the IP-level 429 cap.
+    blocked = client.post(
+        "/login",
+        data={"username": "brand_new_user", "password": "wrong-password", "csrf_token": csrf},
+    )
+    assert blocked.status_code == 429
+
+
+def test_rate_limiter_thread_safety():
+    limiter = RateLimiter(max_keys=100, sweep_interval=60.0)
+    results: list[bool] = []
+    results_lock = threading.Lock()
+    barrier = threading.Barrier(8)
+
+    def worker():
+        barrier.wait()
+        local = [limiter.allow("shared", limit=20, window_seconds=60) for _ in range(10)]
+        with results_lock:
+            results.extend(local)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(results) == 80
+    assert sum(results) == 20
+
+
 def test_current_user_rejects_revoked_expired_deactivated_and_reflects_role_updates(app):
     db = app.extensions["traffic"]["system"].db
     db.create_user("op_role", hash_password("OperatorPass!123"), "viewer")
@@ -465,4 +1024,3 @@ def test_acceptance_password_change_logout_and_deactivation_revoke_sessions(app)
     # 5. X-API-Key authentication continues working without a session cookie
     anon = app.test_client()
     assert anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
-

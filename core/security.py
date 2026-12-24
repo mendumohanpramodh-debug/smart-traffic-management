@@ -10,10 +10,11 @@ admin    everything, including user management and audit export
 from __future__ import annotations
 
 import hmac
-import os
+import ipaddress
 import secrets
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from functools import wraps
 from typing import Callable, Iterable
 
@@ -90,30 +91,115 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
-    def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+    def __init__(self, max_keys: int = 10_000, sweep_interval: float = 60.0) -> None:
+        if max_keys <= 0:
+            raise ValueError("max_keys must be positive")
+        self._max_keys = max_keys
+        self._sweep_interval = max(0.0, float(sweep_interval))
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._windows: dict[str, int] = {}
+        self._last_sweep = time.monotonic()
+
+    def _sweep_locked(self, now: float) -> None:
+        expired_keys: list[str] = []
+        for key, bucket in self._hits.items():
+            window = self._windows.get(key, 0)
+            cutoff = now - window
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                expired_keys.append(key)
+        for key in expired_keys:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
+        self._last_sweep = now
+
+    def sweep(self) -> None:
+        with self._lock:
+            self._sweep_locked(time.monotonic())
+
+    def _prune_bucket_locked(self, key: str, now: float, window_seconds: int) -> deque[float] | None:
+        bucket = self._hits.get(key)
+        if bucket is None:
+            return None
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
+            return None
+        return bucket
+
+    def _ensure_bucket_locked(self, key: str, now: float, bucket: deque[float] | None) -> deque[float]:
+        if bucket is None:
+            if len(self._hits) >= self._max_keys:
+                self._sweep_locked(now)
+            while len(self._hits) >= self._max_keys:
+                oldest_key = next(iter(self._hits))
+                self._hits.pop(oldest_key, None)
+                self._windows.pop(oldest_key, None)
+            bucket = deque()
+            self._hits[key] = bucket
+        else:
+            # Refresh insertion order so eviction removes the least-recently active key.
+            self._hits[key] = self._hits.pop(key)
+        return bucket
+
+    def is_allowed(self, key: str, limit: int, window_seconds: int) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            if limit <= 0:
+                return False
+            count = len(bucket) if bucket is not None else 0
+            return count < limit
+
+    def record(self, key: str, window_seconds: int) -> int:
+        with self._lock:
+            now = time.monotonic()
+            if now - self._last_sweep >= self._sweep_interval:
+                self._sweep_locked(now)
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            bucket = self._ensure_bucket_locked(key, now, bucket)
+            bucket.append(now)
+            self._windows[key] = window_seconds
+            return len(bucket)
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
-        now = time.monotonic()
-        bucket = self._hits[key]
-        while bucket and bucket[0] <= now - window_seconds:
-            bucket.popleft()
-        if len(bucket) >= limit:
-            return False
-        bucket.append(now)
-        return True
+        with self._lock:
+            now = time.monotonic()
+            if now - self._last_sweep >= self._sweep_interval:
+                self._sweep_locked(now)
+
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            if limit <= 0:
+                return False
+
+            if bucket is not None and len(bucket) >= limit:
+                self._windows[key] = window_seconds
+                return False
+
+            bucket = self._ensure_bucket_locked(key, now, bucket)
+            bucket.append(now)
+            self._windows[key] = window_seconds
+            return True
 
     def reset(self, key: str) -> None:
-        self._hits.pop(key, None)
+        with self._lock:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
 
 
 def client_ip() -> str:
-    # Do not trust X-Forwarded-For unless a reverse proxy is explicitly trusted.
-    if os.environ.get("TRAFFIC_TRUST_PROXY") == "1":
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.remote_addr or "unknown"
+    addr = (request.remote_addr or "").strip()
+    if not addr:
+        return "unknown"
+    try:
+        return str(ipaddress.ip_address(addr))
+    except ValueError:
+        return "unknown"
 
 
 def csrf_serializer() -> URLSafeTimedSerializer:

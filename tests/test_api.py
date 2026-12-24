@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -248,6 +249,150 @@ def test_output_path_traversal_is_blocked(admin_client):
     assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
 
 
+def test_job_manager_bounds_concurrency_and_tracks_timestamps():
+    import threading
+
+    import pytest
+
+    from dashboard.jobs import JobManager
+
+    manager = JobManager(max_workers=1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+
+    def slow_job(idx: int):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            if idx == 0:
+                first_started.set()
+                release_first.wait(timeout=5.0)
+            else:
+                time.sleep(0.05)
+            return {"idx": idx}
+        finally:
+            with lock:
+                active -= 1
+
+    try:
+        j0 = manager.submit("clip0.mp4", lambda: slow_job(0))
+        assert first_started.wait(timeout=5.0)
+        j1 = manager.submit("clip1.mp4", lambda: slow_job(1))
+        j2 = manager.submit("clip2.mp4", lambda: slow_job(2))
+
+        snap0 = manager.get(j0)
+        snap1 = manager.get(j1)
+        snap2 = manager.get(j2)
+        assert snap0["status"] == "running"
+        assert snap0["started"] is not None
+        assert snap0["finished"] is None
+        assert snap1["status"] == "queued"
+        assert snap1["started"] is None
+        assert snap2["status"] == "queued"
+        assert snap2["started"] is None
+
+        release_first.set()
+        for jid in (j0, j1, j2):
+            for _ in range(100):
+                if manager.get(jid)["status"] in ("done", "error"):
+                    break
+                time.sleep(0.02)
+
+        assert max_active == 1
+        for idx, jid in enumerate((j0, j1, j2)):
+            snap = manager.get(jid)
+            assert snap["status"] == "done"
+            assert snap["result"] == {"idx": idx}
+            assert snap["created"] <= snap["started"] <= snap["finished"]
+    finally:
+        manager.shutdown(wait=True)
+
+    with pytest.raises(RuntimeError):
+        manager.submit("after_shutdown.mp4", lambda: {})
+
+
+def test_concurrent_uploads_respect_max_workers_and_queue(admin_client, tiny_video, app, monkeypatch):
+    import threading
+
+    token = page_csrf(admin_client)
+    system = app.extensions["traffic"]["system"]
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+    call_count = 0
+
+    def fake_process(video_path: str, output_path: str | None = None, **kwargs):
+        nonlocal active, max_active, call_count
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            my_call = call_count
+            call_count += 1
+        try:
+            if my_call == 0:
+                first_entered.set()
+                release_first.wait(timeout=5.0)
+            else:
+                time.sleep(0.05)
+            return {
+                "frames_total": 8,
+                "frames_processed": 4,
+                "detections_total": 2,
+                "violations_total": 0,
+                "peak_lane_counts": {"north": 1},
+                "output_path": output_path,
+                "detector": system.density_detector.model_info(),
+                "last_results": {},
+            }
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(system, "process_video_file", fake_process)
+
+    job_ids = []
+    for idx in range(3):
+        with tiny_video.open("rb") as handle:
+            resp = admin_client.post(
+                "/upload",
+                data={"video": (handle, f"clip_{idx}.mp4")},
+                headers={"X-CSRF-Token": token},
+                content_type="multipart/form-data",
+            )
+        assert resp.status_code == 202, resp.get_data(as_text=True)
+        job_ids.append(resp.json["job_id"])
+        if idx == 0:
+            assert first_entered.wait(timeout=5.0)
+
+    # While job 0 is running, jobs 1 and 2 must remain queued.
+    j0 = admin_client.get(f"/api/jobs/{job_ids[0]}").json
+    j1 = admin_client.get(f"/api/jobs/{job_ids[1]}").json
+    j2 = admin_client.get(f"/api/jobs/{job_ids[2]}").json
+    assert j0["status"] == "running"
+    assert j1["status"] == "queued"
+    assert j2["status"] == "queued"
+
+    release_first.set()
+    for jid in job_ids:
+        job = {}
+        for _ in range(100):
+            job = admin_client.get(f"/api/jobs/{jid}").json
+            if job["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert job["status"] == "done", job
+        assert job["created"] <= job["started"] <= job["finished"]
+
+    assert max_active == app.extensions["traffic"]["jobs"].max_workers == 1
+
+
 def test_upload_page_file_input_is_keyboard_accessible(admin_client):
     page = admin_client.get("/upload")
     assert page.status_code == 200
@@ -352,12 +497,16 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     original_connect = db._connect
     selects: list[str] = []
 
+    @contextmanager
     def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
-        return conn
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
     monkeypatch.setattr(db, "_connect", traced_connect)
 
@@ -370,9 +519,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
+    # Database.summary() executes 4 SELECTs (deriving total violations from GROUP BY type).
+    assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
@@ -381,7 +532,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 
@@ -442,33 +593,48 @@ def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
 
 def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
     system = app.extensions["traffic"]["system"]
-    limit = app.extensions["traffic"]["max_stream_clients"]
-    assert limit == 6
+    proc_cfg = app.extensions["traffic"]["config"]["processing"]
+    limit = proc_cfg["max_concurrent_streams"]
+    per_user = proc_cfg["max_streams_per_user"]
+    assert limit == 4
+    assert per_user == 2
     system.set_latest_jpeg(b"frame-cap")
+
+    # Create additional viewer users so we can fill the global cap without hitting per-user 429.
+    clients = [admin_client]
+    extra_needed = (limit + per_user - 1) // per_user
+    for idx in range(extra_needed):
+        username = f"stream_cap_user_{idx}"
+        system.db.create_user(username, hash_password("ViewerPass!123"), "viewer")
+        client = app.test_client()
+        login(client, username, "ViewerPass!123")
+        clients.append(client)
 
     opened = []
     try:
-        for _ in range(limit):
-            resp = admin_client.get("/stream", buffered=False)
+        for idx in range(limit):
+            client = clients[idx // per_user]
+            resp = client.get("/stream", buffered=False)
             assert resp.status_code == 200
             opened.append(resp)
 
-        # One more stream beyond the cap must be rejected with 503 + Retry-After.
-        rejected = admin_client.get("/stream", buffered=False)
+        # A fresh user beyond the global cap must be rejected with 503 + Retry-After.
+        overflow_client = clients[-1]
+        rejected = overflow_client.get("/stream", buffered=False)
         assert rejected.status_code == 503
         assert rejected.headers.get("Retry-After")
         rejected.close()
 
         # Closing an un-iterated stream releases its slot via call_on_close.
         opened.pop().close()
-        reopened = admin_client.get("/stream", buffered=False)
+        reopened = overflow_client.get("/stream", buffered=False)
         assert reopened.status_code == 200
         # Iterating one chunk then closing exercises both finally and call_on_close idempotently.
         assert b"frame-cap" in next(iter(reopened.response))
         reopened.close()
 
         # Slot must be available again after idempotent close.
-        reopened_again = admin_client.get("/stream", buffered=False)
+        reopened_again = overflow_client.get("/stream", buffered=False)
         assert reopened_again.status_code == 200
         opened.append(reopened_again)
     finally:
@@ -478,8 +644,14 @@ def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
 
 def test_healthz_stays_responsive_at_max_stream_concurrency(app):
     system = app.extensions["traffic"]["system"]
-    limit = app.extensions["traffic"]["max_stream_clients"]
+    proc_cfg = app.extensions["traffic"]["config"]["processing"]
+    limit = proc_cfg["max_concurrent_streams"]
+    per_user = proc_cfg["max_streams_per_user"]
     system.set_latest_jpeg(b"frame-live")
+
+    extra_users = [(f"healthz_viewer_{idx}", "ViewerPass!123") for idx in range((limit + per_user - 1) // per_user)]
+    for username, password in extra_users:
+        system.db.create_user(username, hash_password(password), "viewer")
 
     server = make_server("127.0.0.1", 0, app, threaded=True)
     port = server.server_port
@@ -487,30 +659,35 @@ def test_healthz_stays_responsive_at_max_stream_concurrency(app):
     server_thread.start()
 
     base_url = f"http://127.0.0.1:{port}"
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
-    streams = []
-    try:
-        # Authenticate over HTTP so /stream accepts the session cookie.
+    def _logged_in_opener(username: str, password: str) -> urllib.request.OpenerDirector:
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
         login_html = opener.open(f"{base_url}/login", timeout=5).read().decode("utf-8")
         token = re.search(r'name="csrf_token" value="([^"]+)"', login_html).group(1)
         form = urllib.parse.urlencode(
-            {"username": "admin", "password": "ChangeMe!123", "csrf_token": token}
+            {"username": username, "password": password, "csrf_token": token}
         ).encode("utf-8")
         opener.open(urllib.request.Request(f"{base_url}/login", data=form), timeout=5).read()
+        return opener
 
-        # Hold all max_stream_clients slots open concurrently.
-        for _ in range(limit):
-            conn = opener.open(f"{base_url}/stream", timeout=5)
+    streams = []
+    try:
+        openers = [_logged_in_opener("admin", "ChangeMe!123")]
+        for username, password in extra_users:
+            openers.append(_logged_in_opener(username, password))
+
+        # Hold all max_concurrent_streams slots open concurrently across users.
+        for idx in range(limit):
+            conn = openers[idx // per_user].open(f"{base_url}/stream", timeout=5)
             assert conn.status == 200
             first_bytes = conn.read(len(b"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-live\r\n"))
             assert b"frame-live" in first_bytes
             streams.append(conn)
 
-        # Next /stream request must fail fast with 503 + Retry-After.
+        # Next /stream request from a fresh user must fail fast with 503 + Retry-After.
         try:
-            opener.open(f"{base_url}/stream", timeout=5)
+            openers[-1].open(f"{base_url}/stream", timeout=5)
             raise AssertionError("expected HTTP 503 when all stream slots are occupied")
         except urllib.error.HTTPError as exc:
             assert exc.code == 503
