@@ -16,6 +16,7 @@
   function showError(message) {
     errorBox.textContent = message;
     errorBox.classList.remove("hidden");
+    T.announce(message, "assertive", { force: true });
   }
 
   function clearError() {
@@ -44,30 +45,42 @@
 
   function poll(jobId) {
     let elapsed = 0;
+    let lastPhase = "queued";
     const timer = setInterval(async function () {
       elapsed += 1;
       try {
         const job = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId));
         status.textContent = job.status + " · " + elapsed + "s";
-        progressBar.style.width = Math.min(95, 10 + elapsed * 2) + "%";
+        const pct = Math.min(95, 10 + elapsed * 2);
+        T.setMeterValue(progressWrap, progressBar, pct, 100, pct + "%");
         if (job.status === "done") {
           clearInterval(timer);
-          progressBar.style.width = "100%";
+          T.setMeterValue(progressWrap, progressBar, 100, 100, "100%");
           status.textContent = "complete";
           button.disabled = false;
           const result = job.result || {};
+          const processed = result.frames_processed || 0;
+          const violations = result.violations_total || 0;
           document.getElementById("res-frames").textContent = result.frames_total || 0;
-          document.getElementById("res-processed").textContent = result.frames_processed || 0;
+          document.getElementById("res-processed").textContent = processed;
           document.getElementById("res-detections").textContent = result.detections_total || 0;
-          document.getElementById("res-violations").textContent = result.violations_total || 0;
+          document.getElementById("res-violations").textContent = violations;
           const link = document.getElementById("result-link");
           link.href = result.output_url || "#";
           resultPanel.classList.remove("hidden");
+          T.announce(
+            "Analysis complete. Processed " + processed + " frames with " + violations + " violations.",
+            "polite"
+          );
         } else if (job.status === "error") {
           clearInterval(timer);
           button.disabled = false;
           showError(job.error || "analysis failed");
           status.textContent = "failed";
+        } else if (job.status && job.status !== lastPhase) {
+          lastPhase = job.status;
+          const phaseLabel = job.status === "running" ? "processing" : job.status;
+          T.announce("Video analysis " + phaseLabel + ".", "polite");
         }
       } catch (err) {
         clearInterval(timer);
@@ -86,8 +99,9 @@
     }
     button.disabled = true;
     status.textContent = "uploading…";
+    T.announce("Uploading video.", "polite", { force: true });
     progressWrap.classList.remove("hidden");
-    progressBar.style.width = "8%";
+    T.setMeterValue(progressWrap, progressBar, 8, 100, "8%");
     const data = new FormData();
     data.append("video", input.files[0]);
     try {
@@ -99,12 +113,14 @@
       const payload = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(payload.error || ("HTTP " + res.status));
       status.textContent = "queued";
-      progressBar.style.width = "12%";
+      T.announce("Upload complete. Video queued for analysis.", "polite");
+      T.setMeterValue(progressWrap, progressBar, 12, 100, "12%");
       poll(payload.job_id);
     } catch (err) {
       button.disabled = false;
       showError(err.message);
       status.textContent = "failed";
+      T.setMeterValue(progressWrap, progressBar, 0, 100, "0%");
       progressWrap.classList.add("hidden");
     }
   });

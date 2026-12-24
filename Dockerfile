@@ -39,4 +39,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
 # A single worker is required: the live capture worker, signal state and rate
 # limiter are in-process.  Scale inference with threads, or move the worker out
 # of the web tier before running multiple containers.
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "120", "--access-logfile", "-", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "16", "--timeout", "120", "--access-logfile", "-", "wsgi:app"]
