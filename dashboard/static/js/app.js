@@ -77,6 +77,55 @@
     }
   }
 
+  function initPasswordDialog() {
+    const dialog = document.getElementById("password-dialog");
+    const trigger = document.getElementById("password-dialog-trigger");
+    if (!dialog || !trigger || typeof dialog.showModal !== "function") return;
+
+    const closeBtn = document.getElementById("password-dialog-close");
+    const cancelBtn = document.getElementById("password-dialog-cancel");
+    const firstInput = dialog.querySelector('input[name="current_password"]');
+
+    function openDialog() {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+      if (firstInput) {
+        firstInput.focus();
+      }
+    }
+
+    function closeDialog() {
+      if (dialog.open) {
+        dialog.close();
+      }
+    }
+
+    trigger.addEventListener("click", openDialog);
+    if (closeBtn) closeBtn.addEventListener("click", closeDialog);
+    if (cancelBtn) cancelBtn.addEventListener("click", closeDialog);
+
+    dialog.addEventListener("click", function (event) {
+      if (event.target === dialog) {
+        closeDialog();
+      }
+    });
+
+    dialog.addEventListener("close", function () {
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    const pwStatus = params.get("password");
+    if (pwStatus === "wrong" || pwStatus === "invalid") {
+      openDialog();
+    }
+  }
+
+  initPasswordDialog();
+
   window.Traffic = {
     csrf: csrf,
     fetchJSON: fetchJSON,

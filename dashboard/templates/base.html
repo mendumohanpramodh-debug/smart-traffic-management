@@ -1,3 +1,4 @@
+{% from "_alerts.html" import alert %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -24,6 +25,7 @@
       {% if user %}
         <span class="user-name">{{ user.username }}</span>
         <span class="role role-{{ user.role }}">{{ user.role }}</span>
+        <button id="password-dialog-trigger" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-controls="password-dialog">Password</button>
         <form method="post" action="{{ url_for('logout') }}" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button class="btn btn-ghost" type="submit">Sign out</button>
@@ -33,12 +35,52 @@
   </header>
   <main id="main-content" class="layout" tabindex="-1">
     {% block page_header %}{% endblock %}
+    {% if user and request.args.get('password') == 'changed' %}
+    {{ alert('Password changed.', 'success') }}
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">
     <span>{{ app_name }} · detector: {{ detector.name or 'unavailable' }} · {{ detector.device }}</span>
     <span>All actions are audited.</span>
   </footer>
+  {% if user %}
+  <dialog id="password-dialog" class="modal-dialog" aria-labelledby="password-dialog-title">
+    <div class="dialog-surface">
+      <header class="dialog-head">
+        <div>
+          <p id="password-dialog-title" class="dialog-title">Change password</p>
+          <span class="muted small">Signed in as {{ user.username }}</span>
+        </div>
+        <button id="password-dialog-close" class="btn btn-small btn-ghost" type="button" aria-label="Close password dialog">✕</button>
+      </header>
+      {% if request.args.get('password') == 'wrong' %}
+      {{ alert('Current password is incorrect.', 'error') }}
+      {% elif request.args.get('password') == 'invalid' %}
+      {{ alert('New password must be at least 10 characters and match the confirmation.', 'error') }}
+      {% endif %}
+      <form id="password-form" method="post" action="{{ url_for('account_password') }}" class="dialog-form" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field">
+          <span>Current password</span>
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+        <label class="field">
+          <span>New password (10+ characters)</span>
+          <input type="password" name="new_password" required minlength="10" autocomplete="new-password">
+        </label>
+        <label class="field">
+          <span>Confirm new password</span>
+          <input type="password" name="confirm_password" required minlength="10" autocomplete="new-password">
+        </label>
+        <div class="dialog-actions">
+          <button id="password-dialog-cancel" class="btn btn-ghost" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Update password</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+  {% endif %}
   <div id="live-region-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="live-region-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <script src="{{ url_for('static', filename='js/app.js') }}"></script>
