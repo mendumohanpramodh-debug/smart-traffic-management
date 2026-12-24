@@ -125,3 +125,82 @@ def test_non_adaptive_mode_round_robins():
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1
+
+
+def test_manual_override_populates_emergency_info_and_aligns_timer():
+    controller = make_controller(min_green=8)
+    controller.update(density(north=2, east=9), now=0.0)
+
+    controller.force_green("north", duration=30, reason="operator override (admin)", now=100.0)
+    status = controller.get_signal_status(now=100.0)
+    assert status["emergency"] is True
+    assert status["emergency_lane"] == "north"
+    assert status["emergency_info"] == {
+        "active": True,
+        "lane": "north",
+        "remaining": 30.0,
+        "duration": 30.0,
+        "reason": "operator override (admin)",
+    }
+    assert status["signals"]["north"]["state"] == "GREEN"
+    assert status["signals"]["north"]["remaining"] == status["emergency_info"]["remaining"] == 30.0
+
+    later = controller.get_signal_status(now=112.5)
+    assert later["emergency_info"]["remaining"] == 17.5
+    assert later["emergency_info"]["duration"] == 30.0
+    assert later["signals"]["north"]["remaining"] == 17.5
+
+    controller.clear_emergency(now=115.0)
+    cleared = controller.get_signal_status(now=115.0)
+    assert cleared["emergency"] is False
+    assert cleared["emergency_lane"] is None
+    assert cleared["emergency_info"] == {
+        "active": False,
+        "lane": None,
+        "remaining": 0.0,
+        "duration": 0.0,
+        "reason": None,
+    }
+
+
+def test_emergency_vehicle_override_populates_emergency_info_and_clears_on_expiry():
+    controller = make_controller(min_green=8)
+    controller.update(density(north=9, east=1), now=0.0)
+
+    controller.handle_emergency_vehicle("east", "AMBULANCE", duration=25, now=200.0)
+    active = controller.get_signal_status(now=205.0)
+    assert active["emergency"] is True
+    assert active["emergency_lane"] == "east"
+    assert active["emergency_info"] == {
+        "active": True,
+        "lane": "east",
+        "remaining": 20.0,
+        "duration": 25.0,
+        "reason": "emergency: AMBULANCE",
+    }
+    assert active["signals"]["east"]["remaining"] == 20.0
+
+    controller.update(density(north=9, east=1), now=225.0)
+    expired = controller.get_signal_status(now=225.0)
+    assert expired["phase"] == "YELLOW"
+    assert expired["emergency"] is False
+    assert expired["emergency_lane"] is None
+    assert expired["emergency_info"] == {
+        "active": False,
+        "lane": None,
+        "remaining": 0.0,
+        "duration": 0.0,
+        "reason": None,
+    }
+
+
+def test_force_green_before_initial_update_preserves_override():
+    controller = make_controller(min_green=8)
+    controller.force_green("south", duration=30, reason="operator override (admin)", now=50.0)
+    controller.update(density(north=10, south=0), now=51.0)
+    status = controller.get_signal_status(now=51.0)
+    assert status["green_lane"] == "south"
+    assert status["phase"] == "GREEN"
+    assert status["emergency"] is True
+    assert status["emergency_info"]["remaining"] == 29.0
+    assert status["signals"]["south"]["remaining"] == 29.0

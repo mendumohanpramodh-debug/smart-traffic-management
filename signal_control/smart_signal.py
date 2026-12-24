@@ -51,6 +51,8 @@ class SmartSignalController:
         self._last_index = -1
         self._emergency_lane: str | None = None
         self._emergency_until = 0.0
+        self._emergency_duration = 0.0
+        self._emergency_reason: str | None = None
         self._initialized = False
 
     # ------------------------------------------------------------------
@@ -86,15 +88,16 @@ class SmartSignalController:
             self._set_lane(lane, "RED", 0.0, "all-red clearance")
 
     # ------------------------------------------------------------------
-    def _start_phase(self, lane: str, now: float, reason: str) -> None:
+    def _start_phase(self, lane: str, now: float, reason: str, duration: float | None = None) -> None:
+        phase_duration = self.min_green if duration is None else max(1.0, float(duration))
         self.green_lane = lane
         self.phase_state = "GREEN"
         self.phase_started = now
-        self.phase_until = now + self.min_green
+        self.phase_until = now + phase_duration
         for other in self.lanes:
             if other != lane:
                 self._set_lane(other, "RED", 0.0, reason)
-        self._set_lane(lane, "GREEN", self.min_green, reason)
+        self._set_lane(lane, "GREEN", phase_duration, reason)
         logger.info("green phase -> %s (%s)", lane, reason)
 
     def _to_yellow(self, now: float) -> None:
@@ -147,12 +150,21 @@ class SmartSignalController:
         if self._emergency_lane and now < self._emergency_until:
             remaining = self._emergency_until - now
             if self.phase_state != "GREEN" or self.green_lane != self._emergency_lane:
-                self._start_phase(self._emergency_lane, now, "emergency priority")
+                self._start_phase(
+                    self._emergency_lane,
+                    now,
+                    self._emergency_reason or "emergency priority",
+                    duration=remaining,
+                )
+            self.phase_until = self._emergency_until
             self.state[self._emergency_lane]["remaining"] = remaining
             return
         if self._emergency_lane and now >= self._emergency_until:
             logger.info("emergency priority ended for %s", self._emergency_lane)
             self._emergency_lane = None
+            self._emergency_until = 0.0
+            self._emergency_duration = 0.0
+            self._emergency_reason = None
             self._to_yellow(now)
             return
 
@@ -203,13 +215,17 @@ class SmartSignalController:
             if lane not in self.lanes:
                 raise ValueError(f"unknown lane {lane!r}")
             now = time.monotonic() if now is None else now
+            bounded_duration = max(1.0, float(duration))
             try:
+                self._initialized = True
                 self._emergency_lane = lane
-                self._emergency_until = now + max(1.0, float(duration))
-                self._start_phase(lane, now, reason)
+                self._emergency_duration = bounded_duration
+                self._emergency_reason = reason
+                self._emergency_until = now + bounded_duration
+                self._start_phase(lane, now, reason, duration=bounded_duration)
             finally:
                 events = self._drain_events()
-        logger.info("priority green forced for %s for %.0fs", lane, duration)
+        logger.info("priority green forced for %s for %.0fs", lane, bounded_duration)
         self._dispatch_events(events)
 
     def handle_emergency_vehicle(
@@ -229,6 +245,8 @@ class SmartSignalController:
                 try:
                     self._emergency_lane = None
                     self._emergency_until = 0.0
+                    self._emergency_duration = 0.0
+                    self._emergency_reason = None
                     self._to_yellow(time.monotonic() if now is None else now)
                 finally:
                     events = self._drain_events()
@@ -243,23 +261,34 @@ class SmartSignalController:
     def get_signal_status(self, now: float | None = None) -> dict:
         with self._lock:
             now = time.monotonic() if now is None else now
+            emergency = bool(self._emergency_lane and now < self._emergency_until)
+            emergency_remaining = round(max(0.0, self._emergency_until - now), 1) if emergency else 0.0
             signals = {}
             for lane, info in self.state.items():
                 remaining = info["remaining"]
-                if lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
+                if emergency and lane == self._emergency_lane and self.phase_state == "GREEN":
+                    remaining = max(0.0, self._emergency_until - now)
+                elif lane == self.green_lane and self.phase_state in ("GREEN", "YELLOW"):
                     remaining = max(0.0, self.phase_until - now)
                 signals[lane] = {
                     "state": info["state"],
                     "remaining": round(float(remaining), 1),
                     "demand": self.demand.get(lane, 0),
                 }
-            emergency = bool(self._emergency_lane and now < self._emergency_until)
+            emergency_info = {
+                "active": emergency,
+                "lane": self._emergency_lane if emergency else None,
+                "remaining": emergency_remaining,
+                "duration": round(float(self._emergency_duration), 1) if emergency else 0.0,
+                "reason": self._emergency_reason if emergency else None,
+            }
             return {
                 "signals": signals,
                 "green_lane": self.green_lane,
                 "phase": self.phase_state,
                 "emergency": emergency,
                 "emergency_lane": self._emergency_lane if emergency else None,
+                "emergency_info": emergency_info,
                 "min_green": self.min_green,
                 "max_green": self.max_green,
                 "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

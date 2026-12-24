@@ -554,3 +554,106 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'aria-valuemax="100"' in upload_html
     assert 'aria-valuenow="0"' in upload_html
     assert 'aria-valuetext="0%"' in upload_html
+
+
+def test_stats_and_signals_reflect_live_manual_and_vehicle_overrides(admin_client, app):
+    system = app.extensions["traffic"]["system"]
+    token = page_csrf(admin_client)
+
+    # Seed a stale snapshot to confirm /api/stats reads live controller state.
+    system.latest_results = {
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "density": {"total_vehicles": 0, "lane_counts": {}, "density_levels": {}},
+        "signals": {
+            "signals": {"north": {"state": "RED", "remaining": 0.0, "demand": 0}},
+            "green_lane": "east",
+            "phase": "GREEN",
+            "emergency": False,
+            "emergency_lane": None,
+        },
+    }
+
+    idle_stats = admin_client.get("/api/stats").json
+    assert idle_stats["emergency"] is False
+    assert idle_stats["emergency_lane"] is None
+    assert idle_stats["emergency_info"] == {
+        "active": False,
+        "lane": None,
+        "remaining": 0.0,
+        "duration": 0.0,
+        "reason": None,
+    }
+
+    # Manual operator override should appear immediately in /api/stats and /api/signals.
+    override_resp = admin_client.post(
+        "/api/override",
+        json={"lane": "north", "duration": 30},
+        headers={"X-CSRF-Token": token},
+    )
+    assert override_resp.status_code == 200
+    assert override_resp.json["signals"]["emergency_info"]["active"] is True
+    assert override_resp.json["signals"]["emergency_info"]["duration"] == 30.0
+
+    stats = admin_client.get("/api/stats").json
+    assert stats["emergency"] is True
+    assert stats["emergency_lane"] == "north"
+    assert stats["emergency_info"]["active"] is True
+    assert stats["emergency_info"]["lane"] == "north"
+    assert stats["emergency_info"]["duration"] == 30.0
+    assert stats["emergency_info"]["reason"] == "operator override (admin)"
+    assert stats["emergency_info"]["remaining"] > 20.0
+    assert stats["signal"]["north"]["state"] == "GREEN"
+    assert stats["signal"]["north"]["remaining"] == stats["emergency_info"]["remaining"]
+
+    signals_resp = admin_client.get("/api/signals").json["signals"]
+    assert signals_resp["emergency"] is True
+    assert signals_resp["emergency_lane"] == "north"
+    assert signals_resp["emergency_info"]["lane"] == "north"
+    assert signals_resp["emergency_info"]["duration"] == 30.0
+
+    # Clearing override immediately updates /api/stats.
+    clear_resp = admin_client.post(
+        "/api/override/clear",
+        json={},
+        headers={"X-CSRF-Token": token},
+    )
+    assert clear_resp.status_code == 200
+    cleared_stats = admin_client.get("/api/stats").json
+    assert cleared_stats["emergency"] is False
+    assert cleared_stats["emergency_lane"] is None
+    assert cleared_stats["emergency_info"]["active"] is False
+
+    # Automated emergency vehicle override should also appear immediately in /api/stats and /api/signals.
+    system.signal_controller.handle_emergency_vehicle("east", "AMBULANCE", duration=30)
+    auto_stats = admin_client.get("/api/stats").json
+    assert auto_stats["emergency"] is True
+    assert auto_stats["emergency_lane"] == "east"
+    assert auto_stats["emergency_info"]["active"] is True
+    assert auto_stats["emergency_info"]["lane"] == "east"
+    assert auto_stats["emergency_info"]["duration"] == 30.0
+    assert auto_stats["emergency_info"]["reason"] == "emergency: AMBULANCE"
+    assert auto_stats["emergency_info"]["remaining"] > 20.0
+    assert auto_stats["signal"]["east"]["remaining"] == auto_stats["emergency_info"]["remaining"]
+
+    auto_signals = admin_client.get("/api/signals").json["signals"]
+    assert auto_signals["emergency_info"]["reason"] == "emergency: AMBULANCE"
+    assert auto_signals["emergency_lane"] == "east"
+
+
+def test_emergency_banner_controls_respect_rbac_and_have_no_duplicate_button(admin_client, app):
+    admin_html = admin_client.get("/").get_data(as_text=True)
+    assert 'id="clear-emergency-2"' not in admin_html
+    assert 'id="clear-emergency"' in admin_html
+    assert 'id="emergency-progress"' in admin_html
+    assert 'id="emergency-progress-fill"' in admin_html
+
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer_banner", hash_password("ViewerPass!123"), "viewer"
+    )
+    viewer = app.test_client()
+    login(viewer, "viewer_banner", "ViewerPass!123")
+    viewer_html = viewer.get("/").get_data(as_text=True)
+    assert 'id="emergency-banner"' in viewer_html
+    assert 'id="emergency-progress"' in viewer_html
+    assert 'id="clear-emergency"' not in viewer_html
+    assert 'id="clear-emergency-2"' not in viewer_html
