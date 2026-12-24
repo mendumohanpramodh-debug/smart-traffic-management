@@ -390,6 +390,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             }
         )
 
+    def _is_compact() -> bool:
+        return request.args.get("compact", "").strip().lower() in ("1", "true", "yes")
+
     @app.route("/api/stats")
     @api_auth
     def api_stats():
@@ -397,6 +400,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         density = results.get("density", {})
         stats = system.stats()
         signals = results.get("signals", system.signal_controller.get_signal_status())
+        db_info = (
+            {"window_hours": 24, "violations": system.db.violation_count(24)}
+            if _is_compact()
+            else system.db.summary()
+        )
         return jsonify(
             {
                 "vehicles_current_frame": density.get("total_vehicles", 0),
@@ -413,7 +421,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "signal_changes": stats.get("signal_changes", 0),
                 "detector": system.density_detector.model_info(),
                 "worker": worker.status(),
-                "db": system.db.summary(),
+                "db": db_info,
                 "updated_at": results.get("timestamp"),
             }
         )
@@ -421,6 +429,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations")
     @api_auth
     def api_violations():
+        if _is_compact():
+            return jsonify({"recent": system.db.recent_violations(25)})
         results = system.snapshot()
         violations = results.get("violations", {})
         emergencies = results.get("emergencies", {})
@@ -450,7 +460,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/audit")
     @login_required("admin")
     def api_audit():
-        return jsonify({"recent": system.db.recent_audit(100)})
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = 100
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return jsonify({"error": "limit must be an integer"}), 400
+            limit = max(1, min(limit, 100))
+        return jsonify({"recent": system.db.recent_audit(limit)})
 
     @app.route("/api/users", methods=["GET"])
     @login_required("admin")
