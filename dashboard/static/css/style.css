@@ -33,6 +33,18 @@ h2 { font-size: 1.02rem; }
 .muted { color: var(--muted); }
 .small { font-size: .82rem; }
 .hidden { display: none !important; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 .topbar {
   display: flex; align-items: center; gap: 22px;
@@ -176,12 +188,18 @@ h2 { font-size: 1.02rem; }
 
 .upload-form { margin-top: 14px; }
 .dropzone {
+  position: relative;
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   padding: 34px 20px; border: 1.5px dashed #33507c; border-radius: 12px;
   background: #0f1a2c; cursor: pointer; text-align: center;
 }
 .dropzone:hover, .dropzone.dragover { border-color: var(--accent); background: #10243a; }
-.dropzone input { display: none; }
+.dropzone:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: var(--accent);
+  background: #10243a;
+}
 .drop-icon { font-size: 1.6rem; color: var(--accent); }
 .upload-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
 .progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 14px; }

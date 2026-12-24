@@ -238,3 +238,24 @@ def test_upload_processes_video_and_serves_output(admin_client, tiny_video, app)
 def test_output_path_traversal_is_blocked(admin_client):
     assert admin_client.get("/output/../../config/system_config.json").status_code == 404
     assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
+
+
+def test_upload_page_file_input_is_keyboard_accessible(admin_client):
+    page = admin_client.get("/upload")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+
+    input_match = re.search(r'<input\b[^>]*\bid="video-input"[^>]*>', html)
+    assert input_match is not None
+    assert re.search(r'\bclass="[^"]*\bsr-only\b[^"]*"', input_match.group(0))
+    assert re.search(
+        r'<span\b[^>]*\bclass="[^"]*\bdrop-icon\b[^"]*"[^>]*\baria-hidden="true"[^>]*>',
+        html,
+    )
+
+    css_resp = admin_client.get("/static/css/style.css")
+    assert css_resp.status_code == 200
+    css = css_resp.get_data(as_text=True)
+    assert ".sr-only" in css
+    assert ".dropzone:focus-within" in css
+    assert not re.search(r"\.dropzone\s+input\s*\{[^}]*display\s*:\s*none", css)
