@@ -450,7 +450,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/readyz")
     def readyz():
         detector_ok = system.density_detector.available
-        worker_ok = worker.running or not worker_enabled
+        worker_status = worker.status()
+        worker_state = worker_status.get("state", "offline")
+        worker_ok = (worker_state == "live") or not app.extensions["traffic"]["worker_enabled"]
         db_ok = system.db.ping()
         ready = detector_ok and worker_ok and db_ok
         return (
@@ -459,6 +461,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                     "status": "ready" if ready else "not_ready",
                     "detector": detector_ok,
                     "worker": worker_ok,
+                    "worker_state": worker_state,
                     "database": db_ok,
                 }
             ),
@@ -489,7 +492,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             f"traffic_fps {stats.get('fps', 0)}",
             "# HELP traffic_worker_up Live worker state",
             "# TYPE traffic_worker_up gauge",
-            f"traffic_worker_up {1 if worker_status.get('running') else 0}",
+            f"traffic_worker_up {1 if worker_status.get('state') == 'live' else 0}",
             "# HELP traffic_violations_24h Violations recorded in the last 24h",
             "# TYPE traffic_violations_24h gauge",
             f"traffic_violations_24h {summary.get('violations', 0)}",
@@ -648,6 +651,20 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         system.signal_controller.clear_emergency()
         system.db.audit(current_user()["username"], current_user()["role"], "signal_override_clear", "", client_ip())
         return jsonify({"status": "ok", "signals": system.signal_controller.get_signal_status()})
+
+    @app.route("/api/worker/reconnect", methods=["POST"])
+    @login_required("operator")
+    @require_csrf
+    def api_worker_reconnect():
+        worker.reconnect()
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "worker_reconnect",
+            worker.source_label,
+            client_ip(),
+        )
+        return jsonify({"status": "ok", "worker": worker.status()})
 
     # ------------------------------------------------------------------
     @app.route("/upload", methods=["GET", "POST"])
