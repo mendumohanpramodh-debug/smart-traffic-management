@@ -17,7 +17,7 @@ from collections import defaultdict, deque
 from functools import wraps
 from typing import Callable, Iterable
 
-from flask import current_app, g, jsonify, redirect, request, session, url_for
+from flask import abort, current_app, g, jsonify, redirect, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -185,7 +185,7 @@ def login_required(roles: Iterable[str] | str | None = None):
             if required and not role_allows(user.get("role"), required):
                 if _wants_json():
                     return jsonify({"error": "insufficient role", "required": required}), 403
-                return "Forbidden: insufficient role", 403
+                abort(403)
             return view(*args, **kwargs)
 
         return wrapped

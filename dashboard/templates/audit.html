@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Audit trail · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Audit trail</h1>
+</div>
+{% endblock %}
+{% block content %}
+<section class="grid">
+  <article class="panel panel-audit" id="audit">
+    <header class="panel-head">
+      <h2>Recent administrator actions</h2>
+      <span class="badge">admin</span>
+    </header>
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Administrator audit trail</caption>
+        <thead>
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col">User</th>
+            <th scope="col">Action</th>
+            <th scope="col">Detail</th>
+            <th scope="col">IP</th>
+          </tr>
+        </thead>
+        <tbody id="audit-body"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </article>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/audit.js') }}"></script>{% endblock %}

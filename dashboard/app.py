@@ -298,7 +298,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
             "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
-        if request.path.startswith("/api/") or request.path in ("/", "/stream"):
+        if request.path.startswith("/api/") or request.path in ("/", "/stream", "/audit"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -383,6 +383,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             lanes=list(system.signal_controller.lanes),
             worker=worker.status(),
         )
+
+    @app.route("/audit")
+    @login_required("admin")
+    def audit():
+        return render_template("audit.html")
 
     def _stream(release_slot):
         boundary = "frame"

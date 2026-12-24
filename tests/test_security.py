@@ -466,3 +466,45 @@ def test_acceptance_password_change_logout_and_deactivation_revoke_sessions(app)
     anon = app.test_client()
     assert anon.get("/api/stats", headers={"X-API-Key": "test-api-key"}).status_code == 200
 
+
+def test_audit_route_rbac_redirect_and_cache_control(app):
+    from urllib.parse import parse_qs
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("viewer_audit", hash_password("ViewerPass!123"), "viewer")
+    db.create_user("operator_audit", hash_password("OperatorPass!123"), "operator")
+
+    # Unauthenticated request redirects to /login?next=/audit
+    anon = app.test_client()
+    anon_resp = anon.get("/audit")
+    assert anon_resp.status_code == 302
+    parsed_loc = urlsplit(anon_resp.headers["Location"])
+    assert parsed_loc.path == "/login"
+    assert parse_qs(parsed_loc.query).get("next") == ["/audit"]
+
+    # Viewer and operator receive 403 error page with no active nav tab
+    for username, password in (("viewer_audit", "ViewerPass!123"), ("operator_audit", "OperatorPass!123")):
+        non_admin = app.test_client()
+        login(non_admin, username, password)
+        resp = non_admin.get("/audit")
+        assert resp.status_code == 403
+        assert resp.headers.get("Cache-Control") == "no-store"
+        body = resp.get_data(as_text=True)
+        assert '<h1 class="error-code">403</h1>' in body
+        nav_match = re.search(r'<nav class="topnav"[^>]*>(.*?)</nav>', body, re.S)
+        assert nav_match is not None
+        assert 'class="active"' not in nav_match.group(1)
+        assert 'aria-current="page"' not in nav_match.group(1)
+        assert 'href="/audit"' not in nav_match.group(1)
+
+    # Admin receives 200 with Cache-Control: no-store
+    admin = app.test_client()
+    login(admin, "admin", "ChangeMe!123")
+    admin_resp = admin.get("/audit")
+    assert admin_resp.status_code == 200
+    assert admin_resp.headers.get("Cache-Control") == "no-store"
+    admin_body = admin_resp.get_data(as_text=True)
+    assert 'id="audit-body"' in admin_body
+    assert "js/audit.js" in admin_body
+
+

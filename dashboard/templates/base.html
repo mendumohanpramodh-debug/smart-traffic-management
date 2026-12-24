@@ -16,9 +16,9 @@
       <span class="tag">v{{ version }}</span>
     </a>
     <nav class="topnav" aria-label="Primary">
-      <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' %} class="active" aria-current="page"{% endif %}>Live</a>
-      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
-      {% if user and user.role == 'admin' %}<a href="{{ url_for('index') }}#audit">Audit</a>{% endif %}
+      <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' and not code %} class="active" aria-current="page"{% endif %}>Live</a>
+      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' and not code %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
+      {% if user and user.role == 'admin' %}<a href="{{ url_for('audit') }}"{% if request.endpoint == 'audit' and not code %} class="active" aria-current="page"{% endif %}>Audit</a>{% endif %}
     </nav>
     <div class="userbox">
       {% if user %}
