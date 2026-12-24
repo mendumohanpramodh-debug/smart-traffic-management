@@ -1,0 +1,40 @@
+[Unit]
+Description=Smart Traffic Management Service
+Documentation=file:///opt/smart-traffic-management/docs/DEPLOYMENT.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smarttraffic
+Group=smarttraffic
+WorkingDirectory=/opt/smart-traffic-management
+EnvironmentFile=-/etc/smart-traffic/env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/smart-traffic-management/.venv/bin/gunicorn -c gunicorn.conf.py wsgi:app
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+KillSignal=SIGTERM
+UMask=0027
+
+# Systemd sandboxing and hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/opt/smart-traffic-management/data /opt/smart-traffic-management/logs /opt/smart-traffic-management/uploads /opt/smart-traffic-management/output
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=smart-traffic
+
+[Install]
+WantedBy=multi-user.target
