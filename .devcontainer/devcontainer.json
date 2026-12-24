@@ -1,0 +1,41 @@
+{
+  "name": "Smart Traffic Management",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "remoteUser": "vscode",
+  "postCreateCommand": "if [ -f requirements-cpu.txt ]; then pip install --no-cache-dir -r requirements-cpu.txt; else pip install --no-cache-dir -r requirements.txt; fi",
+  "forwardPorts": [5000],
+  "portsAttributes": {
+    "5000": {
+      "label": "Smart Traffic Dashboard",
+      "onAutoForward": "notify"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "tamasfe.even-better-toml",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.unittestEnabled": false,
+        "python.testing.pytestArgs": ["tests"],
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+          }
+        }
+      }
+    }
+  },
+  "remoteEnv": {
+    "TRAFFIC_ENV": "development",
+    "PYTHONUNBUFFERED": "1"
+  }
+}
