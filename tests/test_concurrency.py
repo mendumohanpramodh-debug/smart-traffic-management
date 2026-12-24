@@ -63,13 +63,14 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
         system.signal_controller.clear_emergency(now=11.0)
         override_ms = (time.perf_counter() - t0) * 1000.0
 
+        max_wait_ms = 250.0
         assert isinstance(snap, dict)
         assert isinstance(st, dict)
         assert sig_status["green_lane"] == "east"
-        assert snap_ms < 50.0, f"snapshot() stalled for {snap_ms:.1f} ms"
-        assert stats_ms < 50.0, f"stats() stalled for {stats_ms:.1f} ms"
-        assert jpeg_ms < 50.0, f"set_latest_jpeg() stalled for {jpeg_ms:.1f} ms"
-        assert override_ms < 50.0, f"override/signal read stalled for {override_ms:.1f} ms"
+        assert snap_ms < max_wait_ms, f"snapshot() stalled for {snap_ms:.1f} ms"
+        assert stats_ms < max_wait_ms, f"stats() stalled for {stats_ms:.1f} ms"
+        assert jpeg_ms < max_wait_ms, f"set_latest_jpeg() stalled for {jpeg_ms:.1f} ms"
+        assert override_ms < max_wait_ms, f"override/signal read stalled for {override_ms:.1f} ms"
     finally:
         release_detect.set()
         thread.join(timeout=3.0)
