@@ -44,7 +44,16 @@ from flask import (
 )
 from werkzeug.utils import secure_filename
 
-from core.config import load_config, project_path, redact
+from core.config import (
+    ConfigError,
+    ConfigValidationError,
+    load_config,
+    project_path,
+    redact,
+    resolve_config_path,
+    save_zone_config,
+    validate_zones,
+)
 from core.db import Database
 from core.logging_setup import setup_logging
 from core.security import (
@@ -186,7 +195,8 @@ def _cleanup_stale_files(directory: Path, max_age_seconds: float) -> int:
 
 
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
-    config = load_config(config_path)
+    resolved_config_path = resolve_config_path(config_path)
+    config = load_config(resolved_config_path)
     setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
 
     app = Flask(__name__, template_folder="templates", static_folder="static")
@@ -261,6 +271,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
         "config": config,
+        "config_path": resolved_config_path,
         "system": system,
         "worker": worker,
         "worker_enabled": worker_enabled,
@@ -298,7 +309,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
             "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
-        if request.path.startswith("/api/") or request.path in ("/", "/stream"):
+        if request.path.startswith("/api/") or request.path in ("/", "/stream", "/calibration", "/snapshot.jpg"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -437,10 +448,71 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/snapshot.jpg")
     @login_required("viewer")
     def snapshot():
-        jpeg = system.latest_frame_jpeg
+        raw = request.args.get("raw", "").strip().lower() in ("1", "true", "yes")
+        jpeg = system.latest_raw_frame_jpeg if raw else system.latest_frame_jpeg
         if not jpeg:
             abort(404)
         return Response(jpeg, mimetype="image/jpeg")
+
+    @app.route("/calibration")
+    @login_required("admin")
+    def calibration():
+        return render_template(
+            "calibration.html",
+            resolution=config.get("resolution", [1280, 720]),
+            worker=worker.status(),
+        )
+
+    def _serialize_zones() -> dict:
+        normalized = validate_zones(
+            config.get("lanes", {}),
+            config.get("stopline", {}),
+            config.get("footpath_regions", {}),
+        )
+        return {
+            "lanes": normalized["lanes"],
+            "stopline": normalized["stopline"],
+            "footpath_regions": normalized["footpath_regions"],
+            "resolution": config.get("resolution", [1280, 720]),
+            "active_lanes": list(system.signal_controller.lanes),
+        }
+
+    @app.route("/api/config/zones", methods=["GET"])
+    @login_required("operator")
+    def api_config_zones_get():
+        return jsonify(_serialize_zones())
+
+    @app.route("/api/config/zones", methods=["PUT"])
+    @login_required("admin")
+    @require_csrf
+    def api_config_zones_put():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "JSON object payload is required", "errors": [{"field": "body", "message": "JSON object payload is required"}]}), 400
+        try:
+            saved = save_zone_config(payload, path=resolved_config_path)
+        except ConfigValidationError as exc:
+            return jsonify({"error": str(exc), "errors": exc.field_errors}), 400
+        except ConfigError as exc:
+            return jsonify({"error": str(exc), "errors": [{"field": "config", "message": str(exc)}]}), 400
+
+        config["lanes"] = saved["lanes"]
+        config["stopline"] = saved["stopline"]
+        config["footpath_regions"] = saved["footpath_regions"]
+        system.reload_zones(config)
+
+        active_lane_count = sum(1 for info in saved["lanes"].values() if info.get("enabled", True))
+        active_fp_count = sum(1 for info in saved["footpath_regions"].values() if info.get("enabled", True))
+        sl = saved["stopline"]
+        sl_summary = f"on({sl.get('y', 0.6):g})" if sl.get("enabled", True) else "off"
+        detail = (
+            f"lanes={active_lane_count}/{len(saved['lanes'])} "
+            f"stopline={sl_summary} "
+            f"footpaths={active_fp_count}/{len(saved['footpath_regions'])}"
+        )
+        user = current_user()
+        system.db.audit(user["username"], user["role"], "zones_update", detail, client_ip())
+        return jsonify({"status": "ok", **_serialize_zones()})
 
     # ------------------------------------------------------------------
     @app.route("/healthz")

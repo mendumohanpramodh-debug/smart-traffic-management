@@ -38,7 +38,10 @@
   <article class="panel panel-live">
     <header class="panel-head">
       <h2>Live intersection</h2>
-      <span id="live-badge" class="badge badge-live">LIVE</span>
+      <div class="panel-head-actions">
+        {% if user and user.role == 'admin' %}<a class="btn btn-small btn-ghost" href="{{ url_for('calibration') }}">Calibrate zones</a>{% endif %}
+        <span id="live-badge" class="badge badge-live">LIVE</span>
+      </div>
     </header>
     <div class="video-wrap">
       <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">

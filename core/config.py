@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -24,6 +26,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 class ConfigError(ValueError):
     """Raised when the configuration is structurally invalid."""
+
+
+class ConfigValidationError(ConfigError):
+    """Raised when zone or configuration fields fail validation."""
+
+    def __init__(self, message: str, field_errors: list[dict[str, str]] | None = None):
+        super().__init__(message)
+        self.field_errors: list[dict[str, str]] = field_errors or []
 
 
 DEFAULTS: dict[str, Any] = {
@@ -80,6 +90,7 @@ DEFAULTS: dict[str, Any] = {
         "cooldown_seconds": 8,
         "min_confidence": 0.4,
     },
+    "footpath_regions": {},
     "database": {"path": "data/traffic.db"},
     "logging": {"level": "INFO", "dir": "logs"},
     "uploads": {
@@ -159,6 +170,191 @@ def _apply_env(config: dict) -> dict:
     return config
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _validate_polygon(
+    points: Any,
+    field_prefix: str,
+    errors: list[dict[str, str]],
+) -> list[list[float]] | None:
+    if not isinstance(points, list) or len(points) < 3:
+        errors.append({"field": field_prefix, "message": f"{field_prefix} needs a polygon with at least 3 points"})
+        return None
+    normalized_points: list[list[float]] = []
+    valid = True
+    for idx, point in enumerate(points):
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            errors.append({"field": f"{field_prefix}[{idx}]", "message": f"{field_prefix} has an invalid point: {point!r}"})
+            valid = False
+            continue
+        x, y = point
+        if not (_is_number(x) and _is_number(y)):
+            errors.append({"field": f"{field_prefix}[{idx}]", "message": f"{field_prefix} point {idx} coordinates must be numbers"})
+            valid = False
+            continue
+        fx, fy = float(x), float(y)
+        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+            errors.append(
+                {
+                    "field": f"{field_prefix}[{idx}]",
+                    "message": f"{field_prefix} point {idx} coordinates must be normalized within [0.0, 1.0]",
+                }
+            )
+            valid = False
+            continue
+        normalized_points.append([round(fx, 4), round(fy, 4)])
+    return normalized_points if valid else None
+
+
+def validate_zones(
+    lanes: Any,
+    stopline: Any = None,
+    footpath_regions: Any = None,
+) -> dict[str, Any]:
+    """Validate and normalize ``lanes``, ``stopline``, and ``footpath_regions``.
+
+    Raises :class:`ConfigValidationError` with field-level details on failure.
+    """
+    errors: list[dict[str, str]] = []
+    norm_lanes: dict[str, dict[str, Any]] = {}
+    active_lanes = 0
+
+    if not isinstance(lanes, dict) or not lanes:
+        errors.append({"field": "lanes", "message": "lanes must be a non-empty object"})
+    else:
+        for raw_lane, info in lanes.items():
+            lane = str(raw_lane).strip() if isinstance(raw_lane, str) else ""
+            if not lane:
+                errors.append({"field": "lanes", "message": "lane identifiers must be non-empty strings"})
+                continue
+            if not isinstance(info, dict):
+                errors.append({"field": f"lanes.{lane}", "message": f"lane {lane!r} must be an object"})
+                continue
+            enabled = info.get("enabled", True)
+            if not isinstance(enabled, bool):
+                errors.append({"field": f"lanes.{lane}.enabled", "message": f"lane {lane!r} enabled flag must be a boolean"})
+                continue
+            name = info.get("name", lane)
+            if not isinstance(name, str) or not name.strip():
+                name = lane
+            pts = _validate_polygon(info.get("region"), f"lanes.{lane}.region", errors)
+            if pts is not None:
+                norm_lanes[lane] = {
+                    "name": name.strip(),
+                    "region": pts,
+                    "enabled": enabled,
+                }
+                if enabled:
+                    active_lanes += 1
+        if norm_lanes and active_lanes == 0:
+            errors.append({"field": "lanes", "message": "at least one lane must be enabled"})
+
+    norm_stopline: dict[str, Any] = {
+        "enabled": True,
+        "y": 0.6,
+        "lane": next((k for k, v in norm_lanes.items() if v.get("enabled", True)), "south"),
+        "y_by_lane": {},
+    }
+    if stopline is not None:
+        if not isinstance(stopline, dict):
+            errors.append({"field": "stopline", "message": "stopline must be an object"})
+        else:
+            sl_enabled = stopline.get("enabled", True)
+            if not isinstance(sl_enabled, bool):
+                errors.append({"field": "stopline.enabled", "message": "stopline.enabled must be a boolean"})
+            sl_y = stopline.get("y", 0.6)
+            if not _is_number(sl_y) or not (0.0 <= float(sl_y) <= 1.0):
+                errors.append({"field": "stopline.y", "message": "stopline.y must be a number within [0.0, 1.0]"})
+            else:
+                sl_y = round(float(sl_y), 4)
+            sl_lane = stopline.get("lane", norm_stopline["lane"])
+            if not isinstance(sl_lane, str) or not sl_lane.strip():
+                errors.append({"field": "stopline.lane", "message": "stopline.lane must be a non-empty string"})
+            else:
+                sl_lane = sl_lane.strip()
+            raw_by_lane = stopline.get("y_by_lane", {})
+            norm_by_lane: dict[str, float] = {}
+            if raw_by_lane is None:
+                raw_by_lane = {}
+            if not isinstance(raw_by_lane, dict):
+                errors.append({"field": "stopline.y_by_lane", "message": "stopline.y_by_lane must be an object"})
+            else:
+                for k, v in raw_by_lane.items():
+                    lane_key = str(k).strip() if isinstance(k, str) else ""
+                    if not lane_key:
+                        errors.append({"field": "stopline.y_by_lane", "message": "stopline.y_by_lane keys must be non-empty strings"})
+                        continue
+                    if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
+                        errors.append(
+                            {
+                                "field": f"stopline.y_by_lane.{lane_key}",
+                                "message": f"stopline.y_by_lane.{lane_key} must be a number within [0.0, 1.0]",
+                            }
+                        )
+                        continue
+                    norm_by_lane[lane_key] = round(float(v), 4)
+            if not errors or (isinstance(sl_enabled, bool) and _is_number(sl_y)):
+                norm_stopline = {
+                    "enabled": bool(sl_enabled) if isinstance(sl_enabled, bool) else True,
+                    "y": float(sl_y) if _is_number(sl_y) else 0.6,
+                    "lane": sl_lane if isinstance(sl_lane, str) and sl_lane else norm_stopline["lane"],
+                    "y_by_lane": norm_by_lane,
+                }
+
+    norm_footpaths: dict[str, dict[str, Any]] = {}
+    if footpath_regions is not None:
+        if not isinstance(footpath_regions, dict):
+            errors.append({"field": "footpath_regions", "message": "footpath_regions must be an object"})
+        else:
+            for raw_name, entry in footpath_regions.items():
+                zone_id = str(raw_name).strip() if isinstance(raw_name, str) else ""
+                if not zone_id:
+                    errors.append({"field": "footpath_regions", "message": "footpath region identifiers must be non-empty strings"})
+                    continue
+                if isinstance(entry, list):
+                    pts = _validate_polygon(entry, f"footpath_regions.{zone_id}", errors)
+                    if pts is not None:
+                        norm_footpaths[zone_id] = {"name": zone_id, "region": pts, "enabled": True}
+                elif isinstance(entry, dict):
+                    enabled = entry.get("enabled", True)
+                    if not isinstance(enabled, bool):
+                        errors.append(
+                            {
+                                "field": f"footpath_regions.{zone_id}.enabled",
+                                "message": f"footpath_regions.{zone_id}.enabled must be a boolean",
+                            }
+                        )
+                        continue
+                    display_name = entry.get("name", zone_id)
+                    if not isinstance(display_name, str) or not display_name.strip():
+                        display_name = zone_id
+                    pts = _validate_polygon(entry.get("region"), f"footpath_regions.{zone_id}.region", errors)
+                    if pts is not None:
+                        norm_footpaths[zone_id] = {
+                            "name": display_name.strip(),
+                            "region": pts,
+                            "enabled": enabled,
+                        }
+                else:
+                    errors.append(
+                        {
+                            "field": f"footpath_regions.{zone_id}",
+                            "message": f"footpath_regions.{zone_id} must be a polygon list or object",
+                        }
+                    )
+
+    if errors:
+        raise ConfigValidationError("; ".join(item["message"] for item in errors), field_errors=errors)
+
+    return {
+        "lanes": norm_lanes,
+        "stopline": norm_stopline,
+        "footpath_regions": norm_footpaths,
+    }
+
+
 def _validate(config: dict) -> None:
     if not isinstance(config.get("resolution"), (list, tuple)) or len(config["resolution"]) != 2:
         raise ConfigError("resolution must be [width, height]")
@@ -169,16 +365,11 @@ def _validate(config: dict) -> None:
     if int(config.get("detection_interval", 0)) < 1:
         raise ConfigError("detection_interval must be >= 1")
 
-    lanes = config.get("lanes")
-    if not isinstance(lanes, dict) or not lanes:
-        raise ConfigError("lanes must be a non-empty object")
-    for lane, info in lanes.items():
-        region = info.get("region") if isinstance(info, dict) else None
-        if not isinstance(region, list) or len(region) < 3:
-            raise ConfigError(f"lane {lane!r} needs a polygon with at least 3 points")
-        for point in region:
-            if not isinstance(point, (list, tuple)) or len(point) != 2:
-                raise ConfigError(f"lane {lane!r} has an invalid point: {point!r}")
+    validate_zones(
+        config.get("lanes"),
+        config.get("stopline"),
+        config.get("footpath_regions", {}),
+    )
 
     signal = config.get("signal", {})
     if not (1 <= int(signal.get("min_green", 0)) <= int(signal.get("max_green", 0))):
@@ -191,9 +382,14 @@ def _validate(config: dict) -> None:
         raise ConfigError("models.detector must be a model path or name")
 
 
+def resolve_config_path(path: str | os.PathLike | None = None) -> Path:
+    """Resolve the configuration JSON path using the same rules as ``load_config``."""
+    return Path(path) if path else project_path(_env("TRAFFIC_CONFIG", "config/system_config.json"))
+
+
 def load_config(path: str | os.PathLike | None = None) -> dict:
     """Load, merge, validate and return the effective configuration."""
-    config_path = Path(path) if path else project_path(_env("TRAFFIC_CONFIG", "config/system_config.json"))
+    config_path = resolve_config_path(path)
     loaded: dict[str, Any] = {}
     if config_path.exists():
         try:
@@ -211,6 +407,66 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
     config["detection_interval"] = int(config["detection_interval"])
     config["resolution"] = [int(config["resolution"][0]), int(config["resolution"][1])]
     return config
+
+
+def save_zone_config(zones: dict[str, Any], path: str | os.PathLike | None = None) -> dict[str, Any]:
+    """Validate and atomically merge zone updates into the configuration file.
+
+    Only ``lanes``, ``stopline``, and ``footpath_regions`` are updated on disk;
+    all other settings (including secrets and camera credentials) are preserved
+    verbatim from the existing JSON file.
+    """
+    if not isinstance(zones, dict):
+        raise ConfigValidationError("payload must be a JSON object", field_errors=[{"field": "body", "message": "payload must be a JSON object"}])
+
+    normalized = validate_zones(
+        zones.get("lanes"),
+        zones.get("stopline"),
+        zones.get("footpath_regions", {}),
+    )
+
+    config_path = resolve_config_path(path)
+    existing: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"invalid JSON in {config_path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{config_path} must contain a JSON object")
+        existing = raw
+
+    merged = copy.deepcopy(existing)
+    merged["lanes"] = copy.deepcopy(normalized["lanes"])
+    merged["stopline"] = copy.deepcopy(normalized["stopline"])
+    merged["footpath_regions"] = copy.deepcopy(normalized["footpath_regions"])
+
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(merged, indent=2) + "\n"
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(config_path.parent),
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, config_path)
+    except Exception:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+    return normalized
 
 
 def resolve_model_path(config: dict) -> Path | None:

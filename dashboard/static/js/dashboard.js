@@ -4,7 +4,7 @@
   const role = document.body.dataset.role || "";
   const canOperate = role === "operator" || role === "admin";
   const signalGrid = document.getElementById("signal-grid");
-  const lanes = signalGrid ? JSON.parse(signalGrid.dataset.lanes || "[]") : [];
+  let lanes = signalGrid ? JSON.parse(signalGrid.dataset.lanes || "[]") : [];
 
   const el = {
     statusDot: document.getElementById("status-dot"),
@@ -104,8 +104,23 @@
     });
   }
 
+  function syncLanes(signalMap) {
+    if (!signalMap || typeof signalMap !== "object") return;
+    const nextLanes = Object.keys(signalMap);
+    if (!nextLanes.length) return;
+    if (nextLanes.length === lanes.length && nextLanes.every(function (l, i) { return l === lanes[i]; })) {
+      return;
+    }
+    lanes = nextLanes;
+    Object.keys(cards).forEach(function (k) { delete cards[k]; });
+    Object.keys(densityRows).forEach(function (k) { delete densityRows[k]; });
+    buildSignals();
+    buildDensity();
+  }
+
   function updateSignals(signals) {
     if (!signals || !signals.signals) return;
+    syncLanes(signals.signals);
     Object.keys(signals.signals).forEach(function (lane) {
       const info = signals.signals[lane];
       const c = cards[lane];

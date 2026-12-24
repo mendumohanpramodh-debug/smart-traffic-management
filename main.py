@@ -78,6 +78,7 @@ class SmartTrafficManagementSystem:
         self.frames_processed = 0
         self.latest_results: dict = {}
         self.latest_frame_jpeg: bytes | None = None
+        self.latest_raw_frame_jpeg: bytes | None = None
         self._frame_cond = threading.Condition()
         self._frame_seq: int = 0
         self._last_metrics = 0.0
@@ -364,6 +365,26 @@ class SmartTrafficManagementSystem:
         return summary
 
     # ------------------------------------------------------------------
+    def reload_zones(self, config: dict) -> None:
+        """Thread-safely apply updated lane, stop line, and footpath calibration."""
+        lanes = copy.deepcopy(config.get("lanes", {}))
+        stopline = copy.deepcopy(config.get("stopline", {}))
+        footpath_regions = copy.deepcopy(config.get("footpath_regions", {}))
+        with self._pipeline_lock:
+            with self._lock:
+                self.config["lanes"] = lanes
+                self.config["stopline"] = stopline
+                self.config["footpath_regions"] = footpath_regions
+            self.density_detector.reload_zones(self.config)
+            self.violation_detector.reload_zones(self.config)
+            self.signal_controller.reload_zones(self.config)
+            logger.info(
+                "reloaded zones (active_lanes=%s, footpaths=%d)",
+                list(self.signal_controller.lanes),
+                len(footpath_regions),
+            )
+
+    # ------------------------------------------------------------------
     def snapshot(self) -> dict:
         with self._lock:
             latest = self.latest_results
@@ -373,11 +394,17 @@ class SmartTrafficManagementSystem:
         with self._lock:
             return copy.deepcopy(self.system_stats)
 
-    def set_latest_jpeg(self, jpeg: bytes | None) -> None:
+    def set_latest_jpeg(self, jpeg: bytes | None, raw_jpeg: bytes | None = None) -> None:
         with self._frame_cond:
             self.latest_frame_jpeg = jpeg
+            if raw_jpeg is not None:
+                self.latest_raw_frame_jpeg = raw_jpeg
             self._frame_seq += 1
             self._frame_cond.notify_all()
+
+    def set_latest_raw_jpeg(self, jpeg: bytes | None) -> None:
+        with self._frame_cond:
+            self.latest_raw_frame_jpeg = jpeg
 
     def wait_for_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, bytes | None]:
         with self._frame_cond:

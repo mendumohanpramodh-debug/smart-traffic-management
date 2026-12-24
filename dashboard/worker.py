@@ -138,11 +138,15 @@ class LiveWorker:
                     last_process = now
 
                 if now - last_encode >= stream_interval:
-                    annotated = self.system.draw_complete_analysis(frame, last_results) if last_results else frame
+                    raw_ok, raw_buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    raw_bytes = raw_buffer.tobytes() if raw_ok else None
+                    annotated = self.system.draw_complete_analysis(frame.copy(), last_results) if last_results else frame
                     ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                     if ok:
-                        self.system.set_latest_jpeg(buffer.tobytes())
+                        self.system.set_latest_jpeg(buffer.tobytes(), raw_jpeg=raw_bytes)
                         self.last_frame_at = time.time()
+                    elif raw_bytes is not None:
+                        self.system.set_latest_raw_jpeg(raw_bytes)
                     last_encode = now
         except Exception as exc:  # pragma: no cover - defensive
             self.last_error = str(exc)
