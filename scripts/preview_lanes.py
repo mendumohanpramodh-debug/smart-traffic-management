@@ -25,6 +25,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.config import load_config, project_path  # noqa: E402
+from detection.geometry import scale_region  # noqa: E402
 
 
 def _open_source(source, at: float):
@@ -63,11 +64,7 @@ def main() -> None:
     resolved = {}
     for index, (lane, info) in enumerate(config.get("lanes", {}).items()):
         region = info.get("region", [])
-        normalized = all(0 <= float(v) <= 1 for point in region for v in point)
-        points = [
-            (int(float(x) * width), int(float(y) * height)) if normalized else (int(float(x)), int(float(y)))
-            for x, y in region
-        ]
+        points = [(int(x), int(y)) for x, y in scale_region(region, width, height)]
         resolved[lane] = points
         color = palette[index % len(palette)]
         if len(points) >= 3:
