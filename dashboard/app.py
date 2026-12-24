@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -45,7 +46,7 @@ from werkzeug.utils import secure_filename
 
 from core.config import load_config, project_path, redact
 from core.db import Database
-from core.logging_setup import setup_logging
+from core.logging_setup import get_request_id, reset_request_id, set_request_id, setup_logging
 from core.security import (
     RateLimiter,
     UserStore,
@@ -65,6 +66,15 @@ logger = logging.getLogger("traffic.web")
 
 ALLOWED_VIDEO = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 VERSION = "2.0.0"
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _sanitize_request_id(raw: str | None) -> str:
+    if raw:
+        candidate = raw.strip(" \t")
+        if _REQUEST_ID_RE.fullmatch(candidate):
+            return candidate
+    return uuid.uuid4().hex
 
 
 def _safe_next(target: str | None) -> str | None:
@@ -163,6 +173,27 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         }
 
     app.context_processor(lambda: ctx())
+
+    @app.before_request
+    def bind_request_id():
+        req_id = _sanitize_request_id(request.headers.get("X-Request-ID"))
+        g.request_id = req_id
+        g._request_id_token = set_request_id(req_id)
+
+    @app.after_request
+    def attach_request_id(response):
+        req_id = getattr(g, "request_id", None) or get_request_id()
+        if not req_id:
+            req_id = _sanitize_request_id(request.headers.get("X-Request-ID"))
+        response.headers["X-Request-ID"] = req_id
+        return response
+
+    @app.teardown_request
+    def clear_request_id(_exc=None):
+        token = getattr(g, "_request_id_token", None)
+        if token is not None:
+            reset_request_id(token)
+            g._request_id_token = None
 
     @app.after_request
     def security_headers(response):
