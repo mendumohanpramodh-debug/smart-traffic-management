@@ -248,6 +248,12 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def violation_count(self, hours: int = 24) -> int:
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()
+        return int(row[0]) if row else 0
+
     def summary(self, hours: int = 24) -> dict:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
         with self._connect() as conn:
