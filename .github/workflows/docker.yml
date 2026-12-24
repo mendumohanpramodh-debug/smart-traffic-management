@@ -1,0 +1,82 @@
+name: Docker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'requirements*.txt'
+      - '**.py'
+      - '.github/workflows/docker.yml'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'requirements*.txt'
+      - '**.py'
+      - '.github/workflows/docker.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: Build and smoke-test Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: smart-traffic:ci
+          build-args: |
+            DOWNLOAD_MODELS=1
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test container (/healthz)
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker logs traffic-smoke || true
+            docker rm -f traffic-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name traffic-smoke \
+            -p 127.0.0.1:5000:5000 \
+            -e TRAFFIC_DISABLE_WORKER=1 \
+            smart-traffic:ci
+
+          status=""
+          for _ in $(seq 1 30); do
+            status=$(curl -sS -o /tmp/healthz.json -w '%{http_code}' http://127.0.0.1:5000/healthz || true)
+            if [ "$status" = "200" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$status" != "200" ]; then
+            echo "Smoke test failed: expected HTTP 200 from /healthz, got '${status:-no response}'" >&2
+            exit 1
+          fi
+
+          cat /tmp/healthz.json
+          echo ""
