@@ -209,6 +209,16 @@ class Database:
         except Exception:
             return False
 
+    def flush(self) -> None:
+        """Checkpoint the SQLite WAL so pending writes are synced to the main DB file."""
+        try:
+            if not self.path.exists():
+                return
+            with self._connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+
     # -- writes ---------------------------------------------------------
     def log_violation(
         self,

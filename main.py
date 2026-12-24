@@ -22,6 +22,7 @@ import cv2
 from core.config import load_config, project_path, redact_source
 from core.db import Database
 from core.logging_setup import setup_logging
+from core.shutdown import install_shutdown_handlers
 from detection.emergency import EmergencyAccidentDetector
 from detection.tracker import SimpleTracker
 from detection.traffic_density import TrafficDensityDetector
@@ -74,6 +75,11 @@ class SmartTrafficManagementSystem:
         self.tracker = SimpleTracker()
 
         self.running = False
+        self._stop_event = threading.Event()
+        self._cap_lock = threading.Lock()
+        self._active_capture = None
+        self._run_thread: threading.Thread | None = None
+        self._metrics_dirty = False
         self.frame_count = 0
         self.frames_processed = 0
         self.latest_results: dict = {}
@@ -245,8 +251,86 @@ class SmartTrafficManagementSystem:
                 self._last_metrics = current
                 levels = {lane: info.get("level", "") for lane, info in density.get("density_levels", {}).items()}
                 self.db.log_lane_metrics(density.get("lane_counts", {}), levels)
+                with self._lock:
+                    self._metrics_dirty = False
+            else:
+                with self._lock:
+                    self._metrics_dirty = True
         except Exception as exc:  # pragma: no cover - never break the pipeline
             logger.warning("persistence failed: %s", exc)
+
+    @property
+    def is_stopping(self) -> bool:
+        return self._stop_event.is_set()
+
+    def _release_capture(self) -> None:
+        with self._cap_lock:
+            cap = self._active_capture
+            self._active_capture = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to release active capture: %s", exc)
+
+    def flush(self) -> None:
+        """Flush any deferred signal events, pending lane metrics, and SQLite WAL."""
+        pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
+        pending_density: dict = {}
+        with self._lock:
+            if self._deferred_signal_events:
+                pending_signal_events = self._deferred_signal_events
+                self._deferred_signal_events = []
+            if self._metrics_dirty:
+                pending_density = copy.deepcopy(self.latest_results.get("density", {}))
+                self._metrics_dirty = False
+
+        if pending_signal_events:
+            self._persist_signal_events(pending_signal_events)
+
+        if self.persist and pending_density:
+            try:
+                levels = {lane: info.get("level", "") for lane, info in pending_density.get("density_levels", {}).items()}
+                self.db.log_lane_metrics(pending_density.get("lane_counts", {}), levels)
+                self._last_metrics = time.monotonic()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to flush pending lane metrics: %s", exc)
+
+        db_flush = getattr(self.db, "flush", None)
+        if callable(db_flush):
+            try:
+                db_flush()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to flush database: %s", exc)
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Gracefully stop any active run loop, release capture handles, and flush state.
+
+        Idempotent and safe to call multiple times or from a signal handler.
+        Returns ``True`` if stopped cleanly within *timeout*, ``False`` otherwise.
+        """
+        self._stop_event.set()
+        self.running = False
+        with self._frame_cond:
+            self._frame_cond.notify_all()
+
+        run_thread = self._run_thread
+        if run_thread is threading.current_thread():
+            # Called re-entrantly (e.g. from a signal handler while run_system() is executing).
+            # run_system()'s finally block will release the capture and flush state once the loop exits.
+            return True
+
+        if run_thread is not None and run_thread.is_alive():
+            run_thread.join(timeout=timeout)
+            if run_thread.is_alive():
+                logger.warning("system loop did not stop within %.1fs", timeout)
+                return False
+
+        self._release_capture()
+        self.flush()
+        return True
+
+    shutdown = stop
 
     # ------------------------------------------------------------------
     def draw_complete_analysis(self, frame, results: dict):
@@ -381,7 +465,7 @@ class SmartTrafficManagementSystem:
 
     def wait_for_frame(self, last_seq: int, timeout: float = 1.0) -> tuple[int, bytes | None]:
         with self._frame_cond:
-            self._frame_cond.wait_for(lambda: self._frame_seq != last_seq, timeout=timeout)
+            self._frame_cond.wait_for(lambda: self._frame_seq != last_seq or self._stop_event.is_set(), timeout=timeout)
             return self._frame_seq, self.latest_frame_jpeg
 
     # ------------------------------------------------------------------
@@ -394,8 +478,15 @@ class SmartTrafficManagementSystem:
             source = str(project_path(source))
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
+            try:
+                cap.release()
+            except Exception:  # pragma: no cover - defensive
+                pass
             logger.error("failed to open video source: %s", source_label)
             return
+
+        with self._cap_lock:
+            self._active_capture = cap
 
         width, height = self.config.get("resolution", [1280, 720])
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -403,12 +494,14 @@ class SmartTrafficManagementSystem:
         show = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         if not show:
             logger.warning("no display detected; running headless (use the dashboard for live view)")
+        self._stop_event.clear()
+        self._run_thread = threading.current_thread()
         self.running = True
         interval = int(self.config.get("detection_interval", 1))
         loop = bool(self.config.get("loop_video", True))
         read_index = 0
         try:
-            while self.running:
+            while self.running and not self._stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok:
                     if loop and isinstance(source, str):
@@ -434,15 +527,18 @@ class SmartTrafficManagementSystem:
                         lane = self.signal_controller.green_lane or self.signal_controller.lanes[0]
                         self.signal_controller.handle_emergency_vehicle(lane, "AMBULANCE")
                 else:
-                    time.sleep(max(0.0, 1.0 / self.config.get("fps", 25) - 0.005))
+                    self._stop_event.wait(max(0.0, 1.0 / self.config.get("fps", 25) - 0.005))
         except KeyboardInterrupt:
             logger.info("stopped by user")
         finally:
             self.running = False
-            cap.release()
+            self._stop_event.set()
+            self._release_capture()
             if show:
                 cv2.destroyAllWindows()
+            self.flush()
             self.save_final_statistics()
+            self._run_thread = None
 
     def save_final_statistics(self) -> None:
         stats = self.stats()
@@ -462,7 +558,12 @@ def main() -> None:
     print("=" * 50)
     print("Adaptive traffic control, violation detection and live analytics")
     system = SmartTrafficManagementSystem()
-    system.run_system()
+    restore_handlers = install_shutdown_handlers(system.stop)
+    try:
+        system.run_system()
+    finally:
+        restore_handlers()
+        system.stop()
 
 
 if __name__ == "__main__":
