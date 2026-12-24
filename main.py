@@ -21,7 +21,7 @@ from typing import Any
 
 import cv2
 
-from core.config import load_config, project_path
+from core.config import load_config, project_path, redact_source
 from core.db import Database
 from core.logging_setup import setup_logging
 from core.persistence import (
@@ -62,6 +62,9 @@ class SmartTrafficManagementSystem:
         persist: bool = True,
         async_persist: bool = True,
         persistence_queue_size: int | None = None,
+        density_detector: TrafficDensityDetector | None = None,
+        emergency_detector: EmergencyAccidentDetector | None = None,
+        db: Database | None = None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
@@ -69,8 +72,11 @@ class SmartTrafficManagementSystem:
 
         self.persist = persist
         self.async_persist = bool(async_persist)
-        db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
-        self.db = Database(db_path)
+        if db is not None:
+            self.db = db
+        else:
+            db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
+            self.db = Database(db_path)
 
         queue_size = (
             persistence_queue_size
@@ -91,9 +97,11 @@ class SmartTrafficManagementSystem:
         self._signal_changes = 0
 
         self.signal_controller = SmartSignalController(self.config, on_change=self._on_signal_change)
-        self.density_detector = TrafficDensityDetector(self.config)
+        self.density_detector = density_detector if density_detector is not None else TrafficDensityDetector(self.config)
         self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
-        self.emergency_detector = EmergencyAccidentDetector(self.config)
+        self.emergency_detector = (
+            emergency_detector if emergency_detector is not None else EmergencyAccidentDetector(self.config)
+        )
         self.tracker = SimpleTracker()
 
         self.running = False
@@ -120,7 +128,8 @@ class SmartTrafficManagementSystem:
             frame_jpeg=None,
         )
         self._fps_window: list[float] = []
-        logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
+        if density_detector is None:
+            logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
     # ------------------------------------------------------------------
     @property
@@ -374,13 +383,18 @@ class SmartTrafficManagementSystem:
         if not cap.isOpened():
             return {"error": f"could not open video: {video_path}"}
 
-        # Offline analysis must not pollute live signal metrics or analytics.
+        # Offline analysis reuses loaded read-only detector weights while keeping
+        # per-job tracker, violation, and signal state isolated from live metrics.
         worker = SmartTrafficManagementSystem(
             config=copy.deepcopy(self.config),
             setup_logs=False,
             persist=False,
+            density_detector=self.density_detector,
+            emergency_detector=self.emergency_detector,
+            db=self.db,
         )
-        fps = cap.get(cv2.CAP_PROP_FPS) or self.config.get("fps", 25)
+        raw_fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
         writer = None
@@ -388,12 +402,18 @@ class SmartTrafficManagementSystem:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
             writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
+        if max_frames is None:
+            configured_max = self.config.get("uploads", {}).get("max_frames")
+            effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
+        else:
+            effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
         frame_total = 0
         processed = 0
         detections = 0
         violations = 0
         peak = {lane: 0 for lane in worker.signal_controller.lanes}
-        interval = int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1))
+        interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
         last_results = None
         try:
             while True:
@@ -411,7 +431,7 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
-                if max_frames and frame_total >= max_frames:
+                if effective_max_frames and frame_total >= effective_max_frames:
                     break
         finally:
             cap.release()
@@ -480,12 +500,14 @@ class SmartTrafficManagementSystem:
     # ------------------------------------------------------------------
     def run_system(self, video_source: str | None = None) -> None:
         """Interactive/headless CLI loop over a camera or video file."""
-        source = video_source or self.config.get("camera_source", 0)
-        if isinstance(source, str) and source not in ("0", ""):
+        raw_source = video_source or self.config.get("camera_source", 0)
+        source_label = redact_source(raw_source)
+        source = raw_source
+        if isinstance(source, str) and source not in ("0", "") and "://" not in source:
             source = str(project_path(source))
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
-            logger.error("failed to open video source: %s", source)
+            logger.error("failed to open video source: %s", source_label)
             return
 
         width, height = self.config.get("resolution", [1280, 720])

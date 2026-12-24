@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -81,7 +82,19 @@ DEFAULTS: dict[str, Any] = {
     },
     "database": {"path": "data/traffic.db"},
     "logging": {"level": "INFO", "dir": "logs"},
-    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2},
+    "uploads": {
+        "dir": "uploads",
+        "output_dir": "output",
+        "max_mb": 200,
+        "detection_interval": 2,
+        "max_workers": 1,
+        "max_queue_size": 4,
+        "max_frames": 900,
+        "max_duration_seconds": 60,
+        "output_retention_hours": 24,
+        "max_output_files": 50,
+        "max_output_mb": 500,
+    },
     "retention": {"days": 90, "purge_on_start": False},
     "security": {
         "host": "127.0.0.1",
@@ -213,9 +226,53 @@ def resolve_model_path(config: dict) -> Path | None:
     return None
 
 
+def _mask_userinfo(userinfo: str) -> str:
+    """Mask embedded credentials in URL userinfo."""
+    if ":" in userinfo:
+        username, _, _ = userinfo.partition(":")
+        if username:
+            return f"{username}:***"
+    return "***"
+
+
+def redact_source(source: Any) -> Any:
+    """Redact embedded URL credentials from a camera source while preserving non-URLs."""
+    if not isinstance(source, str) or "://" not in source:
+        return source
+
+    parsed = urlsplit(source)
+    if not parsed.scheme:
+        return source
+
+    if "@" in parsed.netloc:
+        userinfo, hostport = parsed.netloc.rsplit("@", 1)
+        redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
+        return urlunsplit((parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment))
+
+    # Handle unencoded '/' inside a URL password (e.g. rtsp://user:pa/ss@host:554/live),
+    # which causes urlsplit to split the authority at '/' and leave '@' in parsed.path.
+    if ":" in parsed.netloc and "@" in parsed.path:
+        invalid_port = False
+        try:
+            _ = parsed.port
+        except ValueError:
+            invalid_port = True
+        if invalid_port:
+            combined = f"{parsed.netloc}{parsed.path}"
+            userinfo, rest = combined.rsplit("@", 1)
+            hostport, sep, path_tail = rest.partition("/")
+            new_path = f"/{path_tail}" if sep else ""
+            redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
+            return urlunsplit((parsed.scheme, redacted_netloc, new_path, parsed.query, parsed.fragment))
+
+    return source
+
+
 def redact(config: dict) -> dict:
     """Return a copy safe to log or display (secrets masked)."""
     safe = copy.deepcopy(config)
+    if "camera_source" in safe:
+        safe["camera_source"] = redact_source(safe["camera_source"])
     security = safe.get("security", {})
     for key in ("secret_key", "api_key"):
         if security.get(key):

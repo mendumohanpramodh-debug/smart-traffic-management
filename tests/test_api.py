@@ -248,6 +248,143 @@ def test_output_path_traversal_is_blocked(admin_client):
     assert admin_client.get("/output/%2e%2e%2fconfig%2fsystem_config.json").status_code == 404
 
 
+def test_upload_page_file_input_is_keyboard_accessible(admin_client):
+    page = admin_client.get("/upload")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+
+    input_match = re.search(r'<input\b[^>]*\bid="video-input"[^>]*>', html)
+    assert input_match is not None
+    assert re.search(r'\bclass="[^"]*\bsr-only\b[^"]*"', input_match.group(0))
+    assert re.search(
+        r'<span\b[^>]*\bclass="[^"]*\bdrop-icon\b[^"]*"[^>]*\baria-hidden="true"[^>]*>',
+        html,
+    )
+
+    css_resp = admin_client.get("/static/css/style.css")
+    assert css_resp.status_code == 200
+    css = css_resp.get_data(as_text=True)
+    assert ".sr-only" in css
+    assert ".dropzone:focus-within" in css
+    assert not re.search(r"\.dropzone\s+input\s*\{[^}]*display\s*:\s*none", css)
+
+
+def test_compact_stats_skips_db_summary_and_preserves_default(admin_client, client, app, monkeypatch):
+    system = app.extensions["traffic"]["system"]
+    system.db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.88)
+
+    default_resp = admin_client.get("/api/stats")
+    assert default_resp.status_code == 200
+    assert default_resp.headers["Cache-Control"] == "no-store"
+    for key in ("window_hours", "violations", "signal_changes", "uploads", "violations_by_type", "average_lane_counts"):
+        assert key in default_resp.json["db"]
+    assert default_resp.json["db"]["violations"] == 1
+
+    def fail_summary(*_args, **_kwargs):
+        raise AssertionError("system.db.summary() must not be called in compact mode")
+
+    monkeypatch.setattr(system.db, "summary", fail_summary)
+
+    compact_resp = admin_client.get("/api/stats?compact=1")
+    assert compact_resp.status_code == 200
+    assert compact_resp.headers["Cache-Control"] == "no-store"
+    assert compact_resp.json["db"]["violations"] == 1
+    for key in ("vehicles_current_frame", "lane_counts", "density_levels", "signal", "detector", "worker"):
+        assert key in compact_resp.json
+
+    api_key_resp = client.get("/api/stats?compact=1", headers={"X-API-Key": "test-api-key"})
+    assert api_key_resp.status_code == 200
+    assert api_key_resp.json["db"]["violations"] == 1
+
+
+def test_compact_violations_skips_snapshot_and_db_summary(admin_client, app, monkeypatch):
+    system = app.extensions["traffic"]["system"]
+    system.db.log_violation("FOOTPATH", lane_id="east", vehicle_class="motorcycle", confidence=0.92)
+
+    default_resp = admin_client.get("/api/violations")
+    assert default_resp.status_code == 200
+    for key in ("helmet", "red_light", "footpath", "emergency", "emergency_status", "current", "recent", "totals"):
+        assert key in default_resp.json
+    assert len(default_resp.json["recent"]) == 1
+
+    def fail_call(*_args, **_kwargs):
+        raise AssertionError("must not be called in compact mode")
+
+    monkeypatch.setattr(system, "snapshot", fail_call)
+    monkeypatch.setattr(system.db, "summary", fail_call)
+
+    compact_resp = admin_client.get("/api/violations?compact=1")
+    assert compact_resp.status_code == 200
+    assert compact_resp.headers["Cache-Control"] == "no-store"
+    assert set(compact_resp.json.keys()) == {"recent"}
+    assert len(compact_resp.json["recent"]) == 1
+    assert compact_resp.json["recent"][0]["type"] == "FOOTPATH"
+
+
+def test_audit_limit_parameter(admin_client, app):
+    db = app.extensions["traffic"]["system"].db
+    for idx in range(40):
+        db.audit("admin", "admin", "test_event", f"entry-{idx}", "127.0.0.1")
+
+    default_resp = admin_client.get("/api/audit")
+    assert default_resp.status_code == 200
+    assert len(default_resp.json["recent"]) >= 40
+
+    limited = admin_client.get("/api/audit?limit=30")
+    assert limited.status_code == 200
+    assert len(limited.json["recent"]) == 30
+
+    clamped_low = admin_client.get("/api/audit?limit=0")
+    assert clamped_low.status_code == 200
+    assert len(clamped_low.json["recent"]) == 1
+
+    clamped_high = admin_client.get("/api/audit?limit=500")
+    assert clamped_high.status_code == 200
+    assert len(clamped_high.json["recent"]) <= 100
+
+    invalid = admin_client.get("/api/audit?limit=not-a-number")
+    assert invalid.status_code == 400
+    assert "error" in invalid.json
+
+
+def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
+    db = app.extensions["traffic"]["system"].db
+    original_connect = db._connect
+    selects: list[str] = []
+
+    def traced_connect():
+        conn = original_connect()
+        conn.set_trace_callback(
+            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+        )
+        return conn
+
+    monkeypatch.setattr(db, "_connect", traced_connect)
+
+    selects.clear()
+    assert admin_client.get("/api/stats").status_code == 200
+    default_stats_queries = len(selects)
+
+    selects.clear()
+    assert admin_client.get("/api/stats?compact=1").status_code == 200
+    compact_stats_queries = len(selects)
+
+    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
+    assert default_stats_queries == 6
+    assert compact_stats_queries == 2
+
+    selects.clear()
+    assert admin_client.get("/api/violations").status_code == 200
+    default_violations_queries = len(selects)
+
+    selects.clear()
+    assert admin_client.get("/api/violations?compact=1").status_code == 200
+    compact_violations_queries = len(selects)
+
+    assert default_violations_queries == 7
+    assert compact_violations_queries == 2
+
+
 def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
     system = app.extensions["traffic"]["system"]
     system.set_latest_jpeg(b"frame-1")
