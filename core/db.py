@@ -1,8 +1,8 @@
 """SQLite persistence layer.
 
-Every write opens a short-lived connection so the module is safe to use from
-Flask request threads and the video worker at the same time.  WAL mode keeps
-readers from blocking the writer.
+Uses thread-local managed SQLite connections so the module is safe to use from
+Flask request threads and the video worker at the same time without leaking
+file descriptors.  WAL mode keeps readers from blocking the writer.
 """
 
 from __future__ import annotations
@@ -11,9 +11,13 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import threading
+import time
+import weakref
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS violations (
@@ -29,6 +33,7 @@ CREATE TABLE IF NOT EXISTS violations (
     snapshot TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_violations_ts ON violations(ts);
+CREATE INDEX IF NOT EXISTS idx_violations_ts_type ON violations(ts, type);
 
 CREATE TABLE IF NOT EXISTS signal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,6 +54,7 @@ CREATE TABLE IF NOT EXISTS lane_metrics (
     density_level TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_lane_metrics_ts ON lane_metrics(ts);
+CREATE INDEX IF NOT EXISTS idx_lane_metrics_ts_lane_count ON lane_metrics(ts, lane_id, vehicle_count);
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +87,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     output_path TEXT,
     username TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_uploads_ts ON uploads(ts);
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -103,22 +110,96 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class _ManagedConnection:
+    """Weak-referenceable wrapper that closes its SQLite connection on cleanup."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.closed = False
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            try:
+                self.conn.close()
+            except sqlite3.Error:
+                pass
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def _copy_summary(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "window_hours": data["window_hours"],
+        "violations": data["violations"],
+        "signal_changes": data["signal_changes"],
+        "uploads": data["uploads"],
+        "violations_by_type": dict(data["violations_by_type"]),
+        "average_lane_counts": dict(data["average_lane_counts"]),
+    }
+
+
 class Database:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, summary_cache_ttl: float = 2.0):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._connections: weakref.WeakSet[_ManagedConnection] = weakref.WeakSet()
+        self._cache_lock = threading.Lock()
+        self._summary_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+        self._summary_cache_version = 0
+        self._summary_cache_ttl = float(summary_cache_ttl)
         self._init()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=10)
+    def _get_connection(self) -> sqlite3.Connection:
+        managed: _ManagedConnection | None = getattr(self._local, "managed", None)
+        if managed is not None and not managed.closed:
+            return managed.conn
+        conn = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        managed = _ManagedConnection(conn)
+        self._local.managed = managed
+        with self._conn_lock:
+            self._connections.add(managed)
         return conn
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = self._get_connection()
+        with conn:
+            yield conn
+
+    def close(self) -> None:
+        conn_lock = getattr(self, "_conn_lock", None)
+        if conn_lock is None:
+            return
+        with conn_lock:
+            connections = list(self._connections)
+            self._connections.clear()
+        for managed in connections:
+            managed.close()
+        local = getattr(self, "_local", None)
+        if local is not None:
+            local.managed = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+
+    def _invalidate_summary_cache(self) -> None:
+        with self._cache_lock:
+            self._summary_cache_version += 1
+            self._summary_cache.clear()
 
     def ping(self) -> bool:
         try:
@@ -157,7 +238,9 @@ class Database:
                     snapshot,
                 ),
             )
-            return int(cur.lastrowid)
+            lastrowid = int(cur.lastrowid)
+        self._invalidate_summary_cache()
+        return lastrowid
 
     def log_signal_event(
         self,
@@ -174,6 +257,7 @@ class Database:
                 "VALUES (?,?,?,?,?,?)",
                 (utc_now(), lane_id, previous_state, new_state, reason, duration),
             )
+        self._invalidate_summary_cache()
 
     def log_lane_metrics(self, lane_counts: dict[str, int], levels: dict[str, str]) -> None:
         ts = utc_now()
@@ -185,6 +269,7 @@ class Database:
                 "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
                 rows,
             )
+        self._invalidate_summary_cache()
 
     def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:
         with self._connect() as conn:
@@ -201,7 +286,9 @@ class Database:
                 f"INSERT INTO uploads (ts, {', '.join(fields)}) VALUES (?, {', '.join('?' for _ in fields)})",
                 [utc_now(), *values],
             )
-            return int(cur.lastrowid)
+            lastrowid = int(cur.lastrowid)
+        self._invalidate_summary_cache()
+        return lastrowid
 
     # -- users ----------------------------------------------------------
     def create_user(self, username: str, password_hash: str, role: str = "viewer") -> None:
@@ -332,9 +419,15 @@ class Database:
         return int(row[0]) if row else 0
 
     def summary(self, hours: int = 24) -> dict:
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._summary_cache.get(hours)
+            if cached is not None and now < cached[0]:
+                return _copy_summary(cached[1])
+            version = self._summary_cache_version
+
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
         with self._connect() as conn:
-            violations = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()[0]
             signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
             uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
             by_type = conn.execute(
@@ -345,23 +438,33 @@ class Database:
                 "SELECT lane_id, AVG(vehicle_count) AS avg_count FROM lane_metrics WHERE ts>=? GROUP BY lane_id",
                 (since,),
             ).fetchall()
-        return {
+
+        violations_by_type = {r["type"]: r["n"] for r in by_type}
+        result = {
             "window_hours": hours,
-            "violations": violations,
+            "violations": sum(violations_by_type.values()),
             "signal_changes": signals,
             "uploads": uploads,
-            "violations_by_type": {r["type"]: r["n"] for r in by_type},
+            "violations_by_type": violations_by_type,
             "average_lane_counts": {r["lane_id"]: round(r["avg_count"] or 0, 2) for r in by_lane},
         }
+
+        if self._summary_cache_ttl > 0:
+            with self._cache_lock:
+                if self._summary_cache_version == version:
+                    self._summary_cache[hours] = (time.monotonic() + self._summary_cache_ttl, result)
+
+        return _copy_summary(result)
 
     def purge_older_than(self, days: int = 90) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         now = utc_now()
         removed = 0
         with self._connect() as conn:
-            for table in ("violations", "signal_events", "lane_metrics", "audit_log"):
+            for table in ("violations", "signal_events", "lane_metrics", "audit_log", "uploads"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             removed += cur.rowcount
+        self._invalidate_summary_cache()
         return removed
