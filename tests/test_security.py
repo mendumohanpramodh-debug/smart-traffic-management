@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import threading
+from urllib.parse import urlsplit
 
 import pytest
 from flask import session
@@ -19,7 +20,7 @@ from core.security import (
     validate_csrf,
     verify_password,
 )
-from dashboard.app import create_app
+from dashboard.app import _safe_next, create_app
 from tests.conftest import login, page_csrf
 
 
@@ -104,6 +105,114 @@ def test_client_ip_without_trusted_proxy_ignores_xff_and_validates_syntax(config
         assert bad.get_data(as_text=True) == "unknown"
     finally:
         application.extensions["traffic"]["worker"].stop()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        None,
+        "",
+        " ",
+        "upload",
+        "//",
+        "//example.com",
+        "///example.com",
+        "/\t/example.com",
+        "/\r/example.com",
+        "/\n/example.com",
+        "/\x00/example.com",
+        "/\x7f/example.com",
+        "/\\example.com",
+        "\\/example.com",
+        "https://example.com",
+        "http://example.com/path",
+        "javascript:alert(1)",
+        " /upload",
+        "/upload ",
+    ],
+)
+def test_safe_next_rejects_unsafe_targets(target):
+    assert _safe_next(target) is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/",
+        "/upload",
+        "/?tab=1",
+        "/upload?filter=recent",
+        "/upload?filter=recent#top",
+    ],
+)
+def test_safe_next_accepts_relative_paths(target):
+    assert _safe_next(target) == target
+
+
+def _extract_login_form(html: str) -> tuple[str, str]:
+    action_match = re.search(r'<form[^>]+action="([^"]+)"', html)
+    csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', html)
+    assert action_match, "login form is missing an action attribute"
+    assert csrf_match, "login form is missing a CSRF token"
+    return action_match.group(1), csrf_match.group(1)
+
+
+@pytest.mark.parametrize(
+    "raw_next",
+    [
+        "/%09/example.com",
+        "/\\example.com",
+        "//example.com",
+        "/%0d/example.com",
+        "https://example.com",
+    ],
+)
+def test_login_rejects_open_redirect_targets(client, raw_next):
+    get_resp = client.get(f"/login?next={raw_next}")
+    assert get_resp.status_code == 200
+    form_action, csrf_token = _extract_login_form(get_resp.get_data(as_text=True))
+    assert form_action == "/login"
+
+    post_resp = client.post(
+        f"/login?next={raw_next}",
+        data={
+            "username": "admin",
+            "password": "ChangeMe!123",
+            "csrf_token": csrf_token,
+        },
+    )
+    assert post_resp.status_code == 302
+    location = post_resp.headers["Location"]
+    parsed = urlsplit(location)
+    assert parsed.scheme == ""
+    assert parsed.netloc == ""
+    assert location == "/"
+
+
+@pytest.mark.parametrize(
+    "valid_next",
+    [
+        "/upload",
+        "/?tab=1",
+        "/upload?filter=recent",
+    ],
+)
+def test_login_preserves_valid_relative_next(client, valid_next):
+    get_resp = client.get("/login", query_string={"next": valid_next})
+    assert get_resp.status_code == 200
+    form_action, csrf_token = _extract_login_form(get_resp.get_data(as_text=True))
+    assert form_action.startswith("/login?next=")
+
+    post_resp = client.post(
+        form_action,
+        data={
+            "username": "admin",
+            "password": "ChangeMe!123",
+            "csrf_token": csrf_token,
+        },
+    )
+    assert post_resp.status_code == 302
+    assert post_resp.headers["Location"] == valid_next
 
 
 def test_camera_source_credentials_redacted_in_endpoints_and_logs(config_file, monkeypatch, caplog):
