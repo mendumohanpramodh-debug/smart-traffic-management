@@ -21,8 +21,6 @@ from flask import current_app, g, jsonify, redirect, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from core.db import utc_now
-
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
 
 
@@ -70,17 +68,7 @@ class UserStore:
         user = self.db.get_user(username)
         if not user:
             return False
-        now = utc_now()
-        with self.db._connect() as conn:
-            conn.execute(
-                "UPDATE users SET password_hash=? WHERE username=?",
-                (hash_password(new_password), username),
-            )
-            conn.execute(
-                "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
-                (now, username),
-            )
-        return True
+        return self.db.update_user_password(username, hash_password(new_password))
 
 
 class RateLimiter:

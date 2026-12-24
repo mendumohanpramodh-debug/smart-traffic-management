@@ -349,3 +349,45 @@ def test_session_lifecycle_revocation_and_purge(tmp_path):
     db.create_session("bob", ttl=-5)
     assert db.purge_older_than(days=30) == 1
     assert db.get_active_session(bob_sid) is not None
+
+
+def test_update_user_password_updates_hash_and_revokes_sessions(tmp_path, monkeypatch):
+    db = Database(tmp_path / "traffic.db")
+    db.create_user("alice", "old-hash-alice", "operator")
+    db.create_user("bob", "old-hash-bob", "viewer")
+
+    alice_sid1 = db.create_session("alice", ttl=3600)
+    alice_sid2 = db.create_session("alice", ttl=3600)
+    bob_sid = db.create_session("bob", ttl=3600)
+
+    # Missing user returns False without touching any sessions
+    assert db.update_user_password("nobody", "unused-hash") is False
+    assert db.get_active_session(alice_sid1) is not None
+    assert db.get_active_session(alice_sid2) is not None
+    assert db.get_active_session(bob_sid) is not None
+
+    # Existing user updates password_hash and revokes only that user's sessions
+    assert db.update_user_password("alice", "new-hash-alice") is True
+    assert db.get_user("alice")["password_hash"] == "new-hash-alice"
+    assert db.get_user("bob")["password_hash"] == "old-hash-bob"
+    assert db.get_active_session(alice_sid1) is None
+    assert db.get_active_session(alice_sid2) is None
+    assert db.get_active_session(bob_sid) is not None
+
+    # Failure during session revocation rolls back the password update atomically
+    alice_sid3 = db.create_session("alice", ttl=3600)
+
+    def _boom(_conn, _username):
+        raise RuntimeError("simulated revocation failure")
+
+    monkeypatch.setattr(db, "_revoke_user_sessions_conn", _boom)
+    try:
+        db.update_user_password("alice", "rolled-back-hash")
+        assert False, "expected RuntimeError"
+    except RuntimeError:
+        pass
+
+    assert db.get_user("alice")["password_hash"] == "new-hash-alice"
+    assert db.get_active_session(alice_sid3) is not None
+    db.close()
+
