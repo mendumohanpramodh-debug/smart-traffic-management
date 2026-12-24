@@ -45,6 +45,7 @@ DEFAULTS: dict[str, Any] = {
     "processing": {
         "max_fps": 3.0,
         "stream_fps": 15.0,
+        "max_stream_clients": 6,
     },
     "lanes": {
         "north": {

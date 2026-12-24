@@ -18,6 +18,7 @@ import logging
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 import weakref
@@ -141,6 +142,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
+    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
+    stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -151,6 +154,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
+        "max_stream_clients": max_stream_clients,
+        "stream_semaphore": stream_semaphore,
         "started_at": time.time(),
     }
 
@@ -265,18 +270,55 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream():
+    def _stream(release_slot):
         boundary = "frame"
-        while True:
-            jpeg = system.latest_frame_jpeg
-            if jpeg:
-                yield b"--" + boundary.encode() + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-            time.sleep(0.05)
+        last_seq = 0
+        try:
+            while True:
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                if seq != last_seq:
+                    last_seq = seq
+                    if jpeg:
+                        yield (
+                            b"--"
+                            + boundary.encode()
+                            + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+        finally:
+            release_slot()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        return Response(_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+        if not stream_semaphore.acquire(blocking=False):
+            return Response(
+                "Too many active streams\n",
+                status=503,
+                mimetype="text/plain",
+                headers={"Retry-After": "5"},
+            )
+        released = False
+        release_lock = threading.Lock()
+
+        def _release_slot() -> None:
+            nonlocal released
+            with release_lock:
+                if not released:
+                    released = True
+                    stream_semaphore.release()
+
+        try:
+            response = Response(
+                _stream(_release_slot),
+                mimetype="multipart/x-mixed-replace; boundary=frame",
+            )
+            response.call_on_close(_release_slot)
+            return response
+        except Exception:
+            _release_slot()
+            raise
 
     @app.route("/snapshot.jpg")
     @login_required("viewer")
