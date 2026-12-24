@@ -1,9 +1,17 @@
 /* Live dashboard: polls the JSON API and updates the DOM. */
 (function () {
   const T = window.Traffic;
+  const dataset = (document.body && document.body.dataset) || {};
+  const fallbackRole = dataset.role || "";
   const capabilities = T.capabilities || {
-    canOperate: document.body.dataset.canOperate === "true",
-    canAdmin: document.body.dataset.canAdmin === "true",
+    canOperate:
+      dataset.canOperate !== undefined
+        ? dataset.canOperate === "true"
+        : fallbackRole === "operator" || fallbackRole === "admin",
+    canAdmin:
+      dataset.canAdmin !== undefined
+        ? dataset.canAdmin === "true"
+        : fallbackRole === "admin",
   };
   const canOperate = capabilities.canOperate;
   const canAdmin = capabilities.canAdmin;
@@ -284,14 +292,14 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") clearTimeout(timerId);
         timerId = null;
       }
     }
 
     function schedule() {
       clearTimer();
-      if (document.hidden || isPaused) return;
+      if (document.hidden || isPaused || typeof setTimeout !== "function") return;
       timerId = setTimeout(tick, intervalMs);
     }
 
@@ -397,13 +405,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();

@@ -77,9 +77,17 @@
     }
   }
 
+  const dataset = (document.body && document.body.dataset) || {};
+  const fallbackRole = dataset.role || "";
   const capabilities = {
-    canOperate: Boolean(document.body && document.body.dataset.canOperate === "true"),
-    canAdmin: Boolean(document.body && document.body.dataset.canAdmin === "true"),
+    canOperate:
+      dataset.canOperate !== undefined
+        ? dataset.canOperate === "true"
+        : fallbackRole === "operator" || fallbackRole === "admin",
+    canAdmin:
+      dataset.canAdmin !== undefined
+        ? dataset.canAdmin === "true"
+        : fallbackRole === "admin",
   };
 
   const activeToasts = [];
@@ -181,17 +189,19 @@
     };
   }
 
-  document.addEventListener("keydown", function (event) {
-    if (event.key !== "Escape" || activeToasts.length === 0) return;
-    const focusedToast = activeToasts.find(function (entry) {
-      return entry.element.contains(document.activeElement);
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || activeToasts.length === 0) return;
+      const focusedToast = activeToasts.find(function (entry) {
+        return entry.element.contains(document.activeElement);
+      });
+      const target = focusedToast || activeToasts[activeToasts.length - 1];
+      if (target) {
+        event.preventDefault();
+        target.dismiss();
+      }
     });
-    const target = focusedToast || activeToasts[activeToasts.length - 1];
-    if (target) {
-      event.preventDefault();
-      target.dismiss();
-    }
-  });
+  }
 
   window.Traffic = {
     csrf: csrf,
