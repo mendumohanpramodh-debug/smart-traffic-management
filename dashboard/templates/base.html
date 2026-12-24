@@ -7,7 +7,7 @@
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body data-role="{{ user.role if user else '' }}">
+<body data-role="{{ user.role if user else '' }}" data-can-operate="{{ 'true' if capabilities.can_operate else 'false' }}" data-can-admin="{{ 'true' if capabilities.can_admin else 'false' }}">
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <a class="brand" href="{{ url_for('index') }}">
@@ -17,8 +17,8 @@
     </a>
     <nav class="topnav" aria-label="Primary">
       <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' %} class="active" aria-current="page"{% endif %}>Live</a>
-      {% if user and user.role in ('operator','admin') %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
-      {% if user and user.role == 'admin' %}<a href="{{ url_for('index') }}#audit">Audit</a>{% endif %}
+      {% if capabilities.can_operate %}<a href="{{ url_for('upload') }}"{% if request.endpoint == 'upload' %} class="active" aria-current="page"{% endif %}>Analyse video</a>{% endif %}
+      {% if capabilities.can_admin %}<a href="{{ url_for('index') }}#audit">Audit</a>{% endif %}
     </nav>
     <div class="userbox">
       {% if user %}
@@ -39,6 +39,7 @@
     <span>{{ app_name }} · detector: {{ detector.name or 'unavailable' }} · {{ detector.device }}</span>
     <span>All actions are audited.</span>
   </footer>
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="live-region-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="live-region-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <script src="{{ url_for('static', filename='js/app.js') }}"></script>
