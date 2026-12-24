@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timezone
 
 from .base_detector import BaseDetector
@@ -49,6 +50,7 @@ class TrafficDensityDetector(BaseDetector):
             Polygon = None
         self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
+        self._poly_lock = threading.Lock()
         for lane, info in self.lanes.items():
             region = info.get("region", [])
             self.lane_polys[lane] = Polygon(region) if Polygon and len(region) >= 3 else None
@@ -62,8 +64,9 @@ class TrafficDensityDetector(BaseDetector):
 
     def _lane_polygon(self, lane: str, width: int, height: int):
         key = (lane, width, height)
-        if key in self._poly_cache:
-            return self._poly_cache[key]
+        with self._poly_lock:
+            if key in self._poly_cache:
+                return self._poly_cache[key]
         region = self._pixel_region(lane, width, height)
         if len(region) < 3:
             polygon = None
@@ -71,7 +74,8 @@ class TrafficDensityDetector(BaseDetector):
             from shapely.geometry import Polygon
 
             polygon = Polygon(region)
-        self._poly_cache[key] = polygon
+        with self._poly_lock:
+            self._poly_cache[key] = polygon
         return polygon
 
     def _ground_point(self, bbox: list[int]) -> tuple[float, float]:

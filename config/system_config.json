@@ -72,7 +72,14 @@
     "dir": "uploads",
     "output_dir": "output",
     "max_mb": 200,
-    "detection_interval": 2
+    "detection_interval": 2,
+    "max_workers": 1,
+    "max_queue_size": 4,
+    "max_frames": 900,
+    "max_duration_seconds": 60,
+    "output_retention_hours": 24,
+    "max_output_files": 50,
+    "max_output_mb": 500
   },
   "security": {
     "host": "127.0.0.1",
