@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Smart Traffic Management SQLite Backup Timer
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=smart-traffic-backup.service
+
+[Install]
+WantedBy=timers.target
