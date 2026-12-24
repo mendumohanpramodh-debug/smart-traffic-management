@@ -33,6 +33,9 @@
 
   const cards = {};
   const densityRows = {};
+  let prevConnectionState = null;
+  let prevEmergency = null;
+  let prevEmergencyLane = null;
 
   function buildSignals() {
     if (!signalGrid) return;
@@ -82,6 +85,22 @@
     if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
     if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
     if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
+    const isEmergency = Boolean(signals.emergency);
+    const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
+    if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
+      if (isEmergency) {
+        T.announce(
+          emergencyLane
+            ? ("Emergency priority active. Lane " + emergencyLane + " has priority.")
+            : "Emergency priority active.",
+          "assertive"
+        );
+      } else if (prevEmergency === true) {
+        T.announce("Emergency priority cleared.", "polite");
+      }
+      prevEmergency = isEmergency;
+      prevEmergencyLane = emergencyLane;
+    }
   }
 
   function buildDensity() {
@@ -152,7 +171,9 @@
       });
       await refresh();
     } catch (err) {
-      if (el.statusText) el.statusText.textContent = "Override failed: " + err.message;
+      const message = "Override failed: " + err.message;
+      if (el.statusText) el.statusText.textContent = message;
+      T.announce(message, "assertive", { force: true });
     }
   }
 
@@ -161,7 +182,9 @@
       await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       await refresh();
     } catch (err) {
-      if (el.statusText) el.statusText.textContent = "Clear failed: " + err.message;
+      const message = "Clear failed: " + err.message;
+      if (el.statusText) el.statusText.textContent = message;
+      T.announce(message, "assertive", { force: true });
     }
   }
 
@@ -169,10 +192,19 @@
     try {
       const stats = await T.fetchJSON("/api/stats");
       const worker = stats.worker || {};
+      const nextConnectionState = worker.running ? "live" : "worker stopped";
       if (el.statusDot) {
         el.statusDot.className = "dot " + (worker.running ? "live" : "down");
       }
-      if (el.statusText) el.statusText.textContent = worker.running ? "live" : "worker stopped";
+      if (el.statusText) el.statusText.textContent = nextConnectionState;
+      if (nextConnectionState !== prevConnectionState) {
+        if (nextConnectionState === "worker stopped") {
+          T.announce("Live telemetry stopped: worker stopped.", "assertive");
+        } else if (prevConnectionState !== null) {
+          T.announce("Live traffic telemetry restored.", "polite");
+        }
+        prevConnectionState = nextConnectionState;
+      }
       if (el.detector) el.detector.textContent = (stats.detector && stats.detector.name) || "unavailable";
       if (el.source) el.source.textContent = worker.source || "—";
       if (el.updated) el.updated.textContent = T.time(stats.updated_at);
@@ -189,6 +221,10 @@
     } catch (err) {
       if (el.statusDot) el.statusDot.className = "dot down";
       if (el.statusText) el.statusText.textContent = "connection lost";
+      if (prevConnectionState !== "connection lost") {
+        prevConnectionState = "connection lost";
+        T.announce("Connection to live traffic API lost.", "assertive");
+      }
     }
   }
 
