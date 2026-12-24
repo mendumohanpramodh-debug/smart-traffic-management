@@ -412,6 +412,31 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_upload_by_output_name(self, name: str) -> dict | None:
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            return None
+        basename = Path(name).name
+        if not basename or basename != name:
+            return None
+        escaped = basename.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                "FROM uploads "
+                "WHERE output_path = ? OR output_path LIKE ? ESCAPE '\\' OR output_path LIKE ? ESCAPE '\\' "
+                "ORDER BY id DESC",
+                (basename, f"%/{escaped}", f"%\\{escaped}"),
+            ).fetchall()
+        for row in rows:
+            stored_path = row["output_path"] or ""
+            if (
+                stored_path == basename
+                or stored_path.endswith(f"/{basename}")
+                or stored_path.endswith(f"\\{basename}")
+            ):
+                return dict(row)
+        return None
+
     def violation_count(self, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
         with self._connect() as conn:
