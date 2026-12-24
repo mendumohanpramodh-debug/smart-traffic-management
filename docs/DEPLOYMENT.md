@@ -192,17 +192,46 @@ gzip -9 /var/backups/traffic-$(date +%F).db
 
 ## 9. Upgrade and rollback
 
-```bash
-docker compose pull            # or: git pull && docker compose build
-docker compose up -d
-curl -fsS http://127.0.0.1:5000/readyz
-```
+Every tagged release (`vX.Y.Z`) publishes a versioned container image to GitHub
+Container Registry (`ghcr.io/mendumohanpramodh-debug/smart-traffic:<version>`),
+a SLSA build provenance attestation, an SPDX SBOM, and SHA-256 checksums on the
+matching GitHub Release.
 
-- Tag every image (`smart-traffic:<version>`), never deploy `latest` blindly.
-- Keep the previous image and a database backup; rollback is
-  `docker compose down && docker compose up -d` with the previous tag plus the
-  matching database backup if the schema changed.
-- Read the release notes for configuration/schema changes before upgrading.
+1. Read the GitHub Release notes for configuration or database schema changes,
+   and take a SQLite backup (Section 7) before upgrading.
+2. Verify the published image's build provenance before deploying:
+
+   ```bash
+   export TRAFFIC_VERSION=2.0.0
+   gh attestation verify \
+     "oci://ghcr.io/mendumohanpramodh-debug/smart-traffic:${TRAFFIC_VERSION}" \
+     --owner mendumohanpramodh-debug
+   ```
+
+   For stricter pinning, verify and reference the immutable `@sha256:...` digest
+   published in the GitHub Release (`image-digest.sha256`).
+
+3. Set `TRAFFIC_VERSION=<version>` in `.env` (or pass it on the command line),
+   pull the pinned GHCR image, and restart:
+
+   ```bash
+   docker compose pull            # or for local dev builds: git pull && docker compose build
+   docker compose up -d
+   curl -fsS http://127.0.0.1:5000/readyz
+   ```
+
+- Always pin an explicit semver tag (`TRAFFIC_VERSION=2.0.0`); never deploy
+  `latest`.
+- **Rollback**: keep the previous release tag and pre-upgrade database backup.
+  Set `TRAFFIC_VERSION` in `.env` back to the previous tag (for example,
+  `TRAFFIC_VERSION=1.9.0`), run `docker compose pull` if the previous image was
+  pruned, stop the service with `docker compose down`, restore the matching
+  SQLite backup if the schema changed, then start again:
+
+  ```bash
+  docker compose up -d
+  curl -fsS http://127.0.0.1:5000/readyz
+  ```
 
 ## 10. Security checklist before go-live
 
