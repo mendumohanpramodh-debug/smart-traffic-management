@@ -13,12 +13,14 @@ Security model
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import secrets
 import sys
 import time
 import uuid
+import weakref
 from datetime import timedelta
 from pathlib import Path
 
@@ -141,6 +143,19 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     if worker_enabled:
         worker.start()
+
+    _worker_ref = weakref.ref(worker)
+    _system_ref = weakref.ref(system)
+
+    def _shutdown_traffic() -> None:
+        w = _worker_ref()
+        if w is not None:
+            w.stop()
+        s = _system_ref()
+        if s is not None:
+            s.close()
+
+    atexit.register(_shutdown_traffic)
 
     # ------------------------------------------------------------------
     def ctx():

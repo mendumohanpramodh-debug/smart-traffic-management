@@ -48,6 +48,9 @@ class LiveWorker:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=timeout)
+        flush = getattr(self.system, "flush", None)
+        if callable(flush):
+            flush(timeout=timeout)
 
     def status(self) -> dict:
         return {

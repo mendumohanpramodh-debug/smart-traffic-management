@@ -43,18 +43,28 @@ class ViolationDetector:
         self._last_seen[key] = now
         return True
 
-    def _save_snapshot(self, frame, track_id: int) -> str | None:
+    def _snapshot_path(self, track_id: int, violation_type: str = "") -> Path:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        suffix = f"_{violation_type.lower()}" if violation_type else ""
+        return self.snapshot_dir / f"violation_{ts}_{track_id}{suffix}.jpg"
+
+    @staticmethod
+    def write_snapshot(path: str | Path, frame) -> bool:
         try:
             import cv2
 
-            self.snapshot_dir.mkdir(parents=True, exist_ok=True)
-            name = f"violation_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{track_id}.jpg"
-            path = self.snapshot_dir / name
-            cv2.imwrite(str(path), frame)
-            return str(path)
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return bool(cv2.imwrite(str(target), frame))
         except Exception as exc:  # pragma: no cover - disk/permission issues
             logger.warning("could not save violation snapshot: %s", exc)
-            return None
+            return False
+
+    def _save_snapshot(self, frame, track_id: int, violation_type: str = "") -> str | None:
+        path = self._snapshot_path(track_id, violation_type)
+        if self.write_snapshot(path, frame):
+            return str(path)
+        return None
 
     # ------------------------------------------------------------------
     def analyze(
@@ -65,12 +75,27 @@ class ViolationDetector:
         *,
         lane_for_point=None,
         now: float | None = None,
+        defer_snapshots: bool = False,
+        capture_snapshots: bool = True,
     ) -> dict:
         now = time.monotonic() if now is None else now
         height = frame.shape[0]
         signal_states = signal_states or {}
         red_light: list[dict] = []
         footpath: list[dict] = []
+        pending_snapshots: list[tuple[str, object]] = []
+        frame_copy = None
+
+        def _prepare_snapshot(track_id: int, violation_type: str) -> str | None:
+            nonlocal frame_copy
+            if not defer_snapshots:
+                return self._save_snapshot(frame, track_id, violation_type)
+            path = str(self._snapshot_path(track_id, violation_type))
+            if capture_snapshots:
+                if frame_copy is None:
+                    frame_copy = frame.copy()
+                pending_snapshots.append((path, frame_copy))
+            return path
 
         for track in tracks:
             if track.confidence < self.min_confidence:
@@ -95,7 +120,7 @@ class ViolationDetector:
                                 "vehicle_class": track.name,
                                 "confidence": round(track.confidence, 4),
                                 "bbox": track.bbox,
-                                "snapshot": self._save_snapshot(frame, track.track_id),
+                                "snapshot": _prepare_snapshot(track.track_id, "red_light"),
                             }
                         )
 
@@ -119,11 +144,11 @@ class ViolationDetector:
                                     "vehicle_class": track.name,
                                     "confidence": round(track.confidence, 4),
                                     "bbox": track.bbox,
-                                    "snapshot": self._save_snapshot(frame, track.track_id),
+                                    "snapshot": _prepare_snapshot(track.track_id, "footpath"),
                                 }
                             )
 
-        return {
+        result = {
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "total_violations": len(red_light) + len(footpath),
             "red_light_violations": red_light,
@@ -131,6 +156,9 @@ class ViolationDetector:
             "helmet_violations": [],
             "counts": {"red_light": len(red_light), "footpath": len(footpath), "helmet": 0},
         }
+        if defer_snapshots:
+            result["pending_snapshots"] = pending_snapshots
+        return result
 
     def _polygon(self, region, width: int, height: int):
         if not region or len(region) < 3:

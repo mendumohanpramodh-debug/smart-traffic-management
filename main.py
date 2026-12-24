@@ -14,14 +14,24 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import cv2
 
 from core.config import load_config, project_path
 from core.db import Database
 from core.logging_setup import setup_logging
+from core.persistence import (
+    DEFAULT_QUEUE_SIZE,
+    AsyncPersistenceWriter,
+    LaneMetricsEvent,
+    SignalEvent,
+    SnapshotWriteEvent,
+    ViolationRecordEvent,
+)
 from detection.emergency import EmergencyAccidentDetector
 from detection.tracker import SimpleTracker
 from detection.traffic_density import TrafficDensityDetector
@@ -29,6 +39,15 @@ from detection.violations import ViolationDetector
 from signal_control.smart_signal import SmartSignalController
 
 logger = logging.getLogger("traffic.main")
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedSnapshot:
+    """Immutable live read state published atomically at the end of each frame."""
+
+    results: dict[str, Any]
+    stats: dict[str, Any]
+    frame_jpeg: bytes | None
 
 
 class SmartTrafficManagementSystem:
@@ -41,14 +60,35 @@ class SmartTrafficManagementSystem:
         *,
         setup_logs: bool = True,
         persist: bool = True,
+        async_persist: bool = True,
+        persistence_queue_size: int | None = None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
             setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
 
         self.persist = persist
+        self.async_persist = bool(async_persist)
         db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
         self.db = Database(db_path)
+
+        queue_size = (
+            persistence_queue_size
+            if persistence_queue_size is not None
+            else int(self.config.get("persistence", {}).get("queue_size", DEFAULT_QUEUE_SIZE))
+        )
+        self._writer: AsyncPersistenceWriter | None = (
+            AsyncPersistenceWriter(self.db, max_queue_size=queue_size)
+            if (self.persist and self.async_persist)
+            else None
+        )
+
+        # _process_lock serializes concurrent process_frame() calls without ever
+        # blocking snapshot()/stats()/stream readers. _publish_lock is held only
+        # for microsecond reference swaps of _published and counter increments.
+        self._process_lock = threading.RLock()
+        self._publish_lock = threading.Lock()
+        self._signal_changes = 0
 
         self.signal_controller = SmartSignalController(self.config, on_change=self._on_signal_change)
         self.density_detector = TrafficDensityDetector(self.config)
@@ -56,16 +96,12 @@ class SmartTrafficManagementSystem:
         self.emergency_detector = EmergencyAccidentDetector(self.config)
         self.tracker = SimpleTracker()
 
-        self._lock = threading.RLock()
         self.running = False
         self.frame_count = 0
         self.frames_processed = 0
-        self.latest_results: dict = {}
-        self.latest_frame_jpeg: bytes | None = None
         self._last_metrics = 0.0
-        self._signal_changes = 0
         self._unique_tracks: set[int] = set()
-        self.system_stats = {
+        self._stats = {
             "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "frames_processed": 0,
             "total_vehicles_detected": 0,
@@ -76,13 +112,51 @@ class SmartTrafficManagementSystem:
             "current_vehicles": 0,
             "fps": 0.0,
         }
+        self._published = PublishedSnapshot(
+            results={},
+            stats=dict(self._stats),
+            frame_jpeg=None,
+        )
         self._fps_window: list[float] = []
         logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
     # ------------------------------------------------------------------
+    @property
+    def latest_results(self) -> dict[str, Any]:
+        return self._published.results
+
+    @property
+    def system_stats(self) -> dict[str, Any]:
+        return self._published.stats
+
+    @property
+    def latest_frame_jpeg(self) -> bytes | None:
+        return self._published.frame_jpeg
+
+    @latest_frame_jpeg.setter
+    def latest_frame_jpeg(self, jpeg: bytes | None) -> None:
+        self.set_latest_jpeg(jpeg)
+
+    @property
+    def persistence_writer(self) -> AsyncPersistenceWriter | None:
+        return self._writer
+
+    # ------------------------------------------------------------------
     def _on_signal_change(self, lane: str, previous: str, new: str, reason: str, duration: float | None) -> None:
-        self._signal_changes += 1
+        with self._publish_lock:
+            self._signal_changes += 1
         if not self.persist:
+            return
+        if self._writer is not None:
+            self._writer.enqueue(
+                SignalEvent(
+                    lane_id=lane,
+                    new_state=new,
+                    previous_state=previous,
+                    reason=reason,
+                    duration=duration,
+                )
+            )
             return
         try:
             self.db.log_signal_event(lane, new, previous_state=previous, reason=reason, duration=duration)
@@ -98,7 +172,8 @@ class SmartTrafficManagementSystem:
         """Run the full pipeline on one frame and return structured results."""
         if frame is None:
             return {}
-        with self._lock:
+        should_persist = bool(self.persist and persist)
+        with self._process_lock:
             self.frame_count += 1
             self.frames_processed += 1
             started = time.perf_counter()
@@ -118,30 +193,36 @@ class SmartTrafficManagementSystem:
                 signal_states,
                 lane_for_point=lambda point: self._lane_for_point(frame, point),
                 now=now,
+                defer_snapshots=True,
+                capture_snapshots=should_persist,
             )
+            pending_snapshots = violations.pop("pending_snapshots", [])
 
             if emergency.get("emergency_vehicles"):
                 first = emergency["emergency_vehicles"][0]
                 lane = self._lane_for_point(frame, first["center"]) or self.signal_controller.green_lane or self.signal_controller.lanes[0]
                 self.signal_controller.handle_emergency_vehicle(lane, first["type"])
-                self.system_stats["emergency_events"] += 1
+                self._stats["emergency_events"] += 1
             else:
                 self.signal_controller.update(density, now=now)
 
             signals = self.signal_controller.get_signal_status()
-            self.system_stats["frames_processed"] = self.frames_processed
-            self.system_stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
-            self.system_stats["unique_vehicles"] = len(self._unique_tracks)
-            self.system_stats["current_vehicles"] = density.get("total_vehicles", 0)
-            self.system_stats["total_violations"] += violations.get("total_violations", 0)
-            self.system_stats["signal_changes"] = self._signal_changes
+            with self._publish_lock:
+                signal_changes = self._signal_changes
+            self._stats["frames_processed"] = self.frames_processed
+            self._stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
+            self._stats["unique_vehicles"] = len(self._unique_tracks)
+            self._stats["current_vehicles"] = density.get("total_vehicles", 0)
+            self._stats["total_violations"] += violations.get("total_violations", 0)
+            self._stats["signal_changes"] = signal_changes
             elapsed = time.perf_counter() - started
             self._fps_window.append(elapsed)
             if len(self._fps_window) > 30:
                 self._fps_window.pop(0)
             avg = sum(self._fps_window) / len(self._fps_window)
-            self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+            self._stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
 
+            stats_snapshot = dict(self._stats)
             results = {
                 "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "frame_number": self.frame_count,
@@ -154,21 +235,76 @@ class SmartTrafficManagementSystem:
                 "violations": violations,
                 "emergencies": emergency,
                 "signals": signals,
-                "stats": copy.deepcopy(self.system_stats),
+                "stats": stats_snapshot,
                 "detector": self.density_detector.model_info(),
             }
-            self.latest_results = results
 
-            if persist:
-                self._persist(results, now=now)
+            with self._publish_lock:
+                self._published = PublishedSnapshot(
+                    results=results,
+                    stats=stats_snapshot,
+                    frame_jpeg=self._published.frame_jpeg,
+                )
+
+            if should_persist:
+                self._persist(results, pending_snapshots=pending_snapshots, now=now)
             return results
 
-    def _persist(self, results: dict, now: float | None = None) -> None:
+    def _persist(
+        self,
+        results: dict,
+        *,
+        pending_snapshots: list[tuple[str, Any]] | None = None,
+        now: float | None = None,
+    ) -> None:
         if not self.persist:
             return
+        density = results.get("density", {})
+        violations = results.get("violations", {})
+        current = time.monotonic() if now is None else now
+        emit_metrics = current - self._last_metrics >= 5.0
+        if emit_metrics:
+            self._last_metrics = current
+            levels = {lane: info.get("level", "") for lane, info in density.get("density_levels", {}).items()}
+            lane_counts = dict(density.get("lane_counts", {}))
+        else:
+            levels = {}
+            lane_counts = {}
+
+        if self._writer is not None:
+            for path, frame_copy in pending_snapshots or ():
+                self._writer.enqueue(SnapshotWriteEvent(path=path, frame=frame_copy))
+            for item in violations.get("red_light_violations", []):
+                self._writer.enqueue(
+                    ViolationRecordEvent(
+                        violation_type="RED_LIGHT",
+                        lane_id=item.get("lane_id"),
+                        vehicle_class=item.get("vehicle_class"),
+                        confidence=item.get("confidence"),
+                        bbox=list(item["bbox"]) if item.get("bbox") is not None else None,
+                        details={"track_id": item.get("track_id")},
+                        snapshot=item.get("snapshot"),
+                    )
+                )
+            for item in violations.get("footpath_violations", []):
+                self._writer.enqueue(
+                    ViolationRecordEvent(
+                        violation_type="FOOTPATH",
+                        lane_id=item.get("lane_id"),
+                        vehicle_class=item.get("vehicle_class"),
+                        confidence=item.get("confidence"),
+                        bbox=list(item["bbox"]) if item.get("bbox") is not None else None,
+                        details={"track_id": item.get("track_id")},
+                        snapshot=item.get("snapshot"),
+                    )
+                )
+            if emit_metrics:
+                self._writer.enqueue(LaneMetricsEvent(lane_counts=lane_counts, levels=levels))
+            return
+
         try:
-            density = results.get("density", {})
-            violations = results.get("violations", {})
+            for path, frame_copy in pending_snapshots or ():
+                ViolationDetector.write_snapshot(path, frame_copy)
             for item in violations.get("red_light_violations", []):
                 self.db.log_violation(
                     "RED_LIGHT",
@@ -189,11 +325,8 @@ class SmartTrafficManagementSystem:
                     details={"track_id": item.get("track_id")},
                     snapshot=item.get("snapshot"),
                 )
-            current = time.monotonic() if now is None else now
-            if current - self._last_metrics >= 5.0:
-                self._last_metrics = current
-                levels = {lane: info.get("level", "") for lane, info in density.get("density_levels", {}).items()}
-                self.db.log_lane_metrics(density.get("lane_counts", {}), levels)
+            if emit_metrics:
+                self.db.log_lane_metrics(lane_counts, levels)
         except Exception as exc:  # pragma: no cover - never break the pipeline
             logger.warning("persistence failed: %s", exc)
 
@@ -302,17 +435,35 @@ class SmartTrafficManagementSystem:
         return summary
 
     # ------------------------------------------------------------------
-    def snapshot(self) -> dict:
-        with self._lock:
-            return copy.deepcopy(self.latest_results)
+    def snapshot(self, *, copy_data: bool = False) -> dict:
+        results = self._published.results
+        if copy_data:
+            return copy.deepcopy(results)
+        return dict(results)
 
     def stats(self) -> dict:
-        with self._lock:
-            return copy.deepcopy(self.system_stats)
+        return dict(self._published.stats)
 
     def set_latest_jpeg(self, jpeg: bytes | None) -> None:
-        with self._lock:
-            self.latest_frame_jpeg = jpeg
+        with self._publish_lock:
+            current = self._published
+            self._published = PublishedSnapshot(
+                results=current.results,
+                stats=current.stats,
+                frame_jpeg=jpeg,
+            )
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait for all queued async persistence writes to finish."""
+        if self._writer is None:
+            return True
+        return self._writer.flush(timeout=timeout)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Drain queued persistence writes and stop the background writer thread."""
+        if self._writer is None:
+            return True
+        return self._writer.close(timeout=timeout)
 
     # ------------------------------------------------------------------
     def run_system(self, video_source: str | None = None) -> None:
@@ -370,6 +521,7 @@ class SmartTrafficManagementSystem:
             cap.release()
             if show:
                 cv2.destroyAllWindows()
+            self.close()
             self.save_final_statistics()
 
     def save_final_statistics(self) -> None:
