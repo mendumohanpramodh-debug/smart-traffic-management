@@ -182,9 +182,11 @@ class SmartTrafficManagementSystem:
             tracks = self.tracker.update(detections)
             for track in tracks:
                 self._unique_tracks.add(track.track_id)
+            unique_vehicles = len(self._unique_tracks)
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
+
             signal_status = self.signal_controller.get_signal_status()
             signal_states = {lane: info["state"] for lane, info in signal_status["signals"].items()}
             violations = self.violation_detector.analyze(
@@ -211,7 +213,7 @@ class SmartTrafficManagementSystem:
                 signal_changes = self._signal_changes
             self._stats["frames_processed"] = self.frames_processed
             self._stats["total_vehicles_detected"] += density.get("total_vehicles", 0)
-            self._stats["unique_vehicles"] = len(self._unique_tracks)
+            self._stats["unique_vehicles"] = unique_vehicles
             self._stats["current_vehicles"] = density.get("total_vehicles", 0)
             self._stats["total_violations"] += violations.get("total_violations", 0)
             self._stats["signal_changes"] = signal_changes
