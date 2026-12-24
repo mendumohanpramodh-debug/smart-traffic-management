@@ -143,7 +143,9 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert "active" in (by_text["Live"]["class"] or "").split()
     assert by_text["Analyse video"]["aria-current"] is None
     assert "active" not in (by_text["Analyse video"]["class"] or "").split()
-    assert by_text["Audit"]["href"] == "/#audit"
+    assert by_text["Audit"]["href"] == "/audit"
+    assert by_text["Audit"]["aria-current"] is None
+    assert "active" not in (by_text["Audit"]["class"] or "").split()
 
     assert len(parsed.tables) == 2
     for table in parsed.tables:
@@ -168,7 +170,36 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
     assert "active" not in (by_text["Live"]["class"] or "").split()
     assert by_text["Analyse video"]["aria-current"] == "page"
     assert "active" in (by_text["Analyse video"]["class"] or "").split()
-    assert by_text["Audit"]["href"] == "/#audit"
+    assert by_text["Audit"]["href"] == "/audit"
+    assert by_text["Audit"]["aria-current"] is None
+    assert "active" not in (by_text["Audit"]["class"] or "").split()
+
+
+def test_audit_page_shell_navigation_headings_and_table(admin_client):
+    response = admin_client.get("/audit")
+    assert response.status_code == 200
+    parsed = _parse(response.get_data(as_text=True))
+
+    _assert_shared_shell(parsed)
+    _assert_sequential_headings(parsed.headings)
+    assert parsed.headings == [(1, "Audit trail"), (2, "Recent administrator actions")]
+
+    by_text = {link["text"]: link for link in parsed.nav_links}
+    assert by_text["Live"]["aria-current"] is None
+    assert "active" not in (by_text["Live"]["class"] or "").split()
+    assert by_text["Analyse video"]["aria-current"] is None
+    assert "active" not in (by_text["Analyse video"]["class"] or "").split()
+    assert by_text["Audit"]["href"] == "/audit"
+    assert by_text["Audit"]["aria-current"] == "page"
+    assert "active" in (by_text["Audit"]["class"] or "").split()
+
+    assert len(parsed.tables) == 1
+    table = parsed.tables[0]
+    assert table["caption"], "data table must have a descriptive caption"
+    assert "sr-only" in (table["caption_class"] or "").split()
+    ths = table["ths"]
+    assert len(ths) == 5
+    assert all(th.get("scope") == "col" for th in ths)
 
 
 def test_error_pages_shell_navigation_and_single_h1(admin_client, app):
