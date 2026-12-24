@@ -1,0 +1,32 @@
+[Unit]
+Description=Smart Traffic Management SQLite Backup and Verification
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=traffic
+Group=traffic
+WorkingDirectory=/opt/smart-traffic-management
+EnvironmentFile=-/opt/smart-traffic-management/.env
+ExecStart=/opt/smart-traffic-management/.venv/bin/python /opt/smart-traffic-management/scripts/verify_backup.py --db /opt/smart-traffic-management/data/traffic.db --output-dir /var/backups/smart-traffic --keep 7 --json
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/var/backups/smart-traffic /opt/smart-traffic-management/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=smart-traffic-backup
