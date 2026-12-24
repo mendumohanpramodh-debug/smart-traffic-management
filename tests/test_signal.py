@@ -114,6 +114,31 @@ def test_unknown_lane_is_rejected():
     controller = make_controller()
     with pytest.raises(ValueError, match="unknown lane"):
         controller.force_green("up", duration=10)
+    assert controller._initialized is False
+    controller.update(density(north=1, east=9, south=0, west=0), now=100.0)
+    assert controller.green_lane == "east"
+
+
+def test_force_green_and_emergency_before_first_update_are_preserved():
+    manual_controller = make_controller(min_green=8)
+    manual_controller.force_green("west", duration=30.0, now=100.0)
+    manual_controller.update(density(north=15, east=10, south=5, west=0), now=101.0)
+    manual_status = manual_controller.get_signal_status(now=101.0)
+    assert manual_status["phase"] == "GREEN"
+    assert manual_status["green_lane"] == "west"
+    assert manual_status["signals"]["west"]["state"] == "GREEN"
+    assert manual_status["emergency"] is True
+    assert manual_status["emergency_lane"] == "west"
+
+    emergency_controller = make_controller(min_green=8)
+    emergency_controller.handle_emergency_vehicle("south", "AMBULANCE", duration=25.0, now=200.0)
+    emergency_controller.update(density(north=20, east=12, south=0, west=3), now=202.0)
+    emergency_status = emergency_controller.get_signal_status(now=202.0)
+    assert emergency_status["phase"] == "GREEN"
+    assert emergency_status["green_lane"] == "south"
+    assert emergency_status["signals"]["south"]["state"] == "GREEN"
+    assert emergency_status["emergency"] is True
+    assert emergency_status["emergency_lane"] == "south"
 
 
 def test_non_adaptive_mode_round_robins():
