@@ -194,6 +194,49 @@ def test_user_can_change_own_password(admin_client, app):
     assert store.authenticate("admin", "BrandNewPass!123")["role"] == "admin"
 
 
+def test_account_page_accessible_to_all_roles_and_redirects_to_account(client, app):
+    unauth = client.get("/account")
+    assert unauth.status_code == 302
+    assert "/login" in unauth.headers["Location"]
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("acct_viewer", hash_password("ViewerPass!123"), "viewer")
+    db.create_user("acct_operator", hash_password("OperatorPass!123"), "operator")
+
+    for username, password in (
+        ("acct_viewer", "ViewerPass!123"),
+        ("acct_operator", "OperatorPass!123"),
+        ("admin", "ChangeMe!123"),
+    ):
+        user_client = app.test_client()
+        login(user_client, username, password)
+
+        index_html = user_client.get("/").get_data(as_text=True)
+        assert 'href="/account"' in index_html
+        assert 'id="account"' not in index_html
+        assert 'type="password"' not in index_html
+
+        account_resp = user_client.get("/account")
+        assert account_resp.status_code == 200
+        account_html = account_resp.get_data(as_text=True)
+        assert 'id="account"' in account_html
+        assert 'action="/account/password"' in account_html
+        assert f">{username}<" in account_html
+
+        token = page_csrf(user_client)
+        bad_pw = user_client.post(
+            "/account/password",
+            data={
+                "current_password": "wrong-password",
+                "new_password": "ValidNewPass!123",
+                "confirm_password": "ValidNewPass!123",
+                "csrf_token": token,
+            },
+        )
+        assert bad_pw.status_code == 302
+        assert bad_pw.headers["Location"].endswith("/account?password=wrong")
+
+
 def test_upload_rejects_non_video(admin_client):
     token = page_csrf(admin_client)
     response = admin_client.post(

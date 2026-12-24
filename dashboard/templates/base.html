@@ -24,6 +24,7 @@
       {% if user %}
         <span class="user-name">{{ user.username }}</span>
         <span class="role role-{{ user.role }}">{{ user.role }}</span>
+        <a class="btn btn-ghost{% if request.endpoint == 'account' %} active{% endif %}" href="{{ url_for('account') }}"{% if request.endpoint == 'account' %} aria-current="page"{% endif %}>Account</a>
         <form method="post" action="{{ url_for('logout') }}" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button class="btn btn-ghost" type="submit">Sign out</button>
