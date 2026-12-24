@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_alerts.html" import alert %}
 {% block title %}Analyse video · {{ app_name }}{% endblock %}
 {% block page_header %}
 <div class="page-header">
@@ -24,7 +25,7 @@
       <div class="progress hidden" id="progress-wrap" role="progressbar" aria-label="Video analysis progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-bar" class="progress-bar"></div></div>
     </form>
 
-    <div id="result-panel" class="result hidden">
+    <div id="result-panel" class="result hidden" role="status" aria-live="off">
       <h2>Analysis complete</h2>
       <div class="kpis kpis-small">
         <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
@@ -35,7 +36,7 @@
       <a id="result-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Open annotated video</a>
     </div>
 
-    <div id="upload-error" class="alert alert-error hidden"></div>
+    {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
   </article>
 </section>
 {% endblock %}

@@ -1,3 +1,4 @@
+{% from "_alerts.html" import alert %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -10,7 +11,7 @@
   <main class="login-card">
     <h1 class="login-brand"><span class="brand-mark" aria-hidden="true">◈</span> Smart Traffic</h1>
     <p class="muted">Traffic control console</p>
-    {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+    {% if error %}{{ alert(error, 'error') }}{% endif %}
     <form method="post" action="{{ url_for('login', next=request.args.get('next')) }}" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label class="field">
