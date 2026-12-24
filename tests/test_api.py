@@ -349,40 +349,51 @@ def test_audit_limit_parameter(admin_client, app):
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
     db = app.extensions["traffic"]["system"].db
-    original_connect = db._connect
+    original_get_connection = db._get_connection
     selects: list[str] = []
+    traced_connections = []
 
-    def traced_connect():
-        conn = original_connect()
+    def traced_get_connection():
+        conn = original_get_connection()
         conn.set_trace_callback(
             lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
         )
+        traced_connections.append(conn)
         return conn
 
-    monkeypatch.setattr(db, "_connect", traced_connect)
+    monkeypatch.setattr(db, "_get_connection", traced_get_connection)
 
-    selects.clear()
-    assert admin_client.get("/api/stats").status_code == 200
-    default_stats_queries = len(selects)
+    try:
+        db._invalidate_summary_cache()
+        selects.clear()
+        assert admin_client.get("/api/stats").status_code == 200
+        default_stats_queries = len(selects)
 
-    selects.clear()
-    assert admin_client.get("/api/stats?compact=1").status_code == 200
-    compact_stats_queries = len(selects)
+        selects.clear()
+        assert admin_client.get("/api/stats?compact=1").status_code == 200
+        compact_stats_queries = len(selects)
 
-    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
-    assert compact_stats_queries == 2
+        # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
+        assert default_stats_queries == 5
+        assert compact_stats_queries == 2
 
-    selects.clear()
-    assert admin_client.get("/api/violations").status_code == 200
-    default_violations_queries = len(selects)
+        db._invalidate_summary_cache()
+        selects.clear()
+        assert admin_client.get("/api/violations").status_code == 200
+        default_violations_queries = len(selects)
 
-    selects.clear()
-    assert admin_client.get("/api/violations?compact=1").status_code == 200
-    compact_violations_queries = len(selects)
+        selects.clear()
+        assert admin_client.get("/api/violations?compact=1").status_code == 200
+        compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
-    assert compact_violations_queries == 2
+        assert default_violations_queries == 6
+        assert compact_violations_queries == 2
+    finally:
+        for conn in traced_connections:
+            try:
+                conn.set_trace_callback(None)
+            except Exception:
+                pass
 
 
 def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
