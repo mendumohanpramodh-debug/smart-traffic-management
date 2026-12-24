@@ -32,5 +32,55 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  window.Traffic = { csrf: csrf, fetchJSON: fetchJSON, esc: esc, time: time };
+  function setProgress(el, value, max) {
+    if (!el) return;
+    const resolvedMax = Number(max);
+    const safeMax = Number.isFinite(resolvedMax) && resolvedMax > 0
+      ? resolvedMax
+      : (Number(el.max) > 0 ? Number(el.max) : 100);
+    const numValue = Number(value);
+    const clamped = Math.max(0, Math.min(safeMax, Number.isFinite(numValue) ? numValue : 0));
+    el.max = safeMax;
+    el.value = clamped;
+    el.setAttribute("max", String(safeMax));
+    el.setAttribute("value", String(clamped));
+  }
+
+  function updateDensityMeter(meter, count, max, level) {
+    if (!meter) return;
+    const resolvedMax = Number(max);
+    const safeMax = Number.isFinite(resolvedMax) && resolvedMax > 0 ? resolvedMax : 20;
+    const resolvedCount = Number(count);
+    const safeCount = Number.isFinite(resolvedCount) && resolvedCount >= 0 ? resolvedCount : 0;
+    const clamped = Math.min(safeMax, safeCount);
+    const safeLevel = String(level || "CLEAR").trim() || "CLEAR";
+    meter.className = "density-meter " + safeLevel;
+    meter.min = 0;
+    meter.max = safeMax;
+    meter.value = clamped;
+    meter.setAttribute("min", "0");
+    meter.setAttribute("max", String(safeMax));
+    meter.setAttribute("value", String(clamped));
+    meter.setAttribute(
+      "aria-valuetext",
+      safeCount + (safeCount === 1 ? " vehicle, " : " vehicles, ") + safeLevel
+    );
+  }
+
+  function createDensityMeter(lane, max) {
+    const meter = document.createElement("meter");
+    meter.setAttribute("aria-label", lane + " lane density");
+    updateDensityMeter(meter, 0, max || 20, "CLEAR");
+    return meter;
+  }
+
+  window.Traffic = {
+    csrf: csrf,
+    fetchJSON: fetchJSON,
+    esc: esc,
+    time: time,
+    setProgress: setProgress,
+    createDensityMeter: createDensityMeter,
+    updateDensityMeter: updateDensityMeter,
+  };
 })();

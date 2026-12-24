@@ -32,6 +32,7 @@
   };
 
   const cards = {};
+  const densityRows = {};
 
   function buildSignals() {
     if (!signalGrid) return;
@@ -83,20 +84,36 @@
     if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
   }
 
+  function buildDensity() {
+    if (!el.density) return;
+    el.density.innerHTML = "";
+    lanes.forEach(function (lane) {
+      const row = document.createElement("div");
+      row.className = "density-row";
+      const label = document.createElement("span");
+      label.textContent = lane;
+      const meter = T.createDensityMeter(lane, 20);
+      const valueEl = document.createElement("span");
+      valueEl.className = "density-value";
+      valueEl.textContent = "0 · CLEAR";
+      row.appendChild(label);
+      row.appendChild(meter);
+      row.appendChild(valueEl);
+      el.density.appendChild(row);
+      densityRows[lane] = { row: row, meter: meter, value: valueEl };
+    });
+  }
+
   function updateDensity(counts, levels) {
     if (!el.density) return;
     const max = Math.max(20, ...Object.values(counts || {}));
-    el.density.innerHTML = "";
     lanes.forEach(function (lane) {
+      const entry = densityRows[lane];
+      if (!entry) return;
       const count = (counts && counts[lane]) || 0;
       const level = (levels && levels[lane] && levels[lane].level) || "CLEAR";
-      const row = document.createElement("div");
-      row.className = "density-row";
-      row.innerHTML =
-        '<span>' + T.esc(lane) + '</span>' +
-        '<div class="density-track"><div class="density-fill ' + T.esc(level) + '" style="width:' + Math.min(100, (count / max) * 100) + '%"></div></div>' +
-        '<span class="density-value">' + count + ' · ' + T.esc(level) + '</span>';
-      el.density.appendChild(row);
+      T.updateDensityMeter(entry.meter, count, max, level);
+      entry.value.textContent = count + " · " + level;
     });
   }
 
@@ -188,6 +205,7 @@
   }
 
   buildSignals();
+  buildDensity();
   const clear1 = document.getElementById("clear-emergency");
   const clear2 = document.getElementById("clear-emergency-2");
   if (clear1) clear1.addEventListener("click", clearEmergency);

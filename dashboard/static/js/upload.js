@@ -8,7 +8,6 @@
   const fileName = document.getElementById("file-name");
   const button = document.getElementById("upload-button");
   const status = document.getElementById("upload-status");
-  const progressWrap = document.getElementById("progress-wrap");
   const progressBar = document.getElementById("progress-bar");
   const errorBox = document.getElementById("upload-error");
   const resultPanel = document.getElementById("result-panel");
@@ -49,10 +48,10 @@
       try {
         const job = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId));
         status.textContent = job.status + " · " + elapsed + "s";
-        progressBar.style.width = Math.min(95, 10 + elapsed * 2) + "%";
+        T.setProgress(progressBar, Math.min(95, 10 + elapsed * 2));
         if (job.status === "done") {
           clearInterval(timer);
-          progressBar.style.width = "100%";
+          T.setProgress(progressBar, 100);
           status.textContent = "complete";
           button.disabled = false;
           const result = job.result || {};
@@ -86,8 +85,8 @@
     }
     button.disabled = true;
     status.textContent = "uploading…";
-    progressWrap.classList.remove("hidden");
-    progressBar.style.width = "8%";
+    progressBar.classList.remove("hidden");
+    T.setProgress(progressBar, 8);
     const data = new FormData();
     data.append("video", input.files[0]);
     try {
@@ -99,13 +98,14 @@
       const payload = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(payload.error || ("HTTP " + res.status));
       status.textContent = "queued";
-      progressBar.style.width = "12%";
+      T.setProgress(progressBar, 12);
       poll(payload.job_id);
     } catch (err) {
       button.disabled = false;
       showError(err.message);
       status.textContent = "failed";
-      progressWrap.classList.add("hidden");
+      progressBar.classList.add("hidden");
+      T.setProgress(progressBar, 0);
     }
   });
 })();
