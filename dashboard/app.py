@@ -298,7 +298,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
             "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
-        if request.path.startswith("/api/") or request.path in ("/", "/stream"):
+        if request.path.startswith("/api/") or request.path in ("/", "/account", "/stream"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -338,6 +338,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return redirect(next_url or url_for("index"))
         return render_template("login.html", error=None, next_url=next_url)
 
+    @app.route("/account")
+    @login_required()
+    def account():
+        return render_template("account.html")
+
     @app.post("/account/password")
     @login_required()
     @require_csrf
@@ -347,9 +352,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         new_password = request.form.get("new_password") or ""
         confirm = request.form.get("confirm_password") or ""
         if not users.authenticate(user["username"], current_password):
-            return redirect(url_for("index", password="wrong"))
+            return redirect(url_for("account", password="wrong"))
         if len(new_password) < 10 or new_password != confirm:
-            return redirect(url_for("index", password="invalid"))
+            return redirect(url_for("account", password="invalid"))
         users.change_password(user["username"], new_password)
         new_sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
         session.clear()
@@ -358,7 +363,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         generate_csrf()
         g.user = {"username": user["username"], "role": user["role"]}
         system.db.audit(user["username"], user["role"], "password_change", "", client_ip())
-        return redirect(url_for("index", password="changed"))
+        return redirect(url_for("account", password="changed"))
 
     @app.post("/logout")
     @login_required()

@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% from "_alerts.html" import alert %}
 {% block title %}Live · {{ app_name }}{% endblock %}
 {% block page_header %}
 <div class="page-header">
@@ -20,14 +19,6 @@
   <button id="toggle-live-updates" class="btn btn-small btn-ghost" type="button" aria-pressed="false">Pause live updates</button>
 </section>
 
-{% if request.args.get('password') == 'changed' %}
-{{ alert('Password changed.', 'success') }}
-{% elif request.args.get('password') == 'wrong' %}
-{{ alert('Current password is incorrect.', 'error') }}
-{% elif request.args.get('password') == 'invalid' %}
-{{ alert('New password must be at least 10 characters and match the confirmation.', 'error') }}
-{% endif %}
-
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
@@ -35,57 +26,61 @@
 </div>
 
 <section class="grid">
-  <article class="panel panel-live">
-    <header class="panel-head">
-      <h2>Live intersection</h2>
-      <span id="live-badge" class="badge badge-live">LIVE</span>
-    </header>
-    <div class="video-wrap">
-      <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
-      <div class="video-meta">
-        <span id="video-vehicles">0 vehicles</span>
-        <span id="video-phase">—</span>
+  <div class="grid-col">
+    <article class="panel panel-live">
+      <header class="panel-head">
+        <h2>Live intersection</h2>
+        <span id="live-badge" class="badge badge-live">LIVE</span>
+      </header>
+      <div class="video-wrap">
+        <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
+        <div class="video-meta">
+          <span id="video-vehicles">0 vehicles</span>
+          <span id="video-phase">—</span>
+        </div>
       </div>
-    </div>
-    <div class="legend">
-      <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
-      <span><i class="swatch light" aria-hidden="true"></i> Light</span>
-      <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
-      <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
-      <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
-    </div>
-  </article>
+      <div class="legend">
+        <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
+        <span><i class="swatch light" aria-hidden="true"></i> Light</span>
+        <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
+        <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
+        <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
+      </div>
+    </article>
 
-  <article class="panel panel-kpis">
-    <header class="panel-head"><h2>Snapshot</h2></header>
-    <div class="kpis">
-      <div class="kpi"><span class="kpi-label">Vehicles now</span><strong id="kpi-current">0</strong></div>
-      <div class="kpi"><span class="kpi-label">Unique tracked</span><strong id="kpi-unique">0</strong></div>
-      <div class="kpi"><span class="kpi-label">Violations 24h</span><strong id="kpi-violations">0</strong></div>
-      <div class="kpi"><span class="kpi-label">Signal changes</span><strong id="kpi-signals">0</strong></div>
-    </div>
-    <div class="divider"></div>
-    <div class="mini-grid">
-      <div><span class="muted">Phase</span><strong id="phase-label">—</strong></div>
-      <div><span class="muted">Green lane</span><strong id="green-lane">—</strong></div>
-      <div><span class="muted">Emergency</span><strong id="emergency-label">none</strong></div>
-      <div><span class="muted">DB events</span><strong id="db-events">0</strong></div>
-    </div>
-  </article>
+    <article class="panel panel-density">
+      <header class="panel-head"><h2>Lane density</h2></header>
+      <div id="density-bars" class="density-bars"></div>
+    </article>
+  </div>
 
-  <article class="panel panel-signals">
-    <header class="panel-head">
-      <h2>Adaptive signals</h2>
-      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
-    </header>
-    <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
-    <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
-  </article>
+  <div class="grid-col">
+    <article class="panel panel-kpis">
+      <header class="panel-head"><h2>Snapshot</h2></header>
+      <div class="kpis">
+        <div class="kpi"><span class="kpi-label">Vehicles now</span><strong id="kpi-current">0</strong></div>
+        <div class="kpi"><span class="kpi-label">Unique tracked</span><strong id="kpi-unique">0</strong></div>
+        <div class="kpi"><span class="kpi-label">Violations 24h</span><strong id="kpi-violations">0</strong></div>
+        <div class="kpi"><span class="kpi-label">Signal changes</span><strong id="kpi-signals">0</strong></div>
+      </div>
+      <div class="divider"></div>
+      <div class="mini-grid">
+        <div><span class="muted">Phase</span><strong id="phase-label">—</strong></div>
+        <div><span class="muted">Green lane</span><strong id="green-lane">—</strong></div>
+        <div><span class="muted">Emergency</span><strong id="emergency-label">none</strong></div>
+        <div><span class="muted">DB events</span><strong id="db-events">0</strong></div>
+      </div>
+    </article>
 
-  <article class="panel panel-density">
-    <header class="panel-head"><h2>Lane density</h2></header>
-    <div id="density-bars" class="density-bars"></div>
-  </article>
+    <article class="panel panel-signals">
+      <header class="panel-head">
+        <h2>Adaptive signals</h2>
+        <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+      </header>
+      <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
+      <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
+    </article>
+  </div>
 
   <article class="panel panel-violations">
     <header class="panel-head">
@@ -99,17 +94,6 @@
         <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
     </div>
-  </article>
-
-  <article class="panel panel-account" id="account">
-    <header class="panel-head"><h2>Account</h2><span class="badge">{{ user.username }}</span></header>
-    <form method="post" action="{{ url_for('account_password') }}" class="account-form" autocomplete="off">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label class="field"><span>Current password</span><input type="password" name="current_password" required autocomplete="current-password"></label>
-      <label class="field"><span>New password (10+ characters)</span><input type="password" name="new_password" required minlength="10" autocomplete="new-password"></label>
-      <label class="field"><span>Confirm new password</span><input type="password" name="confirm_password" required minlength="10" autocomplete="new-password"></label>
-      <button class="btn btn-primary" type="submit">Update password</button>
-    </form>
   </article>
 
   {% if user and user.role == 'admin' %}

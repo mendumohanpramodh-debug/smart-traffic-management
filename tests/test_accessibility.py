@@ -171,6 +171,19 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
     assert by_text["Audit"]["href"] == "/#audit"
 
 
+def test_account_page_shell_navigation_and_headings(admin_client):
+    response = admin_client.get("/account")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    parsed = _parse(html)
+
+    _assert_shared_shell(parsed)
+    _assert_sequential_headings(parsed.headings)
+    assert parsed.headings == [(1, "Account"), (2, "Change password")]
+    assert all(link["aria-current"] is None for link in parsed.nav_links)
+    assert 'href="/account" aria-current="page">Account</a>' in html
+
+
 def test_error_pages_shell_navigation_and_single_h1(admin_client, app):
     not_found = admin_client.get("/does-not-exist")
     assert not_found.status_code == 404

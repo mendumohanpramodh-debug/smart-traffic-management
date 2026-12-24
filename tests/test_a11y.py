@@ -17,7 +17,7 @@ def test_login_error_uses_alert_role(client):
 
 
 def test_base_live_regions_mounted_on_authenticated_and_error_pages(admin_client):
-    for path in ("/", "/upload", "/does-not-exist"):
+    for path in ("/", "/upload", "/account", "/does-not-exist"):
         body = admin_client.get(path).get_data(as_text=True)
         assert (
             '<div id="live-region-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>'
@@ -35,14 +35,16 @@ def test_index_semantic_roles_and_password_feedback_alerts(admin_client):
     body = admin_client.get("/").get_data(as_text=True)
     assert '<strong id="status-text" role="status" aria-live="off">' in body
     assert '<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">' in body
+    assert 'id="account"' not in body
+    assert 'type="password"' not in body
 
-    changed = admin_client.get("/?password=changed").get_data(as_text=True)
+    changed = admin_client.get("/account?password=changed").get_data(as_text=True)
     assert '<div class="alert alert-success" role="status">Password changed.</div>' in changed
 
-    wrong = admin_client.get("/?password=wrong").get_data(as_text=True)
+    wrong = admin_client.get("/account?password=wrong").get_data(as_text=True)
     assert '<div class="alert alert-error" role="alert">Current password is incorrect.</div>' in wrong
 
-    invalid = admin_client.get("/?password=invalid").get_data(as_text=True)
+    invalid = admin_client.get("/account?password=invalid").get_data(as_text=True)
     assert (
         '<div class="alert alert-error" role="alert">'
         "New password must be at least 10 characters and match the confirmation.</div>"

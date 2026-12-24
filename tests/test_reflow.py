@@ -31,7 +31,7 @@ def test_panel_css_allows_grid_shrinking():
 
 
 def test_dashboard_reflow_at_320px(app):
-    """Verify /, /upload, and /login reflow cleanly at 320x800 without horizontal page scroll."""
+    """Verify /login, /, /upload, and /account reflow cleanly at 320x800 without horizontal page scroll."""
     sync_api = pytest.importorskip("playwright.sync_api")
 
     db = app.extensions["traffic"]["system"].db
@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 7 panels including .panel-audit
+                # Sign in as admin to exercise all 6 live dashboard panels including .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -134,7 +134,7 @@ def test_dashboard_reflow_at_320px(app):
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
 
-                assert len(home_metrics["panels"]) == 7
+                assert len(home_metrics["panels"]) == 6
                 for panel in home_metrics["panels"]:
                     assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
                     assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
@@ -157,6 +157,64 @@ def test_dashboard_reflow_at_320px(app):
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
                 assert upload_dims["sw"] <= upload_dims["cw"], f"/upload overflowed at 320px: {upload_dims}"
+
+                # 4. /account at 320x800
+                page.goto(f"{base_url}/account", wait_until="domcontentloaded")
+                account_dims = page.evaluate(
+                    """() => {
+                        const panel = document.querySelector('#account').getBoundingClientRect();
+                        return {
+                            sw: document.documentElement.scrollWidth,
+                            cw: document.documentElement.clientWidth,
+                            panelRight: panel.right,
+                            panelWidth: panel.width,
+                        };
+                    }"""
+                )
+                assert account_dims["sw"] <= account_dims["cw"], f"/account overflowed at 320px: {account_dims}"
+                assert account_dims["panelRight"] <= account_dims["cw"] + 1, f"#account overflowed right edge: {account_dims}"
+
+                # 5. Desktop 1280x800 layout check on /
+                desktop_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+                desktop = desktop_ctx.new_page()
+                desktop.goto(f"{base_url}/login", wait_until="domcontentloaded")
+                desktop.fill('input[name="username"]', "admin")
+                desktop.fill('input[name="password"]', "ChangeMe!123")
+                desktop.click('button[type="submit"]')
+                desktop.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
+                desktop.wait_for_selector("#density-bars .density-row")
+
+                desktop_layout = desktop.evaluate(
+                    """() => {
+                        const rect = sel => {
+                            const r = document.querySelector(sel).getBoundingClientRect();
+                            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+                        };
+                        return {
+                            live: rect('.panel-live'),
+                            density: rect('.panel-density'),
+                            kpis: rect('.panel-kpis'),
+                            signals: rect('.panel-signals'),
+                            violations: rect('.panel-violations'),
+                            hasAccount: Boolean(document.querySelector('#account')),
+                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                        };
+                    }"""
+                )
+
+                assert not desktop_layout["hasAccount"], "#account must not render on /"
+                assert desktop_layout["passwordInputs"] == 0, "No password inputs should render on /"
+                assert abs(desktop_layout["density"]["left"] - desktop_layout["live"]["left"]) <= 1
+                assert abs(desktop_layout["density"]["width"] - desktop_layout["live"]["width"]) <= 1
+                gap_left = desktop_layout["density"]["top"] - desktop_layout["live"]["bottom"]
+                assert abs(gap_left - 18) <= 1, f"Expected 18px gap below .panel-live, got {gap_left}px"
+                gap_right = desktop_layout["signals"]["top"] - desktop_layout["kpis"]["bottom"]
+                assert abs(gap_right - 18) <= 1, f"Expected 18px gap below .panel-kpis, got {gap_right}px"
+                assert desktop_layout["kpis"]["left"] > desktop_layout["live"]["right"]
+                assert desktop_layout["violations"]["top"] >= max(
+                    desktop_layout["density"]["bottom"], desktop_layout["signals"]["bottom"]
+                )
+                desktop_ctx.close()
             finally:
                 browser.close()
     finally:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -194,6 +195,79 @@ def test_user_can_change_own_password(admin_client, app):
     assert store.authenticate("admin", "BrandNewPass!123")["role"] == "admin"
 
 
+def test_account_page_access_by_role_and_redirects(client, app):
+    unauth = client.get("/account")
+    assert unauth.status_code == 302
+    assert unauth.headers["Location"] == "/login?next=/account"
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("viewer_acct", hash_password("ViewerPass!123"), "viewer")
+    db.create_user("operator_acct", hash_password("OperatorPass!123"), "operator")
+
+    for username, password in (
+        ("viewer_acct", "ViewerPass!123"),
+        ("operator_acct", "OperatorPass!123"),
+        ("admin", "ChangeMe!123"),
+    ):
+        role_client = app.test_client()
+        login(role_client, username, password)
+
+        index_resp = role_client.get("/")
+        assert index_resp.status_code == 200
+        index_html = index_resp.get_data(as_text=True)
+        assert 'id="account"' not in index_html
+        assert 'type="password"' not in index_html
+        assert 'href="/account"' in index_html
+
+        account_resp = role_client.get("/account")
+        assert account_resp.status_code == 200
+        assert account_resp.headers["Cache-Control"] == "no-store"
+        account_html = account_resp.get_data(as_text=True)
+        assert 'id="account"' in account_html
+        assert 'action="/account/password"' in account_html
+
+    # Verify all three POST /account/password outcomes redirect to /account?password=...
+    admin_c = app.test_client()
+    login(admin_c, "admin", "ChangeMe!123")
+    token = page_csrf(admin_c)
+
+    wrong = admin_c.post(
+        "/account/password",
+        data={
+            "current_password": "wrong-password",
+            "new_password": "ValidNewPass!123",
+            "confirm_password": "ValidNewPass!123",
+            "csrf_token": token,
+        },
+    )
+    assert wrong.status_code == 302
+    assert wrong.headers["Location"] == "/account?password=wrong"
+
+    invalid = admin_c.post(
+        "/account/password",
+        data={
+            "current_password": "ChangeMe!123",
+            "new_password": "short",
+            "confirm_password": "short",
+            "csrf_token": token,
+        },
+    )
+    assert invalid.status_code == 302
+    assert invalid.headers["Location"] == "/account?password=invalid"
+
+    changed = admin_c.post(
+        "/account/password",
+        data={
+            "current_password": "ChangeMe!123",
+            "new_password": "ValidNewPass!123",
+            "confirm_password": "ValidNewPass!123",
+            "csrf_token": token,
+        },
+    )
+    assert changed.status_code == 302
+    assert changed.headers["Location"] == "/account?password=changed"
+
+
 def test_upload_rejects_non_video(admin_client):
     token = page_csrf(admin_client)
     response = admin_client.post(
@@ -352,15 +426,20 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     original_connect = db._connect
     selects: list[str] = []
 
+    @contextmanager
     def traced_connect():
-        conn = original_connect()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
-        return conn
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
     monkeypatch.setattr(db, "_connect", traced_connect)
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/stats").status_code == 200
     default_stats_queries = len(selects)
@@ -370,9 +449,10 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 6
+    assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
+    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
@@ -381,7 +461,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 

@@ -97,6 +97,8 @@ h2 { font-size: 1.02rem; }
 .topnav a.active, .topnav a:hover { color: var(--text); text-decoration: none; }
 .userbox { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .user-name { font-weight: 600; }
+.user-account { color: var(--muted); font-weight: 500; }
+.user-account.active, .user-account:hover { color: var(--text); text-decoration: none; }
 .role { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
 .role-admin { color: #fca5a5; border-color: #7f1d1d; }
 .role-operator { color: #fcd34d; border-color: #78350f; }
@@ -132,6 +134,7 @@ h2 { font-size: 1.02rem; }
 .banner strong { color: #fff; }
 
 .grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 18px; align-items: start; }
+.grid-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .grid-single { grid-template-columns: 1fr; max-width: 900px; }
 .panel {
   min-width: 0;
@@ -140,9 +143,6 @@ h2 { font-size: 1.02rem; }
   box-shadow: var(--shadow); padding: 18px;
 }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.panel-live { grid-row: span 2; }
-.panel-kpis { grid-column: 2; }
-.panel-signals { grid-column: 2; }
 .panel-violations { grid-column: 1 / -1; }
 .panel-account { grid-column: 1 / -1; }
 .panel-audit { grid-column: 1 / -1; }
@@ -270,14 +270,14 @@ h2 { font-size: 1.02rem; }
 
 @media (max-width: 1050px) {
   .grid { grid-template-columns: 1fr; }
-  .panel-live, .panel-kpis, .panel-signals, .panel-violations, .panel-account, .panel-audit { grid-column: auto; grid-row: auto; }
+  .panel-violations, .panel-account, .panel-audit { grid-column: auto; grid-row: auto; }
   .account-form { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
   .layout { padding: 14px; }
   .kpis, .signal-grid { grid-template-columns: 1fr; }
-  .userbox { margin-left: 0; width: 100%; justify-content: flex-end; }
+  .userbox { margin-left: 0; width: 100%; justify-content: flex-end; flex-wrap: wrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
