@@ -53,7 +53,8 @@ Edit `.env` and set at minimum:
 | `TRAFFIC_API_KEY` | recommended | for metrics scraping / integrations |
 | `TRAFFIC_CAMERA_SOURCE` | yes | `0` for a local camera, or a path/RTSP URL |
 | `TRAFFIC_COOKIE_SECURE` | behind TLS | set to `1` |
-| `TRAFFIC_TRUST_PROXY` | behind proxy | set to `1` only if the proxy overwrites `X-Forwarded-For` |
+| `TRAFFIC_TRUST_PROXY` | behind proxy | set to `1` behind a trusted reverse proxy |
+| `TRAFFIC_TRUST_PROXY_HOPS` | behind multi-hop proxy | trusted proxy hop count when `TRAFFIC_TRUST_PROXY=1` (default `1`) |
 
 Keep `.env` mode `0600`, owned by the deployment user. Do not commit it.
 
