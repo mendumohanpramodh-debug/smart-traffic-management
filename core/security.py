@@ -14,8 +14,8 @@ import os
 import secrets
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable, Iterable
 from functools import wraps
-from typing import Callable, Iterable
 
 from flask import current_app, g, jsonify, redirect, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
