@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
 from .base_detector import BaseDetector
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger("traffic.density")
 
@@ -48,6 +52,7 @@ class TrafficDensityDetector(BaseDetector):
         self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
         self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
+        self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
         for lane, info in self.lanes.items():
             region = info.get("region", [])
             self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
@@ -70,6 +75,20 @@ class TrafficDensityDetector(BaseDetector):
             polygon = prep(Polygon(region))
         self._poly_cache[key] = polygon
         return polygon
+
+    def _lane_pts(self, lane: str, width: int, height: int) -> np.ndarray | None:
+        key = (lane, width, height)
+        if key in self._pts_cache:
+            return self._pts_cache[key]
+        region = self._pixel_region(lane, width, height)
+        if len(region) < 3:
+            pts = None
+        else:
+            import numpy as np
+
+            pts = np.array(region, dtype=np.int32)
+        self._pts_cache[key] = pts
+        return pts
 
     def _ground_point(self, bbox: list[int]) -> tuple[float, float]:
         """Use the bottom-centre of the box (where the tyres meet the road)."""
@@ -138,25 +157,33 @@ class TrafficDensityDetector(BaseDetector):
     # ------------------------------------------------------------------
     def draw_detections(self, frame, analysis: dict, detections: list[dict] | None = None):
         import cv2
-        import numpy as np
 
         height, width = frame.shape[:2]
-        for lane, info in self.lanes.items():
-            region = self._pixel_region(lane, width, height)
-            if len(region) < 3:
+        density_levels = analysis.get("density_levels", {})
+        lane_counts = analysis.get("lane_counts", {})
+
+        drawable: list[tuple[str, np.ndarray, str, int, tuple[int, int, int]]] = []
+        for lane in self.lanes:
+            pts = self._lane_pts(lane, width, height)
+            if pts is None:
                 continue
-            pts = np.array(region, dtype=np.int32)
-            level = analysis.get("density_levels", {}).get(lane, {}).get("level", "CLEAR")
-            count = analysis.get("lane_counts", {}).get(lane, 0)
+            level = density_levels.get(lane, {}).get("level", "CLEAR")
+            count = lane_counts.get(lane, 0)
             color = DENSITY_COLORS.get(level, (200, 200, 200))
+            drawable.append((lane, pts, level, count, color))
+
+        if drawable:
             overlay = frame.copy()
-            cv2.fillPoly(overlay, [pts], color)
+            for _, pts, _, _, color in drawable:
+                cv2.fillPoly(overlay, [pts], color)
             cv2.addWeighted(overlay, 0.12, frame, 0.88, 0, frame)
-            cv2.polylines(frame, [pts], True, color, 2)
-            label = f"{lane.upper()} {count} {level}"
-            x, y = int(region[0][0]), max(18, int(region[0][1]) - 8)
-            cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+
+            for lane, pts, level, count, color in drawable:
+                cv2.polylines(frame, [pts], True, color, 2)
+                label = f"{lane.upper()} {count} {level}"
+                x, y = int(pts[0][0]), max(18, int(pts[0][1]) - 8)
+                cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+                cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
 
         if detections:
             for det in detections:
