@@ -396,3 +396,24 @@ def test_healthz_stays_responsive_at_max_stream_concurrency(app):
         server.server_close()
         server_thread.join(timeout=2.0)
 
+
+def test_accessibility_attributes_on_templates(client, admin_client):
+    login_html = client.get("/login").get_data(as_text=True)
+    assert '<span class="brand-mark" aria-hidden="true">' in login_html
+
+    index_html = admin_client.get("/").get_data(as_text=True)
+    assert '<span class="brand-mark" aria-hidden="true">' in index_html
+    assert '<span id="status-dot" class="dot" aria-hidden="true"></span>' in index_html
+    for level in ("clear", "light", "moderate", "heavy", "congested"):
+        assert f'<i class="swatch {level}" aria-hidden="true"></i>' in index_html
+
+    upload_html = admin_client.get("/upload").get_data(as_text=True)
+    assert '<span class="brand-mark" aria-hidden="true">' in upload_html
+    assert '<span class="drop-icon" aria-hidden="true">' in upload_html
+    assert 'id="progress-wrap"' in upload_html
+    assert 'role="progressbar"' in upload_html
+    assert 'aria-label="Video analysis progress"' in upload_html
+    assert 'aria-valuemin="0"' in upload_html
+    assert 'aria-valuemax="100"' in upload_html
+    assert 'aria-valuenow="0"' in upload_html
+    assert 'aria-valuetext="0%"' in upload_html

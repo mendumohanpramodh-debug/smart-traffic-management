@@ -105,6 +105,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             logger.info("retention purge removed %s rows older than %s days", removed, retention.get("days", 90))
         except Exception as exc:  # pragma: no cover - startup must not fail
             logger.warning("retention purge failed: %s", exc)
+    else:
+        try:
+            system.db.purge_expired_sessions()
+        except Exception as exc:  # pragma: no cover - startup must not fail
+            logger.warning("expired session purge failed: %s", exc)
 
     worker = LiveWorker(
         system,
@@ -194,10 +199,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             if not user:
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
                 return render_template("login.html", error="Invalid username or password."), 401
+            old_sid = session.get("sid")
+            if old_sid:
+                system.db.revoke_session(old_sid)
+            system.db.purge_expired_sessions()
+            sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
             session.clear()
-            session["username"] = user["username"]
-            session["role"] = user["role"]
+            session["sid"] = sid
             session.permanent = True
+            generate_csrf()
+            g.pop("user", None)
             limiter.reset(f"login:{ip}")
             system.db.audit(user["username"], user["role"], "login", "", ip)
             return redirect(_safe_next(request.args.get("next")) or url_for("index"))
@@ -216,6 +227,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if len(new_password) < 10 or new_password != confirm:
             return redirect(url_for("index", password="invalid"))
         users.change_password(user["username"], new_password)
+        new_sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
+        session.clear()
+        session["sid"] = new_sid
+        session.permanent = True
+        generate_csrf()
+        g.user = {"username": user["username"], "role": user["role"]}
         system.db.audit(user["username"], user["role"], "password_change", "", client_ip())
         return redirect(url_for("index", password="changed"))
 
@@ -224,8 +241,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @require_csrf
     def logout():
         user = current_user()
+        sid = session.get("sid")
+        if sid:
+            system.db.revoke_session(sid)
         system.db.audit(user["username"], user["role"], "logout", "", client_ip())
         session.clear()
+        g.user = None
         return redirect(url_for("login"))
 
     # ------------------------------------------------------------------
