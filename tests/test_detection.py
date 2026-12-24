@@ -574,3 +574,42 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert hd_pts is not None
         assert hd_pts is not first_pts
         assert not np.array_equal(hd_pts, first_pts)
+
+
+def test_traffic_density_init_does_not_allocate_polygons_eagerly(monkeypatch):
+    import detection.traffic_density as density_mod
+
+    polygon_calls = 0
+    orig_polygon = density_mod.Polygon
+
+    def counting_polygon(*args, **kwargs):
+        nonlocal polygon_calls
+        polygon_calls += 1
+        return orig_polygon(*args, **kwargs)
+
+    monkeypatch.setattr(density_mod, "Polygon", counting_polygon)
+
+    density = TrafficDensityDetector(detector_config())
+    assert polygon_calls == 0
+    assert not hasattr(density, "lane_polys")
+
+    # Polygons are constructed lazily on first frame processing.
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    density.process_frame(frame, [])
+    assert polygon_calls == len(QUADRANTS)
+
+
+def test_emergency_detector_analyze_emergency_situation_takes_single_frame_arg():
+    from detection.emergency import EmergencyAccidentDetector
+
+    detector = EmergencyAccidentDetector(detector_config())
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    result = detector.analyze_emergency_situation(frame)
+    assert result["emergency_vehicles"] == []
+    assert result["accidents"] == []
+    assert result["available"] is False
+    assert result["_status"] == "unavailable_v1"
+
+    with pytest.raises(TypeError):
+        detector.analyze_emergency_situation(frame, [])
