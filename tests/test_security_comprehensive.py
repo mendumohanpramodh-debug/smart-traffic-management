@@ -530,8 +530,9 @@ class TestCSRF:
             valid = generate_csrf()
             raw = session["csrf_token"]
 
-            # Flip last character of valid token
-            tampered = valid[:-1] + ("A" if valid[-1] != "A" else "B")
+            # Flip first character of the signature segment (avoids ignored trailing base64url padding bits)
+            prefix, sig = valid.rsplit(".", 1)
+            tampered = f"{prefix}.{('A' if sig[0] != 'A' else 'B')}{sig[1:]}"
             assert validate_csrf(tampered) is False
 
             wrong_secret = URLSafeTimedSerializer("other-secret", salt="csrf").dumps(raw)
