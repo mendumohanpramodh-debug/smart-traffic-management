@@ -554,3 +554,236 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'aria-valuemax="100"' in upload_html
     assert 'aria-valuenow="0"' in upload_html
     assert 'aria-valuetext="0%"' in upload_html
+    assert 'id="recent-jobs-panel"' in upload_html
+    assert 'id="recent-jobs-body"' in upload_html
+
+
+def test_job_progress_fields_and_deep_copy_isolation(admin_client, app):
+    jobs = app.extensions["traffic"]["jobs"]
+    started = threading.Event()
+    release = threading.Event()
+    job_id = "progjob00001"
+
+    def run():
+        jobs.update_progress(job_id, 4, 10, 2)
+        started.set()
+        release.wait(timeout=5.0)
+        return {
+            "frames_total": 10,
+            "frames_processed": 5,
+            "detections_total": 12,
+            "violations_total": 1,
+            "output_url": "/output/annotated_prog.mp4",
+        }
+
+    jobs.submit("highway.mp4", run, meta={"username": "admin"}, job_id=job_id)
+    assert started.wait(timeout=2.0)
+
+    mid = admin_client.get(f"/api/jobs/{job_id}")
+    assert mid.status_code == 200
+    assert mid.json["status"] == "running"
+    assert mid.json["progress"] == {
+        "frames_done": 4,
+        "frames_total": 10,
+        "frames_processed": 2,
+        "percent": 40,
+    }
+
+    # Mutating returned copies from get() and list() must not affect internal state.
+    copy_one = jobs.get(job_id)
+    copy_one["progress"]["percent"] = 999
+    assert jobs.get(job_id)["progress"]["percent"] == 40
+    listed = jobs.list()
+    listed[0]["progress"]["frames_done"] = 999
+    assert jobs.get(job_id)["progress"]["frames_done"] == 4
+
+    release.set()
+    final = {}
+    for _ in range(40):
+        time.sleep(0.05)
+        final = admin_client.get(f"/api/jobs/{job_id}").json
+        if final["status"] == "done":
+            break
+    assert final["status"] == "done"
+    assert final["progress"] == {
+        "frames_done": 10,
+        "frames_total": 10,
+        "frames_processed": 5,
+        "percent": 100,
+    }
+
+
+def test_process_video_file_progress_and_zero_frame_count_fallback(app, tiny_video, tmp_path, monkeypatch):
+    import cv2
+
+    system = app.extensions["traffic"]["system"]
+    jobs = app.extensions["traffic"]["jobs"]
+
+    # Normal clip with known frame count reports real frame progress.
+    seen: list[tuple[int, int | None, int]] = []
+    out_known = tmp_path / "known_out.mp4"
+    summary = system.process_video_file(
+        str(tiny_video),
+        str(out_known),
+        detection_interval=2,
+        progress_callback=lambda done, total, proc: seen.append((done, total, proc)),
+    )
+    assert summary["frames_total"] == 8
+    assert summary["frames_processed"] == 4
+    assert seen[0] == (0, 8, 0)
+    assert seen[-1] == (8, 8, 4)
+    assert len(seen) >= 5
+
+    # Container reporting 0 frames switches progress to indeterminate (frames_total=None, percent=None)
+    # while still updating live frames_done and frames_processed.
+    real_capture = cv2.VideoCapture
+
+    class ZeroCountCapture:
+        def __init__(self, path):
+            self._cap = real_capture(path)
+
+        def isOpened(self):
+            return self._cap.isOpened()
+
+        def get(self, prop_id):
+            if prop_id == cv2.CAP_PROP_FRAME_COUNT:
+                return 0.0
+            return self._cap.get(prop_id)
+
+        def read(self):
+            return self._cap.read()
+
+        def release(self):
+            return self._cap.release()
+
+    monkeypatch.setattr(cv2, "VideoCapture", ZeroCountCapture)
+
+    snapshots: list[dict] = []
+    jid = "zerocount001"
+    jobs._jobs[jid] = {
+        "id": jid,
+        "name": "stream.webm",
+        "status": "running",
+        "created": time.time(),
+        "started": time.time(),
+        "finished": None,
+        "progress": {"frames_done": 0, "frames_total": None, "frames_processed": 0, "percent": 0},
+        "result": None,
+        "error": None,
+        "meta": {},
+    }
+
+    def on_prog(done, total, proc):
+        jobs.update_progress(jid, done, total, proc)
+        snapshots.append(jobs.get(jid)["progress"])
+
+    out_unknown = tmp_path / "unknown_out.mp4"
+    summary2 = system.process_video_file(
+        str(tiny_video),
+        str(out_unknown),
+        detection_interval=2,
+        progress_callback=on_prog,
+    )
+    assert summary2["frames_total"] == 8
+    assert snapshots[0] == {"frames_done": 0, "frames_total": None, "frames_processed": 0, "percent": None}
+    assert snapshots[-1] == {"frames_done": 8, "frames_total": None, "frames_processed": 4, "percent": None}
+    assert all(s["frames_total"] is None and s["percent"] is None for s in snapshots)
+
+
+def test_api_jobs_role_enforcement_and_cache_control(admin_client, app):
+    unauth = app.test_client().get("/api/jobs")
+    assert unauth.status_code == 401
+
+    db = app.extensions["traffic"]["system"].db
+    db.create_user("viewer_jobs", hash_password("ViewerPass!123"), "viewer")
+    viewer = app.test_client()
+    login(viewer, "viewer_jobs", "ViewerPass!123")
+    assert viewer.get("/api/jobs").status_code == 403
+
+    db.create_user("operator_jobs", hash_password("OperatorPass!123"), "operator")
+    operator = app.test_client()
+    login(operator, "operator_jobs", "OperatorPass!123")
+    op_resp = operator.get("/api/jobs")
+    assert op_resp.status_code == 200
+    assert op_resp.headers["Cache-Control"] == "no-store"
+    assert op_resp.json == {"jobs": []}
+
+    admin_resp = admin_client.get("/api/jobs")
+    assert admin_resp.status_code == 200
+    assert admin_resp.headers["Cache-Control"] == "no-store"
+    assert admin_client.get("/api/jobs?limit=invalid").status_code == 400
+
+
+def test_api_jobs_merges_in_memory_and_persisted_history(admin_client, tiny_video, app):
+    from pathlib import Path
+
+    token = page_csrf(admin_client)
+    system = app.extensions["traffic"]["system"]
+    output_dir = Path(app.extensions["traffic"]["config"]["uploads"]["output_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed two persisted uploads as if created before a server restart:
+    # one whose output file still exists on disk and one whose file was removed.
+    existing_out = output_dir / "annotated_old_clip.mp4"
+    existing_out.write_bytes(b"fake-mp4-bytes")
+    system.db.log_upload(
+        filename="old_clip.mp4",
+        original_name="old_clip.mp4",
+        frames=120,
+        detections=45,
+        violations=3,
+        output_path=str(existing_out),
+        username="admin",
+    )
+    system.db.log_upload(
+        filename="deleted_clip.mp4",
+        original_name="deleted_clip.mp4",
+        frames=60,
+        detections=10,
+        violations=0,
+        output_path=str(output_dir / "annotated_missing_clip.mp4"),
+        username="admin",
+    )
+
+    # Upload a new clip so it exists in both JobManager and SQLite uploads table.
+    with tiny_video.open("rb") as handle:
+        resp = admin_client.post(
+            "/upload",
+            data={"video": (handle, "live_upload.mp4")},
+            headers={"X-CSRF-Token": token},
+            content_type="multipart/form-data",
+        )
+    assert resp.status_code == 202
+    job_id = resp.json["job_id"]
+    for _ in range(60):
+        time.sleep(0.1)
+        if admin_client.get(f"/api/jobs/{job_id}").json["status"] in ("done", "error"):
+            break
+
+    listing = admin_client.get("/api/jobs")
+    assert listing.status_code == 200
+    assert listing.headers["Cache-Control"] == "no-store"
+    items = listing.json["jobs"]
+
+    # Deduplicated: live_upload.mp4 appears once (not duplicated from SQLite).
+    names = [item["name"] for item in items]
+    assert names.count("live_upload.mp4") == 1
+    assert "old_clip.mp4" in names
+    assert "deleted_clip.mp4" in names
+    # Sorted newest first: live_upload.mp4 is first.
+    assert items[0]["id"] == job_id
+    assert items[0]["progress"]["percent"] == 100
+    assert items[0]["result"]["frames_processed"] == 4
+    assert items[0]["result"]["output_url"].startswith("/output/")
+    assert admin_client.get(items[0]["result"]["output_url"]).status_code == 200
+
+    old_entry = next(item for item in items if item["name"] == "old_clip.mp4")
+    assert old_entry["status"] == "done"
+    assert old_entry["result"]["violations_total"] == 3
+    assert old_entry["result"]["output_url"] == "/output/annotated_old_clip.mp4"
+    assert admin_client.get(old_entry["result"]["output_url"]).status_code == 200
+
+    missing_entry = next(item for item in items if item["name"] == "deleted_clip.mp4")
+    assert missing_entry["status"] == "done"
+    assert missing_entry["result"]["output_url"] is None
+

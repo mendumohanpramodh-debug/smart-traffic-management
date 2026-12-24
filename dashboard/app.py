@@ -20,9 +20,9 @@ import sys
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 # Support both `python dashboard/app.py` and `gunicorn wsgi:app`.
 if __package__ in (None, ""):
@@ -576,11 +576,18 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
-        def run():
-            from urllib.parse import quote
+        job_id = uuid.uuid4().hex[:12]
 
+        def on_progress(frames_done: int, frames_total: int | None, frames_processed: int) -> None:
+            jobs.update_progress(job_id, frames_done, frames_total, frames_processed)
+
+        def run():
             with app.app_context():
-                result = system.process_video_file(str(input_path), str(output_path))
+                result = system.process_video_file(
+                    str(input_path),
+                    str(output_path),
+                    progress_callback=on_progress,
+                )
                 result["output_url"] = "/output/" + quote(output_path.name)
                 result["original_name"] = safe
                 system.db.log_upload(
@@ -594,8 +601,103 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 )
                 return result
 
-        job_id = jobs.submit(safe, run, meta={"username": username})
+        jobs.submit(
+            safe,
+            run,
+            meta={"username": username, "filename": stored, "output_name": output_path.name},
+            job_id=job_id,
+        )
         return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
+
+    def _existing_output_url(output_dir_resolved: Path, raw_path: str | None) -> tuple[str | None, str | None]:
+        if not raw_path:
+            return None, None
+        output_name = Path(str(raw_path)).name
+        if not output_name:
+            return None, None
+        candidate = (output_dir_resolved / output_name).resolve()
+        if output_dir_resolved in candidate.parents and candidate.is_file():
+            return output_name, "/output/" + quote(output_name)
+        return output_name, None
+
+    @app.route("/api/jobs")
+    @login_required("operator")
+    def api_jobs():
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = 20
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return jsonify({"error": "limit must be an integer"}), 400
+            limit = max(1, min(limit, 100))
+
+        output_dir_resolved = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
+        merged: list[dict] = []
+        seen_outputs: set[str] = set()
+
+        for job in jobs.list():
+            created = job.get("created") or 0
+            job["created_at"] = datetime.fromtimestamp(created, tz=timezone.utc).isoformat(timespec="seconds")
+            result = job.get("result")
+            raw_output = None
+            if isinstance(result, dict):
+                raw_output = result.get("output_path") or result.get("output_url")
+            if not raw_output:
+                raw_output = (job.get("meta") or {}).get("output_name")
+            output_name, output_url = _existing_output_url(output_dir_resolved, raw_output)
+            if output_name:
+                seen_outputs.add(output_name)
+            if isinstance(result, dict):
+                result["output_url"] = output_url
+            merged.append(job)
+
+        for row in system.db.recent_uploads(limit=limit):
+            output_name, output_url = _existing_output_url(output_dir_resolved, row.get("output_path"))
+            if output_name and output_name in seen_outputs:
+                continue
+            if output_name:
+                seen_outputs.add(output_name)
+            ts = row.get("ts")
+            created_ts = 0.0
+            if ts:
+                try:
+                    created_ts = datetime.fromisoformat(ts).timestamp()
+                except ValueError:
+                    created_ts = 0.0
+            display_name = row.get("original_name") or row.get("filename") or "video"
+            frames = row.get("frames")
+            merged.append(
+                {
+                    "id": f"upload-{row['id']}",
+                    "name": display_name,
+                    "status": "done",
+                    "created": created_ts,
+                    "created_at": ts,
+                    "started": None,
+                    "finished": created_ts,
+                    "progress": {
+                        "frames_done": frames or 0,
+                        "frames_total": frames,
+                        "frames_processed": None,
+                        "percent": 100,
+                    },
+                    "result": {
+                        "frames_total": frames or 0,
+                        "frames_processed": None,
+                        "detections_total": row.get("detections") or 0,
+                        "violations_total": row.get("violations") or 0,
+                        "output_url": output_url,
+                        "original_name": display_name,
+                    },
+                    "error": None,
+                    "meta": {"username": row.get("username"), "persisted": True},
+                }
+            )
+
+        merged.sort(key=lambda item: item.get("created") or 0, reverse=True)
+        return jsonify({"jobs": merged[:limit]})
 
     @app.route("/api/jobs/<job_id>")
     @login_required("operator")

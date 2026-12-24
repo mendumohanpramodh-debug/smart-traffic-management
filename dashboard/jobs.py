@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import uuid
@@ -16,8 +17,15 @@ class JobManager:
         self._lock = threading.Lock()
         self.max_jobs = max_jobs
 
-    def submit(self, name: str, func: Callable[[], dict], meta: dict | None = None) -> str:
-        job_id = uuid.uuid4().hex[:12]
+    def submit(
+        self,
+        name: str,
+        func: Callable[[], dict],
+        meta: dict | None = None,
+        *,
+        job_id: str | None = None,
+    ) -> str:
+        job_id = job_id or uuid.uuid4().hex[:12]
         job = {
             "id": job_id,
             "name": name,
@@ -25,9 +33,15 @@ class JobManager:
             "created": time.time(),
             "started": None,
             "finished": None,
+            "progress": {
+                "frames_done": 0,
+                "frames_total": None,
+                "frames_processed": 0,
+                "percent": 0,
+            },
             "result": None,
             "error": None,
-            "meta": meta or {},
+            "meta": copy.deepcopy(meta) if meta else {},
         }
         with self._lock:
             self._jobs[job_id] = job
@@ -42,6 +56,15 @@ class JobManager:
                 with self._lock:
                     job["status"] = "done"
                     job["result"] = result
+                    progress = job["progress"]
+                    if isinstance(result, dict):
+                        if result.get("frames_total") is not None:
+                            total = max(0, int(result["frames_total"]))
+                            progress["frames_total"] = total
+                            progress["frames_done"] = total
+                        if result.get("frames_processed") is not None:
+                            progress["frames_processed"] = max(0, int(result["frames_processed"]))
+                    progress["percent"] = 100
             except Exception as exc:  # pragma: no cover - user supplied video
                 with self._lock:
                     job["status"] = "error"
@@ -52,6 +75,28 @@ class JobManager:
 
         threading.Thread(target=runner, name=f"upload-{job_id}", daemon=True).start()
         return job_id
+
+    def update_progress(
+        self,
+        job_id: str,
+        frames_done: int,
+        frames_total: int | None = None,
+        frames_processed: int = 0,
+    ) -> None:
+        done = max(0, int(frames_done))
+        total = int(frames_total) if frames_total is not None and int(frames_total) > 0 else None
+        processed = max(0, int(frames_processed))
+        percent = min(100, max(0, round((done / total) * 100))) if total else None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job["progress"] = {
+                "frames_done": done,
+                "frames_total": total,
+                "frames_processed": processed,
+                "percent": percent,
+            }
 
     def _prune(self) -> None:
         if len(self._jobs) <= self.max_jobs:
@@ -66,8 +111,11 @@ class JobManager:
     def get(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return dict(job) if job else None
+            return copy.deepcopy(job) if job else None
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [dict(j) for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)]
+            return [
+                copy.deepcopy(j)
+                for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)
+            ]
