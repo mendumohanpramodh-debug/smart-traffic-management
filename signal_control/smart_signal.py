@@ -16,7 +16,8 @@ import logging
 import math
 import threading
 import time
-from datetime import datetime, timezone
+
+from core.db import utc_now
 
 logger = logging.getLogger("traffic.signal")
 
@@ -262,7 +263,7 @@ class SmartSignalController:
                 "emergency_lane": self._emergency_lane if emergency else None,
                 "min_green": self.min_green,
                 "max_green": self.max_green,
-                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "updated_at": utc_now(),
             }
 
     def draw_signal_status(self, frame):
