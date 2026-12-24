@@ -30,7 +30,7 @@
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
-  <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+  {% if user and user.role in ('operator','admin') %}<button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>{% endif %}
 </div>
 
 <section class="grid">
@@ -75,8 +75,12 @@
   <article class="panel panel-signals">
     <header class="panel-head">
       <h2>Adaptive signals</h2>
-      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+      {% if user and user.role in ('operator','admin') %}<button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>{% endif %}
     </header>
+    <div id="signal-error" class="alert alert-error alert-dismissible hidden" role="alert" aria-live="off">
+      <span id="signal-error-text" class="alert-message"></span>
+      <button id="signal-error-dismiss" class="btn btn-small btn-ghost alert-dismiss" type="button" aria-label="Dismiss error">Dismiss</button>
+    </div>
     <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
     <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
   </article>
