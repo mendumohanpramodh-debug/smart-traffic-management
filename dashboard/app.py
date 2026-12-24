@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 from datetime import timedelta
@@ -131,6 +132,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
+    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
+    stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
     app.extensions["traffic"] = {
@@ -141,6 +144,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
+        "max_stream_clients": max_stream_clients,
+        "stream_semaphore": stream_semaphore,
         "started_at": time.time(),
     }
 
@@ -255,18 +260,55 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             worker=worker.status(),
         )
 
-    def _stream():
+    def _stream(release_slot):
         boundary = "frame"
-        while True:
-            jpeg = system.latest_frame_jpeg
-            if jpeg:
-                yield b"--" + boundary.encode() + b"\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-            time.sleep(0.05)
+        last_seq = 0
+        try:
+            while True:
+                seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                if seq != last_seq:
+                    last_seq = seq
+                    if jpeg:
+                        yield (
+                            b"--"
+                            + boundary.encode()
+                            + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+        finally:
+            release_slot()
 
     @app.route("/stream")
     @login_required("viewer")
     def stream():
-        return Response(_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+        if not stream_semaphore.acquire(blocking=False):
+            return Response(
+                "Too many active streams\n",
+                status=503,
+                mimetype="text/plain",
+                headers={"Retry-After": "5"},
+            )
+        released = False
+        release_lock = threading.Lock()
+
+        def _release_slot() -> None:
+            nonlocal released
+            with release_lock:
+                if not released:
+                    released = True
+                    stream_semaphore.release()
+
+        try:
+            response = Response(
+                _stream(_release_slot),
+                mimetype="multipart/x-mixed-replace; boundary=frame",
+            )
+            response.call_on_close(_release_slot)
+            return response
+        except Exception:
+            _release_slot()
+            raise
 
     @app.route("/snapshot.jpg")
     @login_required("viewer")
@@ -348,6 +390,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             }
         )
 
+    def _is_compact() -> bool:
+        return request.args.get("compact", "").strip().lower() in ("1", "true", "yes")
+
     @app.route("/api/stats")
     @api_auth
     def api_stats():
@@ -355,6 +400,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         density = results.get("density", {})
         stats = system.stats()
         signals = results.get("signals", system.signal_controller.get_signal_status())
+        db_info = (
+            {"window_hours": 24, "violations": system.db.violation_count(24)}
+            if _is_compact()
+            else system.db.summary()
+        )
         return jsonify(
             {
                 "vehicles_current_frame": density.get("total_vehicles", 0),
@@ -371,7 +421,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "signal_changes": stats.get("signal_changes", 0),
                 "detector": system.density_detector.model_info(),
                 "worker": worker.status(),
-                "db": system.db.summary(),
+                "db": db_info,
                 "updated_at": results.get("timestamp"),
             }
         )
@@ -379,6 +429,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations")
     @api_auth
     def api_violations():
+        if _is_compact():
+            return jsonify({"recent": system.db.recent_violations(25)})
         results = system.snapshot()
         violations = results.get("violations", {})
         emergencies = results.get("emergencies", {})
@@ -408,7 +460,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/audit")
     @login_required("admin")
     def api_audit():
-        return jsonify({"recent": system.db.recent_audit(100)})
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = 100
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return jsonify({"error": "limit must be an integer"}), 400
+            limit = max(1, min(limit, 100))
+        return jsonify({"recent": system.db.recent_audit(limit)})
 
     @app.route("/api/users", methods=["GET"])
     @login_required("admin")
