@@ -119,22 +119,61 @@ class RateLimiter:
         with self._lock:
             self._sweep_locked(time.monotonic())
 
+    def _prune_bucket_locked(self, key: str, now: float, window_seconds: int) -> deque[float] | None:
+        bucket = self._hits.get(key)
+        if bucket is None:
+            return None
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._hits.pop(key, None)
+            self._windows.pop(key, None)
+            return None
+        return bucket
+
+    def _ensure_bucket_locked(self, key: str, now: float, bucket: deque[float] | None) -> deque[float]:
+        if bucket is None:
+            if len(self._hits) >= self._max_keys:
+                self._sweep_locked(now)
+            while len(self._hits) >= self._max_keys:
+                oldest_key = next(iter(self._hits))
+                self._hits.pop(oldest_key, None)
+                self._windows.pop(oldest_key, None)
+            bucket = deque()
+            self._hits[key] = bucket
+        else:
+            # Refresh insertion order so eviction removes the least-recently active key.
+            self._hits[key] = self._hits.pop(key)
+        return bucket
+
+    def is_allowed(self, key: str, limit: int, window_seconds: int) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            if limit <= 0:
+                return False
+            count = len(bucket) if bucket is not None else 0
+            return count < limit
+
+    def record(self, key: str, window_seconds: int) -> int:
+        with self._lock:
+            now = time.monotonic()
+            if now - self._last_sweep >= self._sweep_interval:
+                self._sweep_locked(now)
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            bucket = self._ensure_bucket_locked(key, now, bucket)
+            bucket.append(now)
+            self._windows[key] = window_seconds
+            return len(bucket)
+
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         with self._lock:
             now = time.monotonic()
             if now - self._last_sweep >= self._sweep_interval:
                 self._sweep_locked(now)
 
-            bucket = self._hits.get(key)
-            if bucket is not None:
-                cutoff = now - window_seconds
-                while bucket and bucket[0] <= cutoff:
-                    bucket.popleft()
-                if not bucket:
-                    self._hits.pop(key, None)
-                    self._windows.pop(key, None)
-                    bucket = None
-
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
             if limit <= 0:
                 return False
 
@@ -142,19 +181,7 @@ class RateLimiter:
                 self._windows[key] = window_seconds
                 return False
 
-            if bucket is None:
-                if len(self._hits) >= self._max_keys:
-                    self._sweep_locked(now)
-                while len(self._hits) >= self._max_keys:
-                    oldest_key = next(iter(self._hits))
-                    self._hits.pop(oldest_key, None)
-                    self._windows.pop(oldest_key, None)
-                bucket = deque()
-                self._hits[key] = bucket
-            else:
-                # Refresh insertion order so eviction removes the least-recently active key.
-                self._hits[key] = self._hits.pop(key)
-
+            bucket = self._ensure_bucket_locked(key, now, bucket)
             bucket.append(now)
             self._windows[key] = window_seconds
             return True
