@@ -125,3 +125,24 @@ def test_non_adaptive_mode_round_robins():
     controller.update(now=3.0)
     second = controller.green_lane
     assert first != second or len(controller.lanes) == 1
+
+
+def test_signal_status_updated_at_uses_utc_now_format(monkeypatch):
+    import re
+    from datetime import datetime
+
+    import signal_control.smart_signal as signal_mod
+
+    controller = make_controller()
+    controller.update(density(north=2, east=1), now=1000.0)
+    status = controller.get_signal_status(now=1000.0)
+    updated_at = status["updated_at"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00", updated_at)
+    parsed = datetime.fromisoformat(updated_at)
+    assert parsed.utcoffset() is not None
+    assert parsed.utcoffset().total_seconds() == 0
+
+    sentinel = "2026-01-02T03:04:05+00:00"
+    monkeypatch.setattr(signal_mod, "utc_now", lambda: sentinel)
+    assert controller.get_signal_status(now=1000.0)["updated_at"] == sentinel
+

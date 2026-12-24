@@ -574,3 +574,41 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert hd_pts is not None
         assert hd_pts is not first_pts
         assert not np.array_equal(hd_pts, first_pts)
+
+
+def test_detection_payloads_emit_utc_now_iso_timestamps(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime
+
+    import detection.emergency as emergency_mod
+    import detection.traffic_density as density_mod
+    import detection.violations as violations_mod
+
+    utc_iso_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+
+    def assert_utc_iso(value: str) -> None:
+        assert utc_iso_re.fullmatch(value), f"unexpected timestamp format: {value!r}"
+        parsed = datetime.fromisoformat(value)
+        assert parsed.utcoffset() is not None
+        assert parsed.utcoffset().total_seconds() == 0
+
+    config = detector_config()
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    density = TrafficDensityDetector(config)
+    violations = ViolationDetector(config, snapshot_dir=tmp_path)
+    emergency = emergency_mod.EmergencyAccidentDetector(config)
+
+    assert_utc_iso(density.process_frame(frame, [])["timestamp"])
+    assert_utc_iso(violations.analyze(frame, [], {"south": "GREEN"}, now=100.0)["timestamp"])
+    assert_utc_iso(emergency.analyze_emergency_situation(frame)["timestamp"])
+
+    sentinel = "2026-01-02T03:04:05+00:00"
+    monkeypatch.setattr(density_mod, "utc_now", lambda: sentinel)
+    monkeypatch.setattr(violations_mod, "utc_now", lambda: sentinel)
+    monkeypatch.setattr(emergency_mod, "utc_now", lambda: sentinel)
+
+    assert density.process_frame(frame, [])["timestamp"] == sentinel
+    assert violations.analyze(frame, [], {"south": "GREEN"}, now=101.0)["timestamp"] == sentinel
+    assert emergency.analyze_emergency_situation(frame)["timestamp"] == sentinel
+

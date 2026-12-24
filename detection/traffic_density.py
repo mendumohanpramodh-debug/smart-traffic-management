@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
+
+from core.db import utc_now
 
 from .base_detector import BaseDetector
 
@@ -151,7 +152,7 @@ class TrafficDensityDetector(BaseDetector):
             for lane, info in density_levels.items()
         }
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": utc_now(),
             "total_vehicles": sum(lane_counts.values()),
             "lane_counts": lane_counts,
             "lane_vehicles": lane_vehicles,
