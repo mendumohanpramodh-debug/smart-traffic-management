@@ -315,10 +315,14 @@ class Database:
         with self._connect() as conn:
             cur = conn.execute("UPDATE users SET active=? WHERE username=?", (1 if active else 0, username))
             if cur.rowcount > 0 and not active:
-                conn.execute(
-                    "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
-                    (utc_now(), username),
-                )
+                self._revoke_user_sessions_conn(conn, username)
+            return cur.rowcount > 0
+
+    def update_user_password(self, username: str, password_hash: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE users SET password_hash=? WHERE username=?", (password_hash, username))
+            if cur.rowcount > 0:
+                self._revoke_user_sessions_conn(conn, username)
             return cur.rowcount > 0
 
     # -- sessions -------------------------------------------------------
@@ -363,13 +367,16 @@ class Database:
             )
             return cur.rowcount > 0
 
+    def _revoke_user_sessions_conn(self, conn: sqlite3.Connection, username: str) -> int:
+        cur = conn.execute(
+            "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
+            (utc_now(), username),
+        )
+        return cur.rowcount
+
     def revoke_user_sessions(self, username: str) -> int:
         with self._connect() as conn:
-            cur = conn.execute(
-                "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
-                (utc_now(), username),
-            )
-            return cur.rowcount
+            return self._revoke_user_sessions_conn(conn, username)
 
     def purge_expired_sessions(self) -> int:
         with self._connect() as conn:

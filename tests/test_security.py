@@ -69,6 +69,39 @@ def test_user_store_authenticates_and_respects_active_flag(system):
     assert store.authenticate("viewer1", "AnotherPass!123") is not None
 
 
+def test_user_store_change_password_handles_missing_user_and_revokes_sessions(system, monkeypatch):
+    import core.security as security_mod
+
+    store = UserStore(system.db, bootstrap_user="root", bootstrap_password="ChangeMe!123")
+    system.db.create_user("alice", hash_password("AlicePass!123"), "operator")
+    system.db.create_user("bob", hash_password("BobPass!123"), "viewer")
+
+    alice_sid = system.db.create_session("alice", ttl=3600)
+    bob_sid = system.db.create_session("bob", ttl=3600)
+
+    # Missing user returns False before running hash_password and leaves sessions untouched
+    hash_calls: list[str] = []
+    real_hash = security_mod.hash_password
+
+    def _tracking_hash(pw: str) -> str:
+        hash_calls.append(pw)
+        return real_hash(pw)
+
+    monkeypatch.setattr(security_mod, "hash_password", _tracking_hash)
+    assert store.change_password("ghost", "NeverHashed!123") is False
+    assert hash_calls == []
+    assert system.db.get_active_session(alice_sid) is not None
+    assert system.db.get_active_session(bob_sid) is not None
+
+    # Existing user updates password and revokes only that user's active sessions
+    assert store.change_password("alice", "RotatedAlice!456") is True
+    assert hash_calls == ["RotatedAlice!456"]
+    assert store.authenticate("alice", "AlicePass!123") is None
+    assert store.authenticate("alice", "RotatedAlice!456") == {"username": "alice", "role": "operator"}
+    assert system.db.get_active_session(alice_sid) is None
+    assert system.db.get_active_session(bob_sid) is not None
+
+
 @pytest.mark.parametrize(
     "target",
     [
