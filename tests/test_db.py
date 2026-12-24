@@ -521,16 +521,20 @@ def test_purge_reconciles_expired_and_cutoff_hour_rollups(tmp_path, monkeypatch)
         db.log_violation(vtype, lane_id="north")
         db.log_signal_event("north", "GREEN", previous_state="RED")
         db.log_lane_metrics({"north": count}, {"north": "MEDIUM"})
+        db.log_upload(filename="clip.mp4", original_name="clip.mp4", frames=1, detections=1, violations=0)
 
     _patch_now(monkeypatch, fixed_now)
-    # 2 expired timestamps * 3 tables (violations, signal_events, lane_metrics) = 6 deleted raw rows
+    # 2 expired timestamps * 4 tables (violations, signal_events, lane_metrics, uploads) = 8 deleted raw rows
     removed = db.purge_older_than(days=2)
-    assert removed == 6
+    assert removed == 8
 
     with db._connect() as conn:
         # Expired bucket 09:00 must be gone
         assert conn.execute(
             "SELECT COUNT(*) FROM hourly_violations WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM hourly_uploads WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
         ).fetchone()[0] == 0
         # Cutoff hour 10:00 must be reconciled to only the single surviving row (vehicle_count=4)
         row = conn.execute(
@@ -538,6 +542,11 @@ def test_purge_reconciles_expired_and_cutoff_hour_rollups(tmp_path, monkeypatch)
             "WHERE hour_ts = '2026-06-13T10:00:00+00:00' AND lane_id = 'north'"
         ).fetchone()
         assert (row["vehicle_count_sum"], row["sample_count"]) == (4, 1)
+        upload_row = conn.execute(
+            "SELECT upload_count FROM hourly_uploads "
+            "WHERE hour_ts = '2026-06-13T10:00:00+00:00'"
+        ).fetchone()
+        assert upload_row["upload_count"] == 1
 
         # Full 100h window summary must match raw SQL exactly
         since = (fixed_now - timedelta(hours=100)).isoformat(timespec="seconds")

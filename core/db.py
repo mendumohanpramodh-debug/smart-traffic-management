@@ -747,6 +747,7 @@ class Database:
             conn.execute("DELETE FROM hourly_violations WHERE hour_ts < ?", (cutoff_hour,))
             conn.execute("DELETE FROM hourly_signal_events WHERE hour_ts < ?", (cutoff_hour,))
             conn.execute("DELETE FROM hourly_lane_metrics WHERE hour_ts < ?", (cutoff_hour,))
+            conn.execute("DELETE FROM hourly_uploads WHERE hour_ts < ?", (cutoff_hour,))
 
             if cutoff != cutoff_hour:
                 conn.execute("DELETE FROM hourly_violations WHERE hour_ts = ?", (cutoff_hour,))
@@ -766,6 +767,12 @@ class Database:
                     "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
                     "SELECT ?, lane_id, SUM(vehicle_count), COUNT(*) "
                     "FROM lane_metrics WHERE ts >= ? AND ts < ? GROUP BY lane_id",
+                    (cutoff_hour, cutoff_hour, next_cutoff_hour),
+                )
+                conn.execute("DELETE FROM hourly_uploads WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "INSERT INTO hourly_uploads (hour_ts, upload_count) "
+                    "SELECT ?, COUNT(*) FROM uploads WHERE ts >= ? AND ts < ? HAVING COUNT(*) > 0",
                     (cutoff_hour, cutoff_hour, next_cutoff_hour),
                 )
 
