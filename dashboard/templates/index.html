@@ -18,6 +18,7 @@
   <div class="status-item"><span class="muted">Updated</span> <span id="updated-at">—</span></div>
   <div class="spacer"></div>
   <div class="status-item"><span class="muted">FPS</span> <strong id="kpi-fps">0</strong></div>
+  <button id="toggle-live-updates" class="btn btn-small btn-ghost" type="button" aria-pressed="false">Pause live updates</button>
 </section>
 
 <div id="action-feedback" class="alert alert-error action-feedback hidden" role="alert" aria-live="off">
@@ -45,10 +46,10 @@
   <article class="panel panel-live">
     <header class="panel-head">
       <h2>Live intersection</h2>
-      <span class="badge badge-live">LIVE</span>
+      <span id="live-badge" class="badge badge-live">LIVE</span>
     </header>
     <div class="video-wrap">
-      <img id="live-feed" src="{{ url_for('stream') }}" alt="Live traffic feed">
+      <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
       <div class="video-meta">
         <span id="video-vehicles">0 vehicles</span>
         <span id="video-phase">—</span>
