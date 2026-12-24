@@ -1,0 +1,50 @@
+# Production Alertmanager configuration template for Smart Traffic Management.
+# Replace placeholder URLs and keys via secret management or templating before deployment.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'service', 'intersection']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: 'default-webhook'
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: 'pagerduty-critical'
+      repeat_interval: 1h
+      continue: false
+    - matchers:
+        - severity="warning"
+      receiver: 'slack-warnings'
+      continue: false
+
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: ['alertname', 'service']
+
+receivers:
+  - name: 'default-webhook'
+    webhook_configs:
+      - url: 'https://hooks.example.invalid/alertmanager/default'
+        send_resolved: true
+
+  - name: 'slack-warnings'
+    slack_configs:
+      - api_url: 'https://hooks.example.invalid/services/REPLACE_WITH_SLACK_WEBHOOK'
+        channel: '#traffic-ops-alerts'
+        send_resolved: true
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: 'Service: {{ .CommonLabels.service }} | Intersection: {{ .CommonLabels.intersection }} | Severity: {{ .CommonLabels.severity }}'
+
+  - name: 'pagerduty-critical'
+    pagerduty_configs:
+      - routing_key: 'REPLACE_WITH_PAGERDUTY_KEY'
+        send_resolved: true
+        severity: '{{ .CommonLabels.severity }}'
+        description: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.service }}/{{ .CommonLabels.intersection }})'
