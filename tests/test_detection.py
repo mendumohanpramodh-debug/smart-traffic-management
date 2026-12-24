@@ -184,3 +184,135 @@ def test_footpath_region_violation(tmp_path):
         now=100.0,
     )
     assert result["counts"]["footpath"] == 1
+
+
+def test_draw_detections_matches_reference_for_non_overlapping_lanes():
+    import cv2
+    from detection.traffic_density import DENSITY_COLORS
+
+    config = detector_config()
+    config["lanes"] = {
+        "north": {"name": "north", "region": [[0.05, 0.05], [0.40, 0.05], [0.40, 0.40], [0.05, 0.40]]},
+        "east": {"name": "east", "region": [[0.60, 0.05], [0.95, 0.05], [0.95, 0.40], [0.60, 0.40]]},
+        "south": {"name": "south", "region": [[0.60, 0.60], [0.95, 0.60], [0.95, 0.95], [0.60, 0.95]]},
+        "west": {"name": "west", "region": [[0.05, 0.60], [0.40, 0.60], [0.40, 0.95], [0.05, 0.95]]},
+    }
+    density = TrafficDensityDetector(config)
+    analysis = {
+        "density_levels": {
+            "north": {"level": "CLEAR"},
+            "east": {"level": "LIGHT"},
+            "south": {"level": "MODERATE"},
+            "west": {"level": "CONGESTED"},
+        },
+        "lane_counts": {"north": 1, "east": 5, "south": 12, "west": 30},
+    }
+    detections = [det([40, 40, 90, 90], name="car", confidence=0.88)]
+
+    rng = np.random.default_rng(42)
+    base = rng.integers(0, 256, size=(400, 600, 3), dtype=np.uint8)
+    actual = base.copy()
+    returned = density.draw_detections(actual, analysis, detections)
+    assert returned is actual
+
+    # Build expected output using the original per-lane copy/blend loop.
+    expected = base.copy()
+    height, width = expected.shape[:2]
+    for lane in density.lanes:
+        region = density._pixel_region(lane, width, height)
+        pts = np.array(region, dtype=np.int32)
+        level = analysis["density_levels"][lane]["level"]
+        count = analysis["lane_counts"][lane]
+        color = DENSITY_COLORS[level]
+        overlay = expected.copy()
+        cv2.fillPoly(overlay, [pts], color)
+        cv2.addWeighted(overlay, 0.12, expected, 0.88, 0, expected)
+        cv2.polylines(expected, [pts], True, color, 2)
+        label = f"{lane.upper()} {count} {level}"
+        x, y = int(region[0][0]), max(18, int(region[0][1]) - 8)
+        cv2.putText(expected, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(expected, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+    for d in detections:
+        x1, y1, x2, y2 = d["bbox"]
+        cv2.rectangle(expected, (x1, y1), (x2, y2), (0, 220, 0), 2)
+        tag = f'{d["name"]} {d["confidence"]:.2f}'
+        cv2.putText(expected, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.putText(expected, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
+
+    assert np.array_equal(actual, expected)
+
+
+def test_draw_detections_blends_once_for_four_lanes(monkeypatch):
+    import cv2
+
+    density = TrafficDensityDetector(detector_config())
+    frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    analysis = {
+        "density_levels": {lane: {"level": "LIGHT"} for lane in QUADRANTS},
+        "lane_counts": {lane: 5 for lane in QUADRANTS},
+    }
+
+    calls = 0
+    real_add_weighted = cv2.addWeighted
+
+    def counting_add_weighted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_add_weighted(*args, **kwargs)
+
+    monkeypatch.setattr(cv2, "addWeighted", counting_add_weighted)
+    density.draw_detections(frame, analysis)
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "lanes",
+    [
+        {},
+        {"empty": {"name": "empty", "region": []}, "line": {"name": "line", "region": [[0, 0], [1, 1]]}},
+    ],
+)
+def test_draw_detections_skips_blending_when_no_valid_lanes(monkeypatch, lanes):
+    import cv2
+
+    config = detector_config()
+    config["lanes"] = lanes
+    density = TrafficDensityDetector(config)
+    original = np.full((120, 160, 3), 50, dtype=np.uint8)
+    frame = original.copy()
+
+    calls = 0
+
+    def fail_add_weighted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("cv2.addWeighted should not be called when no valid lanes exist")
+
+    monkeypatch.setattr(cv2, "addWeighted", fail_add_weighted)
+    density.draw_detections(frame, {})
+    assert calls == 0
+    assert np.array_equal(frame, original)
+
+
+def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
+    density = TrafficDensityDetector(detector_config())
+    frame_small = np.zeros((240, 320, 3), dtype=np.uint8)
+    density.draw_detections(frame_small, {})
+
+    cached_first = {lane: density._pts_cache[(lane, 320, 240)] for lane in QUADRANTS}
+    assert all(pts is not None and pts.dtype == np.int32 for pts in cached_first.values())
+
+    # Second call at the same dimensions must reuse the exact cached arrays.
+    density.draw_detections(frame_small, {})
+    for lane, first_pts in cached_first.items():
+        assert density._lane_pts(lane, 320, 240) is first_pts
+
+    # Calling with new dimensions recomputes and caches scaled coordinates separately.
+    frame_hd = np.zeros((720, 1280, 3), dtype=np.uint8)
+    density.draw_detections(frame_hd, {})
+    for lane, first_pts in cached_first.items():
+        hd_pts = density._lane_pts(lane, 1280, 720)
+        assert hd_pts is not None
+        assert hd_pts is not first_pts
+        assert not np.array_equal(hd_pts, first_pts)
+
