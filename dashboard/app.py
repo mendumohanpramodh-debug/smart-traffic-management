@@ -523,7 +523,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         results = system.snapshot()
         density = results.get("density", {})
         stats = system.stats()
-        signals = results.get("signals", system.signal_controller.get_signal_status())
+        signals = system.signal_controller.get_signal_status()
         db_info = (
             {"window_hours": 24, "violations": system.db.violation_count(24)}
             if _is_compact()
@@ -540,6 +540,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "phase": signals.get("phase"),
                 "green_lane": signals.get("green_lane"),
                 "emergency": signals.get("emergency", False),
+                "emergency_lane": signals.get("emergency_lane"),
+                "emergency_info": signals.get("emergency_info"),
                 "fps": stats.get("fps", 0),
                 "violations": stats.get("total_violations", 0),
                 "signal_changes": stats.get("signal_changes", 0),

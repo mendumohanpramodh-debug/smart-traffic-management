@@ -28,6 +28,8 @@
     violationCount: document.getElementById("violation-count"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    bannerProgress: document.getElementById("emergency-progress"),
+    bannerProgressFill: document.getElementById("emergency-progress-fill"),
     auditBody: document.getElementById("audit-body"),
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
@@ -106,30 +108,72 @@
 
   function updateSignals(signals) {
     if (!signals || !signals.signals) return;
+    const emergencyInfo = signals.emergency_info || {};
+    const isEmergency = Boolean(
+      emergencyInfo.active != null ? emergencyInfo.active : signals.emergency
+    );
+    const emergencyLane = isEmergency
+      ? (emergencyInfo.lane || signals.emergency_lane || signals.green_lane || null)
+      : null;
+    const emergencyRemaining = isEmergency && emergencyInfo.remaining != null
+      ? Math.max(0, Number(emergencyInfo.remaining) || 0)
+      : 0;
+    const emergencyDuration = isEmergency && emergencyInfo.duration != null
+      ? Math.max(0, Number(emergencyInfo.duration) || 0)
+      : 0;
+    const emergencyReason = isEmergency && emergencyInfo.reason ? String(emergencyInfo.reason) : "";
+
     Object.keys(signals.signals).forEach(function (lane) {
       const info = signals.signals[lane];
       const c = cards[lane];
       if (!c) return;
-      c.card.className = "signal-card " + info.state;
+      const isPriorityLane = isEmergency && lane === emergencyLane;
+      c.card.className = "signal-card " + info.state + (isPriorityLane ? " is-emergency" : "");
       c.state.className = "signal-state " + info.state;
       c.state.textContent = info.state;
       c.timer.textContent = info.remaining != null ? Math.ceil(info.remaining) + "s" : "--";
       c.demand.textContent = (info.demand || 0) + " waiting";
-      c.phase.textContent = lane === signals.green_lane ? signals.phase : "queued";
+      c.phase.textContent = isPriorityLane ? "PRIORITY" : (lane === signals.green_lane ? signals.phase : "queued");
     });
     if (el.phase) el.phase.textContent = signals.phase || "—";
     if (el.green) el.green.textContent = signals.green_lane || "—";
-    if (el.emergency) el.emergency.textContent = signals.emergency ? "active" : "none";
-    if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
-    if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
-    const isEmergency = Boolean(signals.emergency);
-    const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
+    if (el.emergency) {
+      el.emergency.textContent = isEmergency
+        ? (emergencyLane ? emergencyLane.toUpperCase() + " (" + Math.ceil(emergencyRemaining) + "s)" : "active")
+        : "none";
+    }
+    if (el.banner) el.banner.classList.toggle("hidden", !isEmergency);
+    if (el.bannerText) {
+      if (isEmergency) {
+        const parts = [];
+        if (emergencyLane) parts.push("Lane " + emergencyLane.toUpperCase());
+        if (emergencyReason) parts.push(emergencyReason);
+        parts.push(Math.ceil(emergencyRemaining) + "s remaining");
+        el.bannerText.textContent = parts.join(" · ");
+      } else {
+        el.bannerText.textContent = "";
+      }
+    }
+    if (el.bannerProgress && el.bannerProgressFill) {
+      const maxDuration = emergencyDuration > 0
+        ? emergencyDuration
+        : (emergencyRemaining > 0 ? emergencyRemaining : 1);
+      const remainingSec = Math.ceil(emergencyRemaining);
+      T.setMeterValue(
+        el.bannerProgress,
+        el.bannerProgressFill,
+        isEmergency ? emergencyRemaining : 0,
+        maxDuration,
+        remainingSec + "s remaining"
+      );
+    }
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
       if (isEmergency) {
+        const detail = emergencyLane
+          ? ("Lane " + emergencyLane + " has priority" + (emergencyReason ? " (" + emergencyReason + ")" : "") + ".")
+          : "";
         T.announce(
-          emergencyLane
-            ? ("Emergency priority active. Lane " + emergencyLane + " has priority.")
-            : "Emergency priority active.",
+          detail ? ("Emergency priority active. " + detail) : "Emergency priority active.",
           "assertive"
         );
       } else if (prevEmergency === true) {
@@ -239,7 +283,14 @@
       if (el.videoVehicles) el.videoVehicles.textContent = (stats.vehicles_current_frame || 0) + " vehicles";
       if (el.videoPhase) el.videoPhase.textContent = (stats.green_lane ? stats.green_lane.toUpperCase() + " green" : "—");
       if (el.dbEvents) el.dbEvents.textContent = (stats.db && stats.db.violations) || 0;
-      updateSignals({ signals: stats.signal, green_lane: stats.green_lane, phase: stats.phase, emergency: stats.emergency });
+      updateSignals({
+        signals: stats.signal,
+        green_lane: stats.green_lane,
+        phase: stats.phase,
+        emergency: stats.emergency,
+        emergency_lane: stats.emergency_lane,
+        emergency_info: stats.emergency_info,
+      });
       updateDensity(stats.lane_counts, stats.density_levels);
     } catch (err) {
       if (!isPaused) {
@@ -334,10 +385,8 @@
 
   buildSignals();
   buildDensity();
-  const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
-  if (clear1) clear1.addEventListener("click", clearEmergency);
-  if (clear2) clear2.addEventListener("click", clearEmergency);
+  const clearBtn = document.getElementById("clear-emergency");
+  if (clearBtn) clearBtn.addEventListener("click", clearEmergency);
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
