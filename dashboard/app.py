@@ -13,6 +13,7 @@ Security model
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import secrets
@@ -20,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from datetime import timedelta
 from pathlib import Path
 
@@ -58,7 +60,7 @@ from core.security import (
     validate_csrf,
 )
 from dashboard.jobs import JobManager
-from dashboard.worker import LiveWorker
+from dashboard.worker import LiveWorker, install_shutdown_handlers
 from main import SmartTrafficManagementSystem
 
 logger = logging.getLogger("traffic.web")
@@ -136,6 +138,39 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
+    atexit_cb_holder: list = []
+
+    def shutdown(timeout: float = 5.0) -> bool:
+        worker_ok = worker.stop(timeout=timeout)
+        stop_system = getattr(system, "stop", None)
+        if callable(stop_system):
+            system_ok = bool(stop_system(timeout=timeout))
+        else:
+            flush_system = getattr(system, "flush", None)
+            if callable(flush_system):
+                flush_system()
+            system_ok = True
+        if atexit_cb_holder:
+            cb = atexit_cb_holder.pop()
+            try:
+                atexit.unregister(cb)
+            except Exception:  # pragma: no cover - interpreter shutdown
+                pass
+        return bool(worker_ok and system_ok)
+
+    app_ref = weakref.ref(app)
+
+    def _on_exit() -> None:
+        live_app = app_ref()
+        if live_app is not None:
+            try:
+                live_app.extensions["traffic"]["shutdown"](timeout=3.0)
+            except Exception:  # pragma: no cover - interpreter shutdown
+                pass
+
+    atexit_cb_holder.append(_on_exit)
+    atexit.register(_on_exit)
+
     app.extensions["traffic"] = {
         "config": config,
         "system": system,
@@ -147,6 +182,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "max_stream_clients": max_stream_clients,
         "stream_semaphore": stream_semaphore,
         "started_at": time.time(),
+        "shutdown": shutdown,
     }
 
     if worker_enabled:
@@ -264,8 +300,10 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         boundary = "frame"
         last_seq = 0
         try:
-            while True:
+            while not worker.is_stopping and not getattr(system, "is_stopping", False):
                 seq, jpeg = system.wait_for_frame(last_seq, timeout=1.0)
+                if worker.is_stopping or getattr(system, "is_stopping", False):
+                    break
                 if seq != last_seq:
                     last_seq = seq
                     if jpeg:
@@ -655,4 +693,9 @@ if __name__ == "__main__":
     cfg = app.extensions["traffic"]["config"]
     host = cfg.get("security", {}).get("host", "127.0.0.1")
     port = int(cfg.get("security", {}).get("port", 5000))
-    app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)
+    restore_handlers = install_shutdown_handlers(app.extensions["traffic"]["shutdown"])
+    try:
+        app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)
+    finally:
+        restore_handlers()
+        app.extensions["traffic"]["shutdown"]()
