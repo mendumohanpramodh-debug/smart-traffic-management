@@ -22,6 +22,7 @@ import cv2
 from core.config import load_config, project_path, redact_source
 from core.db import Database
 from core.logging_setup import setup_logging
+from core.video import open_video_capture
 from detection.emergency import EmergencyAccidentDetector
 from detection.tracker import SimpleTracker
 from detection.traffic_density import TrafficDensityDetector
@@ -389,17 +390,11 @@ class SmartTrafficManagementSystem:
         """Interactive/headless CLI loop over a camera or video file."""
         raw_source = video_source or self.config.get("camera_source", 0)
         source_label = redact_source(raw_source)
-        source = raw_source
-        if isinstance(source, str) and source not in ("0", "") and "://" not in source:
-            source = str(project_path(source))
-        cap = cv2.VideoCapture(source)
-        if not cap.isOpened():
+        cap = open_video_capture(raw_source, resolution=self.config.get("resolution", [1280, 720]))
+        if cap is None:
             logger.error("failed to open video source: %s", source_label)
             return
 
-        width, height = self.config.get("resolution", [1280, 720])
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         show = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         if not show:
             logger.warning("no display detected; running headless (use the dashboard for live view)")
@@ -411,7 +406,7 @@ class SmartTrafficManagementSystem:
             while self.running:
                 ok, frame = cap.read()
                 if not ok:
-                    if loop and isinstance(source, str):
+                    if loop and isinstance(raw_source, str):
                         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                         continue
                     break

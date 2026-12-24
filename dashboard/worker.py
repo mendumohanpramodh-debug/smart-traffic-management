@@ -15,7 +15,8 @@ from pathlib import Path
 
 import cv2
 
-from core.config import project_path, redact_source
+from core.config import redact_source
+from core.video import open_video_capture
 
 logger = logging.getLogger("traffic.worker")
 
@@ -62,17 +63,11 @@ class LiveWorker:
 
     # ------------------------------------------------------------------
     def _open(self):
-        source = self.source
-        if isinstance(source, str) and source not in ("0", "") and "://" not in source:
-            source = str(project_path(source))
-        cap = cv2.VideoCapture(source)
-        if not cap.isOpened():
+        cap = open_video_capture(self.source, resolution=self.system.config.get("resolution", [1280, 720]))
+        if cap is None:
             self.last_error = f"could not open video source: {self.source_label}"
             logger.error(self.last_error)
             return None
-        width, height = self.system.config.get("resolution", [1280, 720])
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.last_error = ""
         logger.info("live worker opened source %s", self.source_label)
         return cap
