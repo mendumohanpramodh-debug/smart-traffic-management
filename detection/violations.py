@@ -12,6 +12,8 @@ from pathlib import Path
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
+from core.config import active_stoplines, parse_stopline_config, stopline_y_to_pixels
+
 logger = logging.getLogger("traffic.violations")
 
 
@@ -149,14 +151,12 @@ class ViolationDetector:
         self._snapshot_dir_ready = False
         if create_snapshot_dir:
             self._ensure_snapshot_dir()
-        stopline = config.get("stopline", {})
-        self.stopline_enabled = bool(stopline.get("enabled", True))
-        self.stopline_y = float(stopline.get("y", 0.72))
-        self.stopline_lane = stopline.get("lane", "south")
-        # Optional per-approach calibration: {"north": 0.61, "east": 0.55, ...}
-        self.stopline_by_lane = {
-            str(lane): float(value) for lane, value in (stopline.get("y_by_lane") or {}).items()
-        }
+        (
+            self.stopline_enabled,
+            self.stopline_y,
+            self.stopline_lane,
+            self.stopline_by_lane,
+        ) = parse_stopline_config(config, default_y=0.72)
         violations = config.get("violations", {})
         self.red_light_enabled = bool(violations.get("red_light", True))
         self.footpath_enabled = bool(violations.get("footpath", True))
@@ -175,7 +175,7 @@ class ViolationDetector:
             logger.warning("could not create snapshot directory: %s", exc)
 
     def _to_pixels(self, value: float, height: int) -> float:
-        return value * height if 0 <= value <= 1 else value
+        return stopline_y_to_pixels(value, height)
 
     def _line_y(self, height: int, lane: str | None = None) -> float:
         value = self.stopline_by_lane.get(lane, self.stopline_y) if lane else self.stopline_y
@@ -349,8 +349,8 @@ class ViolationDetector:
         import cv2
 
         if self.stopline_enabled:
-            lines = self.stopline_by_lane or {self.stopline_lane: self.stopline_y}
-            for lane, _ in lines.items():
+            lines = active_stoplines(self.stopline_by_lane, self.stopline_lane, self.stopline_y)
+            for lane in lines:
                 y = int(self._line_y(frame.shape[0], lane))
                 cv2.line(frame, (0, y), (frame.shape[1], y), (0, 200, 255), 2)
                 cv2.putText(
