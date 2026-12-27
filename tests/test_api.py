@@ -496,6 +496,109 @@ def test_stream_caps_concurrent_clients_and_releases_slots(admin_client, app):
             resp.close()
 
 
+def test_stream_tracks_active_viewers_idempotently(admin_client, app):
+    system = app.extensions["traffic"]["system"]
+    worker = app.extensions["traffic"]["worker"]
+    limit = app.extensions["traffic"]["max_stream_clients"]
+    system.set_latest_jpeg(b"frame-viewer")
+
+    assert worker.active_viewers == 0
+    opened = []
+    try:
+        r1 = admin_client.get("/stream", buffered=False)
+        assert r1.status_code == 200
+        opened.append(r1)
+        assert worker.active_viewers == 1
+
+        r2 = admin_client.get("/stream", buffered=False)
+        assert r2.status_code == 200
+        opened.append(r2)
+        assert worker.active_viewers == 2
+
+        # Iterating one chunk then closing exercises both generator finally and call_on_close.
+        assert b"frame-viewer" in next(iter(r1.response))
+        r1.close()
+        r1.close()
+        opened.remove(r1)
+        assert worker.active_viewers == 1
+
+        # Closing an un-iterated stream releases its viewer count once.
+        r2.close()
+        opened.remove(r2)
+        assert worker.active_viewers == 0
+
+        # Filling up to the semaphore cap tracks every active stream, and 503 does not increment.
+        for _ in range(limit):
+            resp = admin_client.get("/stream", buffered=False)
+            assert resp.status_code == 200
+            opened.append(resp)
+        assert worker.active_viewers == limit
+
+        rejected = admin_client.get("/stream", buffered=False)
+        assert rejected.status_code == 503
+        rejected.close()
+        assert worker.active_viewers == limit
+    finally:
+        for resp in opened:
+            resp.close()
+
+    assert worker.active_viewers == 0
+
+
+def test_snapshot_renders_on_demand_when_idle_and_falls_back(admin_client, app, tiny_video, monkeypatch):
+    system = app.extensions["traffic"]["system"]
+    worker = app.extensions["traffic"]["worker"]
+
+    # Worker disabled/stopped with no JPEG -> 404.
+    system.set_latest_jpeg(None)
+    assert admin_client.get("/snapshot.jpg").status_code == 404
+
+    # Worker disabled/stopped with cached JPEG -> serves cached JPEG.
+    system.set_latest_jpeg(b"cached-jpeg")
+    resp = admin_client.get("/snapshot.jpg")
+    assert resp.status_code == 200
+    assert resp.mimetype == "image/jpeg"
+    assert resp.data == b"cached-jpeg"
+
+    # Worker running with zero active viewers -> renders on demand and updates latest_frame_jpeg.
+    worker.source = str(tiny_video)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and worker.frames_read < 2:
+            time.sleep(0.02)
+        assert worker.running is True
+        assert worker.active_viewers == 0
+
+        system.set_latest_jpeg(None)
+        resp = admin_client.get("/snapshot.jpg")
+        assert resp.status_code == 200
+        assert resp.mimetype == "image/jpeg"
+        assert resp.data.startswith(b"\xff\xd8")
+        assert system.latest_frame_jpeg == resp.data
+
+        # When viewers are active, /snapshot.jpg falls back to latest_frame_jpeg without on-demand render.
+        render_called = False
+
+        def unexpected_render():
+            nonlocal render_called
+            render_called = True
+            return b"should-not-be-used"
+
+        monkeypatch.setattr(worker, "render_snapshot", unexpected_render)
+        worker.add_viewer()
+        try:
+            system.set_latest_jpeg(b"active-stream-jpeg")
+            resp = admin_client.get("/snapshot.jpg")
+            assert resp.status_code == 200
+            assert resp.data == b"active-stream-jpeg"
+            assert render_called is False
+        finally:
+            worker.remove_viewer()
+    finally:
+        worker.stop()
+
+
 def test_healthz_stays_responsive_at_max_stream_concurrency(app):
     system = app.extensions["traffic"]["system"]
     limit = app.extensions["traffic"]["max_stream_clients"]

@@ -350,13 +350,16 @@ class SmartTrafficManagementSystem:
                     break
                 frame_total += 1
                 if frame_total % interval == 0:
-                    last_results, annotated = worker.process_and_render(frame)
+                    if writer is not None:
+                        last_results, annotated = worker.process_and_render(frame)
+                        frame = annotated
+                    else:
+                        last_results = worker.process_frame(frame)
                     processed += 1
                     detections += last_results.get("density", {}).get("total_vehicles", 0)
                     violations += last_results.get("violations", {}).get("total_violations", 0)
                     for lane, count in last_results.get("density", {}).get("lane_counts", {}).items():
                         peak[lane] = max(peak.get(lane, 0), count)
-                    frame = annotated
                 if writer:
                     writer.write(frame)
                 if progress_callback and frame_total % interval == 0:
@@ -445,7 +448,11 @@ class SmartTrafficManagementSystem:
                     break
                 read_index += 1
                 if read_index % interval == 0:
-                    _, annotated = self.process_and_render(frame)
+                    if show:
+                        _, annotated = self.process_and_render(frame)
+                    else:
+                        self.process_frame(frame)
+                        annotated = frame
                 else:
                     annotated = frame
                 if show:

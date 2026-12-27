@@ -28,6 +28,12 @@ class LiveWorker:
         self.stream_fps = max(1.0, float(stream_fps))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._viewer_lock = threading.Lock()
+        self._active_viewers = 0
+        self._viewer_wake = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._latest_raw_frame = None
+        self._latest_results = None
         self.running = False
         self.last_error = ""
         self.last_frame_at = 0.0
@@ -49,12 +55,53 @@ class LiveWorker:
         if self._thread:
             self._thread.join(timeout=timeout)
 
+    def add_viewer(self) -> int:
+        with self._viewer_lock:
+            self._active_viewers += 1
+            count = self._active_viewers
+        self._viewer_wake.set()
+        return count
+
+    def remove_viewer(self) -> int:
+        with self._viewer_lock:
+            if self._active_viewers > 0:
+                self._active_viewers -= 1
+            count = self._active_viewers
+            if count == 0:
+                self._viewer_wake.clear()
+        return count
+
+    @property
+    def active_viewers(self) -> int:
+        with self._viewer_lock:
+            return self._active_viewers
+
+    def _encode_frame(self, frame, results) -> bytes | None:
+        annotated = self.system.draw_complete_analysis(frame, results) if results else frame
+        ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if not ok:
+            return None
+        return buffer.tobytes()
+
+    def render_snapshot(self) -> bytes | None:
+        with self._frame_lock:
+            frame = self._latest_raw_frame
+            results = self._latest_results
+        if frame is None:
+            return None
+        jpeg = self._encode_frame(frame, results)
+        if jpeg is None:
+            return None
+        self.system.set_latest_jpeg(jpeg)
+        return jpeg
+
     def status(self) -> dict:
         return {
             "running": self.running,
             "source": self.source_label,
             "frames_read": self.frames_read,
             "frames_processed": self.frames_processed,
+            "active_viewers": self.active_viewers,
             "last_frame_age_seconds": round(time.time() - self.last_frame_at, 2) if self.last_frame_at else None,
             "last_error": self.last_error,
             "uptime_seconds": round(time.time() - self.started_at, 1) if self.started_at else 0,
@@ -99,6 +146,7 @@ class LiveWorker:
         last_process = 0.0
         last_encode = 0.0
         last_results = None
+        bootstrapped = self.system.latest_frame_jpeg is not None
 
         try:
             while not self._stop.is_set():
@@ -131,18 +179,29 @@ class LiveWorker:
                     continue
 
                 self.frames_read += 1
+                self.last_frame_at = time.time()
                 now = time.monotonic()
                 if now - last_process >= process_interval:
                     last_results = self.system.process_frame(frame)
                     self.frames_processed += 1
                     last_process = now
 
-                if now - last_encode >= stream_interval:
-                    annotated = self.system.draw_complete_analysis(frame, last_results) if last_results else frame
-                    ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                    if ok:
-                        self.system.set_latest_jpeg(buffer.tobytes())
-                        self.last_frame_at = time.time()
+                with self._frame_lock:
+                    self._latest_raw_frame = frame
+                    self._latest_results = last_results
+
+                if not bootstrapped and self.system.latest_frame_jpeg is None:
+                    self._viewer_wake.clear()
+                    jpeg = self._encode_frame(frame, last_results)
+                    if jpeg is not None:
+                        self.system.set_latest_jpeg(jpeg)
+                        bootstrapped = True
+                    last_encode = now
+                elif self.active_viewers > 0 and (self._viewer_wake.is_set() or now - last_encode >= stream_interval):
+                    self._viewer_wake.clear()
+                    jpeg = self._encode_frame(frame, last_results)
+                    if jpeg is not None:
+                        self.system.set_latest_jpeg(jpeg)
                     last_encode = now
         except Exception as exc:  # pragma: no cover - defensive
             self.last_error = str(exc)

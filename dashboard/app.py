@@ -555,6 +555,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 mimetype="text/plain",
                 headers={"Retry-After": "5"},
             )
+        worker.add_viewer()
         released = False
         release_lock = threading.Lock()
 
@@ -563,6 +564,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             with release_lock:
                 if not released:
                     released = True
+                    worker.remove_viewer()
                     stream_semaphore.release()
 
         try:
@@ -579,7 +581,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/snapshot.jpg")
     @login_required("viewer")
     def snapshot():
-        jpeg = system.latest_frame_jpeg
+        jpeg = None
+        if worker.running and worker.active_viewers == 0:
+            jpeg = worker.render_snapshot()
+        if not jpeg:
+            jpeg = system.latest_frame_jpeg
         if not jpeg:
             abort(404)
         return Response(jpeg, mimetype="image/jpeg")
