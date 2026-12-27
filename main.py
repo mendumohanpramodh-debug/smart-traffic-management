@@ -82,7 +82,8 @@ class SmartTrafficManagementSystem:
         self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._signal_changes = 0
-        self._unique_tracks: set[int] = set()
+        self._highest_track_id = 0
+        self._unique_vehicle_count = 0
         self.system_stats = {
             "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "frames_processed": 0,
@@ -131,9 +132,15 @@ class SmartTrafficManagementSystem:
 
             detections = self.density_detector.detect(frame)
             tracks = self.tracker.update(detections)
+            prev_highest = self._highest_track_id
+            highest = prev_highest
             for track in tracks:
-                self._unique_tracks.add(track.track_id)
-            unique_vehicles = len(self._unique_tracks)
+                if track.track_id > prev_highest:
+                    self._unique_vehicle_count += 1
+                    if track.track_id > highest:
+                        highest = track.track_id
+            self._highest_track_id = highest
+            unique_vehicles = self._unique_vehicle_count
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
