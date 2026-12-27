@@ -13,6 +13,9 @@ Security model
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
 import os
 import secrets
@@ -20,8 +23,9 @@ import sys
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Support both `python dashboard/app.py` and `gunicorn wsgi:app`.
 if __package__ in (None, ""):
@@ -44,7 +48,7 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 from core.config import load_config, project_path, redact
-from core.db import Database
+from core.db import VALID_VIOLATION_STATUSES, Database, utc_now
 from core.logging_setup import setup_logging
 from core.security import (
     RateLimiter,
@@ -57,7 +61,7 @@ from core.security import (
     require_csrf,
     validate_csrf,
 )
-from dashboard.jobs import JobManager
+from dashboard.jobs import JobManager, JobQueueFullError
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
@@ -68,13 +72,259 @@ VERSION = "2.0.0"
 
 
 def _safe_next(target: str | None) -> str | None:
-    if not target or not target.startswith("/") or target.startswith("//"):
+    if not target or target != target.strip():
+        return None
+    if "\\" in target or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target):
+        return None
+    if not target.startswith("/") or target.startswith("//"):
+        return None
+    parsed = urlsplit(target)
+    if parsed.scheme or parsed.netloc:
+        return None
+    if not parsed.path.startswith("/") or parsed.path.startswith("//"):
         return None
     return target
 
 
 def _ext(filename: str) -> str:
     return Path(filename).suffix.lower()
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_VIOLATION_FILTER_KEYS = ("type", "lane", "status", "from", "to", "min_confidence", "limit", "offset")
+
+
+def _neutralize_csv_cell(value) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    if not text:
+        return ""
+    if text[0] in _CSV_FORMULA_PREFIXES or text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _parse_iso_bound(raw: str, *, end_of_day: bool = False) -> str:
+    cleaned = raw.strip()
+    if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+        dt = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        if end_of_day:
+            dt = dt.replace(hour=23, minute=59, second=59)
+        return dt.isoformat(timespec="seconds")
+    dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat(timespec="seconds")
+
+
+def _parse_violation_filters(args, *, include_pagination: bool = True) -> tuple[dict, str | None]:
+    violation_type = (args.get("type") or "").strip() or None
+    lane_id = (args.get("lane") or "").strip() or None
+    status = (args.get("status") or "").strip().lower() or None
+    if status is not None and status not in VALID_VIOLATION_STATUSES:
+        return {}, f"invalid status {status!r}; expected one of {', '.join(VALID_VIOLATION_STATUSES)}"
+
+    date_from = None
+    raw_from = (args.get("from") or "").strip()
+    if raw_from:
+        try:
+            date_from = _parse_iso_bound(raw_from, end_of_day=False)
+        except ValueError:
+            return {}, "invalid 'from' date/time parameter"
+
+    date_to = None
+    raw_to = (args.get("to") or "").strip()
+    if raw_to:
+        try:
+            date_to = _parse_iso_bound(raw_to, end_of_day=True)
+        except ValueError:
+            return {}, "invalid 'to' date/time parameter"
+
+    min_confidence = None
+    raw_conf = (args.get("min_confidence") or "").strip()
+    if raw_conf:
+        try:
+            min_confidence = float(raw_conf)
+        except ValueError:
+            return {}, "min_confidence must be a number"
+        if not (0.0 <= min_confidence <= 1.0):
+            return {}, "min_confidence must be between 0 and 1"
+
+    parsed: dict = {
+        "violation_type": violation_type,
+        "lane_id": lane_id,
+        "status": status,
+        "date_from": date_from,
+        "date_to": date_to,
+        "min_confidence": min_confidence,
+    }
+
+    if include_pagination:
+        raw_limit = (args.get("limit") or "").strip()
+        if raw_limit:
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return {}, "limit must be an integer"
+            limit = max(1, min(limit, 200))
+        else:
+            limit = 25
+
+        raw_offset = (args.get("offset") or "").strip()
+        if raw_offset:
+            try:
+                offset = int(raw_offset)
+            except ValueError:
+                return {}, "offset must be an integer"
+            offset = max(0, offset)
+        else:
+            offset = 0
+
+        parsed["limit"] = limit
+        parsed["offset"] = offset
+
+    return parsed, None
+
+
+def _decorate_violation(row: dict) -> dict:
+    item = dict(row)
+    item["snapshot_url"] = f"/api/violations/{item['id']}/snapshot" if item.get("snapshot") else None
+    return item
+
+
+def _resolve_violation_snapshot(system, raw_snapshot: str | None) -> Path | None:
+    if not raw_snapshot or not isinstance(raw_snapshot, str):
+        return None
+    snapshot_root = Path(
+        getattr(getattr(system, "violation_detector", None), "snapshot_dir", project_path("data/violations"))
+    ).resolve()
+    raw_path = Path(raw_snapshot)
+    candidates = [raw_path] if raw_path.is_absolute() else [snapshot_root / raw_path, project_path(raw_path)]
+    for candidate in candidates:
+        try:
+            target = candidate.resolve()
+        except OSError:
+            continue
+        if snapshot_root in target.parents and target.is_file():
+            return target
+    return None
+
+
+def _format_filter_summary(filters: dict) -> str:
+    parts = [
+        f"{k}={v}"
+        for k, v in (
+            ("type", filters.get("violation_type")),
+            ("lane", filters.get("lane_id")),
+            ("status", filters.get("status")),
+            ("from", filters.get("date_from")),
+            ("to", filters.get("date_to")),
+            ("min_confidence", filters.get("min_confidence")),
+        )
+        if v is not None
+    ]
+    return " ".join(parts) if parts else "none"
+
+
+def _cleanup_output_dir(
+    output_dir: Path,
+    uploads_cfg: dict,
+    *,
+    max_age_seconds: float | None = None,
+    keep: set[Path] | None = None,
+) -> int:
+    """Enforce TTL, max file count, and max directory size on annotated outputs."""
+    if not output_dir.exists():
+        return 0
+    keep_resolved = {p.resolve() for p in (keep or set())}
+    now = time.time()
+    if max_age_seconds is None:
+        retention_hours = float(uploads_cfg.get("output_retention_hours", 24) or 0)
+        ttl_seconds = retention_hours * 3600.0 if retention_hours > 0 else 0.0
+    else:
+        ttl_seconds = max(0.0, float(max_age_seconds))
+
+    max_files = int(uploads_cfg.get("max_output_files", 50) or 0)
+    max_bytes = int(float(uploads_cfg.get("max_output_mb", 500) or 0) * 1024 * 1024)
+
+    entries: list[tuple[Path, float, int]] = []
+    for entry in output_dir.iterdir():
+        if entry.name.startswith(".") or not entry.is_file():
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        entries.append((entry, st.st_mtime, st.st_size))
+
+    removed = 0
+    remaining: list[tuple[Path, float, int]] = []
+    for path, mtime, size in entries:
+        resolved = path.resolve()
+        if ttl_seconds > 0 and resolved not in keep_resolved and (now - mtime) > ttl_seconds:
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+                continue
+            except OSError:
+                pass
+        remaining.append((path, mtime, size))
+
+    # Oldest files first for count and size caps.
+    remaining.sort(key=lambda item: item[1])
+
+    if max_files > 0 and len(remaining) > max_files:
+        kept: list[tuple[Path, float, int]] = []
+        excess = len(remaining) - max_files
+        for path, mtime, size in remaining:
+            if excess > 0 and path.resolve() not in keep_resolved:
+                try:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                    excess -= 1
+                    continue
+                except OSError:
+                    pass
+            kept.append((path, mtime, size))
+        remaining = kept
+
+    if max_bytes > 0:
+        total_bytes = sum(size for _, _, size in remaining)
+        if total_bytes > max_bytes:
+            for path, _, size in remaining:
+                if total_bytes <= max_bytes:
+                    break
+                if path.resolve() in keep_resolved:
+                    continue
+                try:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                    total_bytes -= size
+                except OSError:
+                    pass
+
+    return removed
+
+
+def _cleanup_stale_files(directory: Path, max_age_seconds: float) -> int:
+    """Remove regular non-hidden files older than max_age_seconds."""
+    if not directory.exists() or max_age_seconds <= 0:
+        return 0
+    now = time.time()
+    removed = 0
+    for entry in directory.iterdir():
+        if entry.name.startswith(".") or not entry.is_file():
+            continue
+        try:
+            if (now - entry.stat().st_mtime) > max_age_seconds:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
@@ -94,15 +344,27 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         SESSION_COOKIE_SECURE=os.environ.get("TRAFFIC_COOKIE_SECURE") == "1",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=int(config.get("security", {}).get("session_hours", 8))),
         MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
-        JSON_SORT_KEYS=False,
     )
+    app.json.sort_keys = False
 
     system = processor or SmartTrafficManagementSystem(config=config)
+    uploads_cfg = config.get("uploads", {})
     retention = config.get("retention", {})
     if retention.get("purge_on_start"):
         try:
-            removed = system.db.purge_older_than(int(retention.get("days", 90)))
-            logger.info("retention purge removed %s rows older than %s days", removed, retention.get("days", 90))
+            days = int(retention.get("days", 90))
+            removed = system.db.purge_older_than(days)
+            removed_files = _cleanup_output_dir(
+                project_path(uploads_cfg.get("output_dir", "output")),
+                uploads_cfg,
+                max_age_seconds=days * 86400,
+            )
+            logger.info(
+                "retention purge removed %s rows and %s files older than %s days",
+                removed,
+                removed_files,
+                days,
+            )
         except Exception as exc:  # pragma: no cover - startup must not fail
             logger.warning("retention purge failed: %s", exc)
     else:
@@ -116,7 +378,10 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
     )
-    jobs = JobManager()
+    jobs = JobManager(
+        max_workers=int(uploads_cfg.get("max_workers", 1)),
+        max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
+    )
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
     if not system.db.list_users() and not bootstrap_password:
@@ -182,6 +447,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     # ------------------------------------------------------------------
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        next_url = _safe_next(request.args.get("next"))
         if request.method == "POST":
             ip = client_ip()
             if not limiter.allow(
@@ -190,15 +456,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 int(config.get("security", {}).get("login_window_seconds", 300)),
             ):
                 logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later."), 429
+                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
             if not validate_csrf(request.form.get("csrf_token")):
-                return render_template("login.html", error="Session expired. Try again."), 403
+                return render_template("login.html", error="Session expired. Try again.", next_url=next_url), 403
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
             user = users.authenticate(username, password)
             if not user:
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
-                return render_template("login.html", error="Invalid username or password."), 401
+                return render_template("login.html", error="Invalid username or password.", next_url=next_url), 401
             old_sid = session.get("sid")
             if old_sid:
                 system.db.revoke_session(old_sid)
@@ -211,8 +477,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             g.pop("user", None)
             limiter.reset(f"login:{ip}")
             system.db.audit(user["username"], user["role"], "login", "", ip)
-            return redirect(_safe_next(request.args.get("next")) or url_for("index"))
-        return render_template("login.html", error=None)
+            return redirect(next_url or url_for("index"))
+        return render_template("login.html", error=None, next_url=next_url)
 
     @app.post("/account/password")
     @login_required()
@@ -429,8 +695,26 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations")
     @api_auth
     def api_violations():
+        has_query_params = any((request.args.get(k) or "").strip() != "" for k in _VIOLATION_FILTER_KEYS)
+        if _is_compact() and not has_query_params:
+            recent = [_decorate_violation(r) for r in system.db.recent_violations(25)]
+            return jsonify({"recent": recent})
+
+        filters, error = _parse_violation_filters(request.args, include_pagination=True)
+        if error:
+            return jsonify({"error": error}), 400
+
+        rows, total = system.db.query_violations(**filters)
+        recent = [_decorate_violation(r) for r in rows]
         if _is_compact():
-            return jsonify({"recent": system.db.recent_violations(25)})
+            return jsonify(
+                {
+                    "recent": recent,
+                    "total": total,
+                    "limit": filters["limit"],
+                    "offset": filters["offset"],
+                }
+            )
         results = system.snapshot()
         violations = results.get("violations", {})
         emergencies = results.get("emergencies", {})
@@ -442,9 +726,198 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "emergency": 1 if emergencies.get("emergency_vehicles") else 0,
                 "emergency_status": emergencies.get("_status", "active"),
                 "current": violations,
-                "recent": system.db.recent_violations(25),
+                "recent": recent,
+                "total": total,
+                "limit": filters["limit"],
+                "offset": filters["offset"],
                 "totals": system.db.summary(),
             }
+        )
+
+    @app.route("/api/violations/<int:violation_id>/snapshot")
+    @api_auth
+    def api_violation_snapshot(violation_id: int):
+        violation = system.db.get_violation(violation_id)
+        if not violation:
+            abort(404)
+        target = _resolve_violation_snapshot(system, violation.get("snapshot"))
+        if target is None:
+            abort(404)
+        return send_file(target, mimetype="image/jpeg", as_attachment=False)
+
+    @app.route("/api/violations/<int:violation_id>/review", methods=["PATCH"])
+    @login_required("operator")
+    @require_csrf
+    def api_violation_review(violation_id: int):
+        payload = request.get_json(silent=True)
+        if payload is None:
+            payload = request.form
+        status = (payload.get("status") or "").strip().lower()
+        if status not in VALID_VIOLATION_STATUSES:
+            return jsonify({"error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"}), 400
+        notes = None
+        if "notes" in payload:
+            raw_notes = payload.get("notes")
+            if raw_notes is not None and not isinstance(raw_notes, str):
+                return jsonify({"error": "notes must be a string"}), 400
+            notes = (raw_notes or "")[:1000]
+
+        user = current_user()
+        updated = system.db.review_violation(
+            violation_id,
+            status=status,
+            reviewed_by=user["username"],
+            notes=notes,
+        )
+        if updated is None:
+            return jsonify({"error": "violation not found"}), 404
+        detail = f"ids=[{violation_id}] status={status}"
+        if notes and notes.strip():
+            detail += f" notes={notes.strip()[:120]}"
+        system.db.audit(user["username"], user["role"], "violation_review", detail, client_ip())
+        return jsonify({"status": "ok", "violation": _decorate_violation(updated)})
+
+    @app.route("/api/violations/bulk-review", methods=["POST"])
+    @login_required("operator")
+    @require_csrf
+    def api_violations_bulk_review():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "JSON object payload required"}), 400
+        raw_ids = payload.get("ids")
+        if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 200:
+            return jsonify({"error": "ids must be a non-empty list of up to 200 violation IDs"}), 400
+        ids: list[int] = []
+        for item in raw_ids:
+            if isinstance(item, bool):
+                return jsonify({"error": "ids must contain integers"}), 400
+            try:
+                vid = int(item)
+            except (TypeError, ValueError):
+                return jsonify({"error": "ids must contain integers"}), 400
+            if vid <= 0:
+                return jsonify({"error": "ids must be positive integers"}), 400
+            ids.append(vid)
+
+        status = (payload.get("status") or "").strip().lower()
+        if status not in VALID_VIOLATION_STATUSES:
+            return jsonify({"error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"}), 400
+        notes = None
+        if "notes" in payload:
+            raw_notes = payload.get("notes")
+            if raw_notes is not None and not isinstance(raw_notes, str):
+                return jsonify({"error": "notes must be a string"}), 400
+            notes = (raw_notes or "")[:1000]
+
+        user = current_user()
+        updated_ids = system.db.bulk_review_violations(
+            ids,
+            status=status,
+            reviewed_by=user["username"],
+            notes=notes,
+        )
+        detail = f"ids={updated_ids} status={status} count={len(updated_ids)}"
+        if notes and notes.strip():
+            detail += f" notes={notes.strip()[:120]}"
+        system.db.audit(user["username"], user["role"], "violation_bulk_review", detail, client_ip())
+        return jsonify(
+            {
+                "status": "ok",
+                "updated": len(updated_ids),
+                "ids": updated_ids,
+                "review_status": status,
+            }
+        )
+
+    @app.route("/api/violations/export.csv")
+    @api_auth
+    def api_violations_export_csv():
+        filters, error = _parse_violation_filters(request.args, include_pagination=False)
+        if error:
+            return jsonify({"error": error}), 400
+        rows, total = system.db.query_violations(**filters, limit=None, offset=0)
+        user = current_user() or getattr(g, "user", None) or {"username": "unknown", "role": None}
+        system.db.audit(
+            user["username"],
+            user.get("role"),
+            "violation_export",
+            f"format=csv count={total} filters={_format_filter_summary(filters)}",
+            client_ip(),
+        )
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        columns = (
+            "id",
+            "ts",
+            "camera_id",
+            "lane_id",
+            "type",
+            "vehicle_class",
+            "confidence",
+            "status",
+            "reviewed_by",
+            "reviewed_at",
+            "notes",
+            "snapshot",
+        )
+        text_columns = {"camera_id", "lane_id", "type", "vehicle_class", "status", "reviewed_by", "notes", "snapshot"}
+
+        def generate():
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(columns)
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+            for row in rows:
+                writer.writerow(
+                    [
+                        _neutralize_csv_cell(row.get(col)) if col in text_columns else ("" if row.get(col) is None else row.get(col))
+                        for col in columns
+                    ]
+                )
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+
+        return Response(
+            generate(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="violations_{stamp}.csv"'},
+        )
+
+    @app.route("/api/violations/export.json")
+    @api_auth
+    def api_violations_export_json():
+        filters, error = _parse_violation_filters(request.args, include_pagination=False)
+        if error:
+            return jsonify({"error": error}), 400
+        rows, total = system.db.query_violations(**filters, limit=None, offset=0)
+        user = current_user() or getattr(g, "user", None) or {"username": "unknown", "role": None}
+        system.db.audit(
+            user["username"],
+            user.get("role"),
+            "violation_export",
+            f"format=json count={total} filters={_format_filter_summary(filters)}",
+            client_ip(),
+        )
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        payload = {
+            "exported_at": utc_now(),
+            "total": total,
+            "filters": {
+                "type": filters.get("violation_type"),
+                "lane": filters.get("lane_id"),
+                "status": filters.get("status"),
+                "from": filters.get("date_from"),
+                "to": filters.get("date_to"),
+                "min_confidence": filters.get("min_confidence"),
+            },
+            "violations": [_decorate_violation(r) for r in rows],
+        }
+        return Response(
+            json.dumps(payload, indent=2),
+            mimetype="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="violations_{stamp}.json"'},
         )
 
     @app.route("/api/signals")
@@ -541,9 +1014,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "no video file provided"}), 400
         if _ext(file.filename) not in ALLOWED_VIDEO:
             return jsonify({"error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"}), 400
+        if jobs.is_full():
+            return jsonify({"error": "upload processing queue is full; try again later"}), 503
 
-        uploads_dir = project_path(config.get("uploads", {}).get("dir", "uploads"))
-        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
+        uploads_cfg = config.get("uploads", {})
+        uploads_dir = project_path(uploads_cfg.get("dir", "uploads"))
+        output_dir = project_path(uploads_cfg.get("output_dir", "output"))
         uploads_dir.mkdir(parents=True, exist_ok=True)
         output_dir.mkdir(parents=True, exist_ok=True)
         safe = secure_filename(file.filename) or "video.mp4"
@@ -552,7 +1028,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         output_path = output_dir / f"annotated_{stored.rsplit('.', 1)[0]}.mp4"
         file.save(str(input_path))
 
-        # Reject files that are not readable videos, regardless of extension.
+        # Reject files that are not readable videos or exceed configured bounds.
         import cv2
 
         probe = cv2.VideoCapture(str(input_path))
@@ -560,7 +1036,18 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             probe.release()
             input_path.unlink(missing_ok=True)
             return jsonify({"error": "file is not a readable video"}), 400
+        frame_count = int(probe.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(probe.get(cv2.CAP_PROP_FPS) or 0.0)
         probe.release()
+
+        max_frames = int(uploads_cfg.get("max_frames") or 0)
+        max_duration = float(uploads_cfg.get("max_duration_seconds") or 0)
+        if max_frames > 0 and frame_count > max_frames:
+            input_path.unlink(missing_ok=True)
+            return jsonify({"error": f"video exceeds maximum allowed frame count ({max_frames})"}), 400
+        if max_duration > 0 and frame_count > 0 and fps > 0 and (frame_count / fps) > max_duration:
+            input_path.unlink(missing_ok=True)
+            return jsonify({"error": f"video exceeds maximum allowed duration ({max_duration:g}s)"}), 400
 
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
@@ -568,22 +1055,37 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         def run():
             from urllib.parse import quote
 
-            with app.app_context():
-                result = system.process_video_file(str(input_path), str(output_path))
-                result["output_url"] = "/output/" + quote(output_path.name)
-                result["original_name"] = safe
-                system.db.log_upload(
-                    filename=stored,
-                    original_name=safe,
-                    frames=result.get("frames_total"),
-                    detections=result.get("detections_total"),
-                    violations=result.get("violations_total"),
-                    output_path=str(output_path),
-                    username=username,
-                )
-                return result
+            try:
+                with app.app_context():
+                    result = system.process_video_file(
+                        str(input_path),
+                        str(output_path),
+                        max_frames=max_frames or None,
+                    )
+                    result["output_url"] = "/output/" + quote(output_path.name)
+                    result["original_name"] = safe
+                    system.db.log_upload(
+                        filename=stored,
+                        original_name=safe,
+                        frames=result.get("frames_total"),
+                        detections=result.get("detections_total"),
+                        violations=result.get("violations_total"),
+                        output_path=str(output_path),
+                        username=username,
+                    )
+                    return result
+            except Exception:
+                output_path.unlink(missing_ok=True)
+                raise
+            finally:
+                input_path.unlink(missing_ok=True)
+                _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
 
-        job_id = jobs.submit(safe, run, meta={"username": username})
+        try:
+            job_id = jobs.submit(safe, run, meta={"username": username})
+        except JobQueueFullError:
+            input_path.unlink(missing_ok=True)
+            return jsonify({"error": "upload processing queue is full; try again later"}), 503
         return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
 
     @app.route("/api/jobs/<job_id>")
@@ -615,8 +1117,19 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "days must be an integer"}), 400
         days = max(1, min(days, 3650))
         removed = system.db.purge_older_than(days)
-        system.db.audit(current_user()["username"], current_user()["role"], "purge", f"{days}d removed={removed}", client_ip())
-        return jsonify({"status": "ok", "days": days, "removed": removed})
+        uploads_cfg = config.get("uploads", {})
+        output_dir = project_path(uploads_cfg.get("output_dir", "output"))
+        uploads_dir = project_path(uploads_cfg.get("dir", "uploads"))
+        removed_files = _cleanup_output_dir(output_dir, uploads_cfg, max_age_seconds=days * 86400)
+        removed_files += _cleanup_stale_files(uploads_dir, days * 86400)
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "purge",
+            f"{days}d removed={removed} files={removed_files}",
+            client_ip(),
+        )
+        return jsonify({"status": "ok", "days": days, "removed": removed, "removed_files": removed_files})
 
     # ------------------------------------------------------------------
     @app.errorhandler(401)
