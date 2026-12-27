@@ -143,10 +143,11 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert "active" in (by_text["Live"]["class"] or "").split()
     assert by_text["Analyse video"]["aria-current"] is None
     assert "active" not in (by_text["Analyse video"]["class"] or "").split()
+    assert by_text["Alerts"]["href"] == "/#alerts"
     assert by_text["Audit"]["href"] == "/#audit"
 
-    assert len(parsed.tables) == 3
-    expected_col_counts = [6, 9, 5]
+    assert len(parsed.tables) == 4
+    expected_col_counts = [6, 9, 5, 5]
     for table, expected_cols in zip(parsed.tables, expected_col_counts):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
@@ -162,7 +163,17 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
 
     _assert_shared_shell(parsed)
     _assert_sequential_headings(parsed.headings)
-    assert parsed.headings == [(1, "Analyse a recorded video"), (2, "Analysis complete")]
+    assert parsed.headings == [
+        (1, "Analyse a recorded video"),
+        (2, "Analysis complete"),
+        (2, "Recent analyses"),
+    ]
+
+    assert len(parsed.tables) == 1
+    assert parsed.tables[0]["caption"] == "Recent video analyses"
+    assert "sr-only" in (parsed.tables[0]["caption_class"] or "").split()
+    assert len(parsed.tables[0]["ths"]) == 4
+    assert all(th.get("scope") == "col" for th in parsed.tables[0]["ths"])
 
     by_text = {link["text"]: link for link in parsed.nav_links}
     assert by_text["Live"]["aria-current"] is None
