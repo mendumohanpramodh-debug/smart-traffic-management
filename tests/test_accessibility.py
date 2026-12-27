@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 
 from flask import render_template
+
+from core.security import hash_password
+from tests.conftest import ROOT, login
+
+STYLE_CSS = ROOT / "dashboard" / "static" / "css" / "style.css"
 
 
 class _StructureParser(HTMLParser):
@@ -18,9 +24,12 @@ class _StructureParser(HTMLParser):
         self.nav_links: list[dict[str, str | None]] = []
         self._current_link: dict[str, str | None] | None = None
         self.headings: list[tuple[int, str]] = []
+        self.heading_ids: dict[str, str] = {}
         self._current_heading_level: int | None = None
+        self._current_heading_id: str | None = None
         self._current_heading_text: list[str] = []
         self.brand_marks: list[dict[str, str | None]] = []
+        self.table_wraps: list[dict[str, str | None]] = []
         self.tables: list[dict[str, object]] = []
         self._current_table: dict[str, object] | None = None
         self._in_caption = False
@@ -48,7 +57,10 @@ class _StructureParser(HTMLParser):
             }
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._current_heading_level = int(tag[1])
+            self._current_heading_id = attr_map.get("id")
             self._current_heading_text = []
+        elif tag == "div" and "table-wrap" in (attr_map.get("class") or "").split():
+            self.table_wraps.append(attr_map)
         elif tag == "span" and "brand-mark" in (attr_map.get("class") or "").split():
             self.brand_marks.append(attr_map)
         elif tag == "table" and "data-table" in (attr_map.get("class") or "").split():
@@ -69,8 +81,12 @@ class _StructureParser(HTMLParser):
             self.nav_links.append(self._current_link)
             self._current_link = None
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6") and self._current_heading_level is not None:
-            self.headings.append((self._current_heading_level, "".join(self._current_heading_text).strip()))
+            heading_text = "".join(self._current_heading_text).strip()
+            self.headings.append((self._current_heading_level, heading_text))
+            if self._current_heading_id:
+                self.heading_ids[self._current_heading_id] = heading_text
             self._current_heading_level = None
+            self._current_heading_id = None
             self._current_heading_text = []
         elif tag == "caption" and self._in_caption and self._current_table is not None:
             self._current_table["caption"] = "".join(self._caption_text).strip()
@@ -189,3 +205,57 @@ def test_error_pages_shell_navigation_and_single_h1(admin_client, app):
     assert parsed_403.headings == [(1, "403")]
     assert all(link["aria-current"] is None for link in parsed_403.nav_links)
     assert all("active" not in (link["class"] or "").split() for link in parsed_403.nav_links)
+
+
+def test_scrollable_table_wrappers_are_focusable_named_regions_for_admin(admin_client):
+    response = admin_client.get("/")
+    assert response.status_code == 200
+    parsed = _parse(response.get_data(as_text=True))
+
+    assert len(parsed.table_wraps) == 2
+    expected = [
+        ("violations-heading", "Recent violations"),
+        ("audit-heading", "Audit trail"),
+    ]
+    for wrap, (expected_id, expected_heading) in zip(parsed.table_wraps, expected):
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        labelled_by = wrap.get("aria-labelledby")
+        assert labelled_by == expected_id
+        assert parsed.heading_ids.get(labelled_by) == expected_heading
+
+
+def test_scrollable_table_wrapper_is_focusable_named_region_for_viewer(app):
+    app.extensions["traffic"]["system"].db.create_user(
+        "viewer_a11y", hash_password("ViewerPass!123"), "viewer"
+    )
+    viewer = app.test_client()
+    login(viewer, "viewer_a11y", "ViewerPass!123")
+
+    response = viewer.get("/")
+    assert response.status_code == 200
+    parsed = _parse(response.get_data(as_text=True))
+
+    assert len(parsed.table_wraps) == 1
+    wrap = parsed.table_wraps[0]
+    assert wrap.get("tabindex") == "0"
+    assert wrap.get("role") == "region"
+    assert wrap.get("aria-labelledby") == "violations-heading"
+    assert parsed.heading_ids.get("violations-heading") == "Recent violations"
+    assert "audit-heading" not in parsed.heading_ids
+
+
+def test_table_wrap_focus_visible_css_rule():
+    css = STYLE_CSS.read_text(encoding="utf-8")
+
+    assert re.search(r"\[tabindex\]:focus-visible", css), (
+        "global [tabindex]:focus-visible selector must remain intact"
+    )
+
+    match = re.search(r"(?m)^\.table-wrap:focus-visible\s*\{([^}]*)\}", css)
+    assert match is not None, ".table-wrap:focus-visible rule not found in style.css"
+    declarations = match.group(1)
+    assert re.search(r"\boutline\s*:\s*2px\s+solid\s+var\(--accent\)", declarations)
+    assert re.search(r"\boutline-offset\s*:\s*2px\b", declarations)
+    assert re.search(r"\bbox-shadow\s*:\s*0\s+0\s+0\s+2px\s+var\(--bg\)", declarations)
+    assert re.search(r"\bborder-radius\s*:\s*6px\b", declarations)

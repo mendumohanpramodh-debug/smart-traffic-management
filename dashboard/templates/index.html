@@ -89,10 +89,10 @@
 
   <article class="panel panel-violations">
     <header class="panel-head">
-      <h2>Recent violations</h2>
+      <h2 id="violations-heading">Recent violations</h2>
       <span id="violation-count" class="badge">0</span>
     </header>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="violations-heading">
       <table class="data-table">
         <caption class="sr-only">Recent traffic violations</caption>
         <thead><tr><th scope="col">Time</th><th scope="col">Lane</th><th scope="col">Type</th><th scope="col">Vehicle</th><th scope="col">Confidence</th></tr></thead>
@@ -114,8 +114,8 @@
 
   {% if user and user.role == 'admin' %}
   <article class="panel panel-audit" id="audit">
-    <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
-    <div class="table-wrap">
+    <header class="panel-head"><h2 id="audit-heading">Audit trail</h2><span class="badge">admin</span></header>
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="audit-heading">
       <table class="data-table">
         <caption class="sr-only">Administrator audit trail</caption>
         <thead><tr><th scope="col">Time</th><th scope="col">User</th><th scope="col">Action</th><th scope="col">Detail</th><th scope="col">IP</th></tr></thead>
