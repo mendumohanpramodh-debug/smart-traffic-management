@@ -13,8 +13,10 @@ Design goals:
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -226,6 +228,9 @@ def resolve_model_path(config: dict) -> Path | None:
     return None
 
 
+_HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
 def _mask_userinfo(userinfo: str) -> str:
     """Mask embedded credentials in URL userinfo."""
     if ":" in userinfo:
@@ -233,6 +238,90 @@ def _mask_userinfo(userinfo: str) -> str:
         if username:
             return f"{username}:***"
     return "***"
+
+
+def _parse_hostport(candidate: str) -> tuple[str, int | None, bool] | None:
+    """Parse a URL ``host[:port]`` candidate into ``(host, port, is_ip)``."""
+    if not candidate or any(ch.isspace() for ch in candidate):
+        return None
+
+    if candidate.startswith("["):
+        end = candidate.find("]")
+        if end == -1:
+            return None
+        host = candidate[1:end]
+        rest = candidate[end + 1 :]
+        port: int | None = None
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            port_str = rest[1:]
+            if not (port_str.isascii() and port_str.isdigit()):
+                return None
+            port = int(port_str)
+            if port > 65535:
+                return None
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return None
+        return (host, port, True)
+
+    host, sep, port_str = candidate.partition(":")
+    if not host:
+        return None
+    port = None
+    if sep:
+        if not (port_str.isascii() and port_str.isdigit()):
+            return None
+        port = int(port_str)
+        if port > 65535:
+            return None
+
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        pass
+    else:
+        return (host, port, True)
+
+    trimmed = host.removesuffix(".")
+    if not trimmed or len(trimmed) > 253:
+        return None
+    if any(not _HOST_LABEL_RE.match(label) for label in trimmed.split(".")):
+        return None
+    return (host, port, False)
+
+
+def _is_strong_hostport(parsed_hp: tuple[str, int | None, bool]) -> bool:
+    """Return True for unambiguous host authorities (IP, explicit port, FQDN, or localhost)."""
+    host, port, is_ip = parsed_hp
+    return is_ip or port is not None or "." in host or host.lower() == "localhost"
+
+
+def _split_authority_tail(after_at: str) -> tuple[str, str]:
+    """Split text after ``@`` into ``(hostport, suffix)`` at the first ``/``, ``?``, or ``#``."""
+    end = len(after_at)
+    for delim in ("/", "?", "#"):
+        idx = after_at.find(delim)
+        if idx != -1 and idx < end:
+            end = idx
+    return after_at[:end], after_at[end:]
+
+
+def _find_credential_split(rest: str, *, require_strong: bool) -> tuple[str, str, str] | None:
+    """Find the rightmost ``@`` in *rest* that precedes a valid host authority."""
+    search_end = len(rest)
+    while True:
+        at_idx = rest.rfind("@", 0, search_end)
+        if at_idx == -1:
+            return None
+        userinfo = rest[:at_idx]
+        hostport, suffix = _split_authority_tail(rest[at_idx + 1 :])
+        hp = _parse_hostport(hostport)
+        if hp is not None and (not require_strong or _is_strong_hostport(hp)):
+            return (userinfo, hostport, suffix)
+        search_end = at_idx
 
 
 def redact_source(source: Any) -> Any:
@@ -244,28 +333,51 @@ def redact_source(source: Any) -> Any:
     if not parsed.scheme:
         return source
 
+    _, _, rest = source.partition("://")
+    if "@" not in rest:
+        return source
+
     if "@" in parsed.netloc:
         userinfo, hostport = parsed.netloc.rsplit("@", 1)
+        hp = _parse_hostport(hostport)
+        if hp is not None and _is_strong_hostport(hp):
+            redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
+            return urlunsplit((parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment))
+
+        # Password may contain '@' alongside '?', '#', or '/' causing urlsplit to stop early.
+        later_match = _find_credential_split(rest, require_strong=True)
+        if later_match is not None:
+            userinfo, hostport, suffix = later_match
+            return f"{parsed.scheme}://{_mask_userinfo(userinfo)}@{hostport}{suffix}"
+
         redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
         return urlunsplit((parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment))
 
-    # Handle unencoded '/' inside a URL password (e.g. rtsp://user:pa/ss@host:554/live),
-    # which causes urlsplit to split the authority at '/' and leave '@' in parsed.path.
-    if ":" in parsed.netloc and "@" in parsed.path:
-        invalid_port = False
-        try:
-            _ = parsed.port
-        except ValueError:
-            invalid_port = True
-        if invalid_port:
-            combined = f"{parsed.netloc}{parsed.path}"
-            userinfo, rest = combined.rsplit("@", 1)
-            hostport, sep, path_tail = rest.partition("/")
-            new_path = f"/{path_tail}" if sep else ""
-            redacted_netloc = f"{_mask_userinfo(userinfo)}@{hostport}"
-            return urlunsplit((parsed.scheme, redacted_netloc, new_path, parsed.query, parsed.fragment))
+    # '@' is outside parsed.netloc (in path, query, or fragment). Only redact when
+    # parsed.netloc has a ':' (potential user:pass prefix).
+    if ":" not in parsed.netloc:
+        return source
 
-    return source
+    netloc_hp = _parse_hostport(parsed.netloc)
+    if netloc_hp is not None:
+        # An IP literal in parsed.netloc (e.g. http://127.0.0.1:8080/users/@alice/feed)
+        # is a real host, not credentials.
+        if netloc_hp[2]:
+            return source
+        # For non-IP host:port prefixes (e.g. camuser:1234/pass@127.0.0.1:554/live),
+        # require a strong host authority after '@'.
+        match = _find_credential_split(rest, require_strong=True)
+    else:
+        # parsed.netloc is not a valid host:port (e.g. camuser:p?pass@host or :1234/pass@host).
+        match = _find_credential_split(rest, require_strong=True) or _find_credential_split(
+            rest, require_strong=False
+        )
+
+    if match is None:
+        return source
+
+    userinfo, hostport, suffix = match
+    return f"{parsed.scheme}://{_mask_userinfo(userinfo)}@{hostport}{suffix}"
 
 
 def redact(config: dict) -> dict:
