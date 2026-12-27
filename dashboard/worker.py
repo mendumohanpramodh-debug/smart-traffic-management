@@ -45,6 +45,7 @@ class LiveWorker:
         stream_fps: float = 15.0,
         reconnect_initial_delay: float = 1.0,
         reconnect_max_delay: float = 30.0,
+        alert_dispatcher=None,
     ):
         self.system = system
         self.source = source if source is not None else system.config.get("camera_source", 0)
@@ -52,6 +53,7 @@ class LiveWorker:
         self.stream_fps = max(1.0, float(stream_fps))
         self.reconnect_initial_delay = max(0.01, float(reconnect_initial_delay))
         self.reconnect_max_delay = max(self.reconnect_initial_delay, float(reconnect_max_delay))
+        self.alert_dispatcher = alert_dispatcher
         self._stop = threading.Event()
         self._lifecycle_lock = threading.Lock()
         self._wake_cond = threading.Condition()
@@ -67,6 +69,19 @@ class LiveWorker:
         self.frames_processed = 0
         self.started_at = 0.0
         self.source_label = str(redact_source(self.source))
+        self._stream_degraded = False
+
+    def _emit_stream_alert(self, state: str, error: str = "") -> None:
+        dispatcher = self.alert_dispatcher or getattr(self.system, "alert_dispatcher", None)
+        if dispatcher is None:
+            return
+        dedup_key = f"camera_disconnect:{state}" if state == "recovered" else "camera_disconnect"
+        dispatcher.emit(
+            "camera_disconnect",
+            {"state": state, "source": self.source_label, "error": error},
+            source=self.source_label,
+            dedup_key=dedup_key,
+        )
 
     # ------------------------------------------------------------------
     def _is_file_source(self) -> bool:
@@ -152,6 +167,8 @@ class LiveWorker:
             cap.release()
             self.last_error = f"could not open video source: {self.source_label}"
             logger.error(self.last_error)
+            self._stream_degraded = True
+            self._emit_stream_alert("open_failed", self.last_error)
             return None
         width, height = self.system.config.get("resolution", [1280, 720])
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -249,8 +266,16 @@ class LiveWorker:
                             self.state = "reconnecting"
                             self.reconnect_attempts += 1
                             self.last_error = f"lost connection to video source: {self.source_label}"
+                            if not self._stream_degraded:
+                                self._stream_degraded = True
+                                self._emit_stream_alert("end_of_stream", self.last_error)
                             needs_backoff = True
                             break
+
+                        if self._stream_degraded:
+                            self._stream_degraded = False
+                            self.last_error = ""
+                            self._emit_stream_alert("recovered")
 
                         self.frames_read += 1
                         now = time.monotonic()
@@ -285,6 +310,8 @@ class LiveWorker:
                         break
         except Exception as exc:  # pragma: no cover - defensive
             self.last_error = str(exc)
+            self._stream_degraded = True
+            self._emit_stream_alert("worker_crashed", self.last_error)
             logger.exception("live worker crashed: %s", exc)
         finally:
             self.running = False
