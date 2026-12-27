@@ -12,10 +12,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements-cpu.txt ./
+RUN useradd --create-home --uid 10001 traffic \
+    && mkdir -p data logs uploads output data/violations \
+    && chown traffic:traffic /app data logs uploads output data/violations
+
+COPY --chown=traffic:traffic requirements.txt requirements-cpu.txt ./
 RUN pip install --upgrade pip && pip install -r requirements-cpu.txt
 
-COPY . .
+COPY --chown=traffic:traffic models/ ./models/
+COPY --chown=traffic:traffic . .
+
+USER traffic
 
 # Fail fast with an actionable message if weights are missing from the build
 # context.  Set --build-arg DOWNLOAD_MODELS=1 to fetch them during the build.
@@ -24,12 +31,6 @@ RUN if [ "$DOWNLOAD_MODELS" = "1" ]; then \
         python scripts/download_models.py --model yolo11m; \
     fi \
     && python scripts/download_models.py --check
-
-RUN mkdir -p data logs uploads output data/violations \
-    && useradd --create-home --uid 10001 traffic \
-    && chown -R traffic:traffic /app
-
-USER traffic
 
 EXPOSE 5000
 

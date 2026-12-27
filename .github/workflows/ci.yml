@@ -77,7 +77,7 @@ jobs:
           load: true
           tags: smart-traffic:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Smoke-test image
         run: |
