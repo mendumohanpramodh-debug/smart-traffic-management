@@ -78,6 +78,18 @@ def _upload_worker_main(config_json: str, req_conn, res_conn) -> None:
             job_id = msg["job_id"]
             payload = msg["payload"]
             try:
+                def on_progress(frames_done: int, frames_total: int | None, frames_processed: int) -> None:
+                    _send_json(
+                        res_conn,
+                        {
+                            "type": "progress",
+                            "job_id": job_id,
+                            "frames_done": frames_done,
+                            "frames_total": frames_total,
+                            "frames_processed": frames_processed,
+                        },
+                    )
+
                 result = process_video_with_models(
                     config,
                     payload["input_path"],
@@ -86,6 +98,7 @@ def _upload_worker_main(config_json: str, req_conn, res_conn) -> None:
                     emergency_detector=emergency_detector,
                     max_frames=payload.get("max_frames"),
                     detection_interval=payload.get("detection_interval"),
+                    progress_callback=on_progress,
                 )
                 if isinstance(result, dict) and "error" in result and "frames_total" not in result:
                     _send_json(
@@ -179,6 +192,7 @@ class JobManager:
         payload: dict,
         *,
         meta: dict | None = None,
+        job_id: str | None = None,
         on_complete: Callable[[dict], dict | None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         on_finally: Callable[[], None] | None = None,
@@ -186,7 +200,7 @@ class JobManager:
         # Validate plain JSON-serializable IPC payload up front.
         json.dumps(payload)
 
-        job_id = uuid.uuid4().hex[:12]
+        job_id = job_id or uuid.uuid4().hex[:12]
         job = {
             "id": job_id,
             "name": name,
@@ -194,9 +208,15 @@ class JobManager:
             "created": time.time(),
             "started": None,
             "finished": None,
+            "progress": {
+                "frames_done": 0,
+                "frames_total": None,
+                "frames_processed": 0,
+                "percent": 0,
+            },
             "result": None,
             "error": None,
-            "meta": meta or {},
+            "meta": copy.deepcopy(meta) if meta else {},
         }
         with self._lock:
             if self._closed:
@@ -219,6 +239,28 @@ class JobManager:
             }
         )
         return job_id
+
+    def update_progress(
+        self,
+        job_id: str,
+        frames_done: int,
+        frames_total: int | None = None,
+        frames_processed: int = 0,
+    ) -> None:
+        done = max(0, int(frames_done))
+        total = int(frames_total) if frames_total is not None and int(frames_total) > 0 else None
+        processed = max(0, int(frames_processed))
+        percent = min(100, max(0, round((done / total) * 100))) if total else None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job["progress"] = {
+                "frames_done": done,
+                "frames_total": total,
+                "frames_processed": processed,
+                "percent": percent,
+            }
 
     def _ensure_dispatcher_locked(self) -> None:
         if self._dispatcher is not None and self._dispatcher.is_alive():
@@ -354,21 +396,37 @@ class JobManager:
                     raise _WorkerCrashedError(
                         f"upload worker exited unexpectedly (exit code {exitcode})"
                     ) from exc
+                if msg.get("type") == "progress" and msg.get("job_id") == job_id:
+                    self.update_progress(
+                        job_id,
+                        msg.get("frames_done", 0),
+                        msg.get("frames_total"),
+                        msg.get("frames_processed", 0),
+                    )
+                    continue
                 if msg.get("type") == "result" and msg.get("job_id") == job_id:
                     if not msg.get("ok"):
                         raise RuntimeError(msg.get("error") or "upload job failed")
                     return msg["result"]
 
             if not proc.is_alive():
-                if res_conn.poll(0):
+                while res_conn.poll(0):
                     try:
                         msg = _recv_json(res_conn)
+                        if msg.get("type") == "progress" and msg.get("job_id") == job_id:
+                            self.update_progress(
+                                job_id,
+                                msg.get("frames_done", 0),
+                                msg.get("frames_total"),
+                                msg.get("frames_processed", 0),
+                            )
+                            continue
                         if msg.get("type") == "result" and msg.get("job_id") == job_id:
                             if not msg.get("ok"):
                                 raise RuntimeError(msg.get("error") or "upload job failed")
                             return msg["result"]
                     except EOFError:
-                        pass
+                        break
                 exitcode = proc.exitcode
                 raise _WorkerCrashedError(
                     f"upload worker exited unexpectedly (exit code {exitcode})"
@@ -437,6 +495,15 @@ class JobManager:
                             job["status"] = final_status
                             if final_status == "done":
                                 job["result"] = final_result
+                                progress = job["progress"]
+                                if isinstance(final_result, dict):
+                                    if final_result.get("frames_total") is not None:
+                                        total = max(0, int(final_result["frames_total"]))
+                                        progress["frames_total"] = total
+                                        progress["frames_done"] = total
+                                    if final_result.get("frames_processed") is not None:
+                                        progress["frames_processed"] = max(0, int(final_result["frames_processed"]))
+                                progress["percent"] = 100
                             else:
                                 job["error"] = final_error
                             job["finished"] = time.time()
@@ -478,8 +545,11 @@ class JobManager:
     def get(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return dict(job) if job else None
+            return copy.deepcopy(job) if job else None
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [dict(j) for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)]
+            return [
+                copy.deepcopy(j)
+                for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)
+            ]
