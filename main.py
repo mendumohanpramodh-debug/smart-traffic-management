@@ -46,12 +46,14 @@ class SmartTrafficManagementSystem:
         density_detector: TrafficDensityDetector | None = None,
         emergency_detector: EmergencyAccidentDetector | None = None,
         db: Database | None = None,
+        alert_dispatcher=None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
             setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
 
         self.persist = persist
+        self.alert_dispatcher = alert_dispatcher
         if db is not None:
             self.db = db
         else:
@@ -140,6 +142,7 @@ class SmartTrafficManagementSystem:
             return {}
         should_persist_frame = self.persist and persist
         pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
+        emitted_emergency: dict | None = None
         lane_counts_to_persist: dict[str, int] | None = None
         density_levels_to_persist: dict[str, str] | None = None
 
@@ -194,6 +197,12 @@ class SmartTrafficManagementSystem:
                         lane = emergency_lane or self.signal_controller.green_lane or self.signal_controller.lanes[0]
                         self.signal_controller.handle_emergency_vehicle(lane, emergency_type)
                         self.system_stats["emergency_events"] += 1
+                        emitted_emergency = {
+                            "lane_id": lane,
+                            "vehicle_type": emergency_type,
+                            "count": len(emergency_vehicles),
+                            "frame_number": self.frame_count + 1,
+                        }
                     else:
                         self.signal_controller.update(density, now=now)
                 finally:
@@ -242,6 +251,8 @@ class SmartTrafficManagementSystem:
                         for lane, info in density.get("density_levels", {}).items()
                     }
 
+        if emitted_emergency and should_persist_frame and self.alert_dispatcher is not None:
+            self.alert_dispatcher.emit("emergency_preemption", emitted_emergency)
         if self.persist:
             self._persist_frame(
                 results,
@@ -251,6 +262,27 @@ class SmartTrafficManagementSystem:
                 density_levels=density_levels_to_persist,
             )
         return results
+
+    def _persist(self, results: dict, now: float | None = None) -> None:
+        if not self.persist:
+            return
+        lane_counts: dict[str, int] | None = None
+        density_levels: dict[str, str] | None = None
+        current = time.monotonic() if now is None else now
+        if current - self._last_metrics >= 5.0:
+            self._last_metrics = current
+            density = results.get("density", {})
+            lane_counts = density.get("lane_counts", {})
+            density_levels = {
+                lane: info.get("level", "")
+                for lane, info in density.get("density_levels", {}).items()
+            }
+        self._persist_frame(
+            results,
+            include_frame_data=True,
+            lane_counts=lane_counts,
+            density_levels=density_levels,
+        )
 
     def _persist_frame(
         self,
@@ -265,6 +297,7 @@ class SmartTrafficManagementSystem:
             return
         try:
             violation_records: list[dict] = []
+            alert_payloads: list[tuple[str, dict]] = []
             if include_frame_data:
                 violations = results.get("violations", {})
                 for item in violations.get("red_light_violations", []):
@@ -279,6 +312,19 @@ class SmartTrafficManagementSystem:
                             "snapshot": item.get("snapshot"),
                         }
                     )
+                    if self.alert_dispatcher is not None:
+                        alert_payloads.append(
+                            (
+                                "red_light_violation",
+                                {
+                                    "lane_id": item.get("lane_id"),
+                                    "vehicle_class": item.get("vehicle_class"),
+                                    "confidence": item.get("confidence"),
+                                    "track_id": item.get("track_id"),
+                                    "snapshot": item.get("snapshot"),
+                                },
+                            )
+                        )
                 for item in violations.get("footpath_violations", []):
                     violation_records.append(
                         {
@@ -291,12 +337,30 @@ class SmartTrafficManagementSystem:
                             "snapshot": item.get("snapshot"),
                         }
                     )
-            self.db.log_frame_batch(
+                    if self.alert_dispatcher is not None:
+                        alert_payloads.append(
+                            (
+                                "footpath_violation",
+                                {
+                                    "lane_id": item.get("lane_id"),
+                                    "vehicle_class": item.get("vehicle_class"),
+                                    "confidence": item.get("confidence"),
+                                    "track_id": item.get("track_id"),
+                                    "snapshot": item.get("snapshot"),
+                                },
+                            )
+                        )
+            violation_ids = self.db.log_frame_batch(
                 signal_events=signal_events,
                 violations=violation_records,
                 lane_counts=lane_counts if include_frame_data else None,
                 density_levels=density_levels if include_frame_data else None,
             )
+            if self.alert_dispatcher is not None and alert_payloads:
+                ids = violation_ids if isinstance(violation_ids, list) else []
+                for idx, (event_type, payload) in enumerate(alert_payloads):
+                    payload["violation_id"] = ids[idx] if idx < len(ids) else None
+                    self.alert_dispatcher.emit(event_type, payload)
         except Exception as exc:  # pragma: no cover - never break the pipeline
             logger.warning("persistence failed: %s", exc)
 
@@ -361,6 +425,7 @@ class SmartTrafficManagementSystem:
             density_detector=self.density_detector,
             emergency_detector=self.emergency_detector,
             db=self.db,
+            alert_dispatcher=None,
         )
         raw_fps = cap.get(cv2.CAP_PROP_FPS)
         fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
