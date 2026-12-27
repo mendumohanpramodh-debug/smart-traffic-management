@@ -24,7 +24,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import load_config, project_path, redact_source  # noqa: E402
+from core.config import (  # noqa: E402
+    active_stoplines,
+    load_config,
+    parse_stopline_config,
+    project_path,
+    redact_source,
+    stopline_y_to_pixels,
+)
 from core.video import open_video_capture  # noqa: E402
 
 
@@ -78,13 +85,10 @@ def main() -> None:
         cv2.putText(frame, lane.upper(), anchor, cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(frame, lane.upper(), anchor, cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 1, cv2.LINE_AA)
 
-    stopline = config.get("stopline", {})
-    if stopline.get("enabled", True):
-        default_y = float(stopline.get("y", 0.6))
-        lines = stopline.get("y_by_lane") or {stopline.get("lane", "south"): default_y}
-        for lane, value in lines.items():
-            value = float(value)
-            y = int(value * height) if 0 <= value <= 1 else int(value)
+    stopline_enabled, default_y, default_lane, y_by_lane = parse_stopline_config(config)
+    if stopline_enabled:
+        for lane, value in active_stoplines(y_by_lane, default_lane, default_y).items():
+            y = int(stopline_y_to_pixels(value, height))
             cv2.line(frame, (0, y), (width, y), (0, 200, 255), 2)
             cv2.putText(
                 frame,
