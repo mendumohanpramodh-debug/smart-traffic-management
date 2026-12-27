@@ -37,6 +37,9 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
 def role_allows(actual: str | None, required: str | None) -> bool:
     if required is None:
         return bool(actual)
@@ -60,9 +63,10 @@ class UserStore:
 
     def authenticate(self, username: str, password: str) -> dict | None:
         user = self.db.get_user(username)
-        if not user or not user.get("active"):
-            return None
-        if not verify_password(user["password_hash"], password):
+        is_active_user = bool(user and user.get("active") and user.get("password_hash"))
+        target_hash = user["password_hash"] if is_active_user else _DUMMY_PASSWORD_HASH
+        ok = verify_password(target_hash, password)
+        if not is_active_user or not ok:
             return None
         return {"username": user["username"], "role": user["role"]}
 

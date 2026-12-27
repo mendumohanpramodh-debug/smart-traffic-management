@@ -69,6 +69,66 @@ def test_user_store_authenticates_and_respects_active_flag(system):
     assert store.authenticate("viewer1", "AnotherPass!123") is not None
 
 
+def test_user_store_authenticate_runs_constant_work_on_all_failure_paths(system, monkeypatch):
+    import core.security as security_mod
+
+    store = UserStore(system.db, bootstrap_user="root", bootstrap_password="ChangeMe!123")
+    active_hash = hash_password("ActivePass!123")
+    inactive_hash = hash_password("InactivePass!123")
+    system.db.create_user("active_user", active_hash, "viewer")
+    system.db.create_user("inactive_user", inactive_hash, "viewer")
+    assert system.db.set_user_active("inactive_user", False) is True
+
+    # Dummy hash must use the same algorithm and iteration count as hash_password.
+    assert security_mod._DUMMY_PASSWORD_HASH.startswith("pbkdf2:sha256:600000$")
+
+    calls: list[tuple[str, str]] = []
+    real_verify = security_mod.verify_password
+
+    def spy_verify(password_hash: str, password: str) -> bool:
+        calls.append((password_hash, password))
+        return real_verify(password_hash, password)
+
+    monkeypatch.setattr(security_mod, "verify_password", spy_verify)
+
+    # 1. Non-existent user
+    assert store.authenticate("missing_user", "AnyPass!123") is None
+    assert calls == [(security_mod._DUMMY_PASSWORD_HASH, "AnyPass!123")]
+
+    # 2. Inactive user (even when supplying the real stored password)
+    calls.clear()
+    assert store.authenticate("inactive_user", "InactivePass!123") is None
+    assert calls == [(security_mod._DUMMY_PASSWORD_HASH, "InactivePass!123")]
+
+    # 3. Active user with wrong password
+    calls.clear()
+    assert store.authenticate("active_user", "WrongPass!123") is None
+    assert calls == [(active_hash, "WrongPass!123")]
+
+    # 4. Active user with valid password still succeeds
+    calls.clear()
+    assert store.authenticate("active_user", "ActivePass!123") == {
+        "username": "active_user",
+        "role": "viewer",
+    }
+    assert calls == [(active_hash, "ActivePass!123")]
+
+
+def test_user_store_authenticate_rejects_missing_or_inactive_even_if_verify_succeeds(
+    system, monkeypatch
+):
+    import core.security as security_mod
+
+    store = UserStore(system.db, bootstrap_user="root", bootstrap_password="ChangeMe!123")
+    system.db.create_user("inactive_user", hash_password("InactivePass!123"), "viewer")
+    assert system.db.set_user_active("inactive_user", False) is True
+
+    monkeypatch.setattr(security_mod, "verify_password", lambda _h, _p: True)
+
+    assert store.authenticate("nonexistent", "anything") is None
+    assert store.authenticate("inactive_user", "InactivePass!123") is None
+
+
 @pytest.mark.parametrize(
     "target",
     [
