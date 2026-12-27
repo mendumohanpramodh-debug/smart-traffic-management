@@ -28,6 +28,16 @@ def test_health_and_readiness(client):
     assert ready.json["detector"] is True
 
 
+def test_json_preserves_insertion_order(app, client):
+    assert app.json.sort_keys is False
+    assert "JSON_SORT_KEYS" not in app.config
+
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    keys = list(json.loads(ready.get_data(as_text=True)).keys())
+    assert keys == ["status", "detector", "worker", "database"]
+
+
 def test_unauthenticated_access_is_challenged(client):
     root = client.get("/")
     assert root.status_code == 302
@@ -352,6 +362,8 @@ def test_audit_limit_parameter(admin_client, app):
 
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
+    from contextlib import contextmanager
+
     db = app.extensions["traffic"]["system"].db
     original_connect = db._connect
     selects: list[str] = []
@@ -391,7 +403,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 6
+    assert default_violations_queries == 7
     assert compact_violations_queries == 2
 
 

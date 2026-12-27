@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
 import time
 import uuid
@@ -10,11 +11,33 @@ from typing import Callable
 TERMINAL = ("done", "error")
 
 
+class JobQueueFullError(RuntimeError):
+    """Raised when active plus queued upload jobs reach the configured cap."""
+
+
 class JobManager:
-    def __init__(self, max_jobs: int = 50):
+    def __init__(self, max_jobs: int = 50, max_workers: int = 1, max_queue_size: int = 4):
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
-        self.max_jobs = max_jobs
+        self.max_jobs = max(1, int(max_jobs))
+        self.max_workers = max(1, int(max_workers))
+        self.max_queue_size = max(0, int(max_queue_size))
+        self.max_in_flight = self.max_workers + self.max_queue_size
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="upload-worker",
+        )
+
+    def _in_flight_locked(self) -> int:
+        return sum(1 for job in self._jobs.values() if job["status"] not in TERMINAL)
+
+    def in_flight(self) -> int:
+        with self._lock:
+            return self._in_flight_locked()
+
+    def is_full(self) -> bool:
+        with self._lock:
+            return self._in_flight_locked() >= self.max_in_flight
 
     def submit(self, name: str, func: Callable[[], dict], meta: dict | None = None) -> str:
         job_id = uuid.uuid4().hex[:12]
@@ -30,6 +53,10 @@ class JobManager:
             "meta": meta or {},
         }
         with self._lock:
+            if self._in_flight_locked() >= self.max_in_flight:
+                raise JobQueueFullError(
+                    f"upload queue full ({self.max_in_flight} active/queued jobs max)"
+                )
             self._jobs[job_id] = job
             self._prune()
 
@@ -50,8 +77,16 @@ class JobManager:
                 with self._lock:
                     job["finished"] = time.time()
 
-        threading.Thread(target=runner, name=f"upload-{job_id}", daemon=True).start()
+        try:
+            self._executor.submit(runner)
+        except Exception:
+            with self._lock:
+                self._jobs.pop(job_id, None)
+            raise
         return job_id
+
+    def shutdown(self, wait: bool = False) -> None:
+        self._executor.shutdown(wait=wait)
 
     def _prune(self) -> None:
         if len(self._jobs) <= self.max_jobs:
