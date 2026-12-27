@@ -12,16 +12,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  sbom:
-    name: Generate SBOMs & Attest Provenance
+  generate-sbom:
+    name: Generate SBOMs
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -73,8 +71,24 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  attest-provenance:
+    name: Attest Build Provenance
+    needs: generate-sbom
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download SBOM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom-artifacts
+          path: .
+
       - name: Attest build provenance
-        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
