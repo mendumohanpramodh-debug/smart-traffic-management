@@ -89,15 +89,53 @@
 
   <article class="panel panel-violations">
     <header class="panel-head">
-      <h2>Recent violations</h2>
-      <span id="violation-count" class="badge">0</span>
+      <div class="panel-title-group">
+        <h2>Recent violations</h2>
+        <span id="violation-count" class="badge">0 matching</span>
+      </div>
     </header>
+    <div class="violations-filters" role="search" aria-label="Filter recent violations">
+      <label class="filter-field" for="violation-type-filter">
+        <span>Type</span>
+        <select id="violation-type-filter" class="filter-select">
+          <option value="">All types</option>
+          <option value="RED_LIGHT">Red light</option>
+          <option value="FOOTPATH">Footpath</option>
+        </select>
+      </label>
+      <label class="filter-field" for="violation-lane-filter">
+        <span>Lane</span>
+        <select id="violation-lane-filter" class="filter-select">
+          <option value="">All lanes</option>
+          {% for lane in lanes %}
+          <option value="{{ lane }}">{{ lane|capitalize }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button id="violation-clear-filters" class="btn btn-small btn-ghost" type="button">Clear</button>
+    </div>
     <div class="table-wrap">
       <table class="data-table">
         <caption class="sr-only">Recent traffic violations</caption>
-        <thead><tr><th scope="col">Time</th><th scope="col">Lane</th><th scope="col">Type</th><th scope="col">Vehicle</th><th scope="col">Confidence</th></tr></thead>
-        <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
+        <thead>
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col">Lane</th>
+            <th scope="col">Type</th>
+            <th scope="col">Vehicle</th>
+            <th scope="col" class="col-num">Confidence</th>
+            <th scope="col" class="col-action">Evidence</th>
+          </tr>
+        </thead>
+        <tbody id="violations-body"><tr><td colspan="6" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
+    </div>
+    <div class="violations-pagination">
+      <span id="violations-range" class="muted small">Showing 0 of 0</span>
+      <div class="pagination-controls">
+        <button id="violations-prev" class="btn btn-small btn-ghost" type="button" disabled>Previous</button>
+        <button id="violations-next" class="btn btn-small" type="button" disabled>Next</button>
+      </div>
     </div>
   </article>
 
@@ -125,5 +163,48 @@
   </article>
   {% endif %}
 </section>
+
+<div id="evidence-drawer-backdrop" class="evidence-backdrop" hidden></div>
+<aside id="evidence-drawer" class="evidence-drawer" role="dialog" aria-modal="true" aria-labelledby="evidence-drawer-title" hidden>
+  <header class="evidence-drawer-head">
+    <h2 id="evidence-drawer-title">Violation evidence</h2>
+    <button id="evidence-drawer-close" class="btn btn-small btn-ghost" type="button">Close</button>
+  </header>
+  <div class="evidence-drawer-body">
+    <div class="evidence-media">
+      <img id="evidence-image" alt="Violation evidence snapshot" hidden>
+      <div id="evidence-unavailable" class="evidence-unavailable" hidden>
+        <strong>Snapshot unavailable</strong>
+        <p class="muted small">The captured evidence photo for this violation is no longer available on disk.</p>
+      </div>
+    </div>
+    <dl class="evidence-meta">
+      <div class="evidence-meta-full">
+        <dt>Time</dt>
+        <dd id="evidence-time">—</dd>
+      </div>
+      <div>
+        <dt>Lane</dt>
+        <dd id="evidence-lane">—</dd>
+      </div>
+      <div>
+        <dt>Type</dt>
+        <dd id="evidence-type">—</dd>
+      </div>
+      <div>
+        <dt>Vehicle</dt>
+        <dd id="evidence-vehicle">—</dd>
+      </div>
+      <div>
+        <dt>Confidence</dt>
+        <dd id="evidence-confidence">—</dd>
+      </div>
+    </dl>
+  </div>
+  <footer class="evidence-drawer-foot">
+    <button id="evidence-prev" class="btn btn-ghost" type="button" disabled>Previous</button>
+    <button id="evidence-next" class="btn btn-primary" type="button" disabled>Next</button>
+  </footer>
+</aside>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}

@@ -140,6 +140,7 @@ h2 { font-size: 1.02rem; }
   box-shadow: var(--shadow); padding: 18px;
 }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.panel-title-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .panel-live { grid-row: span 2; }
 .panel-kpis { grid-column: 2; }
 .panel-signals { grid-column: 2; }
@@ -206,6 +207,79 @@ h2 { font-size: 1.02rem; }
 .data-table tr:last-child td { border-bottom: 0; }
 .data-table .type-RED_LIGHT { color: #fdba74; font-weight: 600; }
 .data-table .type-FOOTPATH { color: #fca5a5; font-weight: 600; }
+.data-table .col-num,
+.data-table .col-action { text-align: right; white-space: nowrap; }
+.data-table .col-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.data-table tr.is-active td { background: rgba(45, 212, 191, .1); }
+.data-table tbody tr:hover td { background: rgba(255, 255, 255, .03); }
+
+.violations-filters {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  padding: 10px 12px; margin-bottom: 12px;
+  background: var(--bg-soft); border: 1px solid rgba(100, 126, 166, .45); border-radius: 10px;
+}
+.filter-field { display: inline-flex; align-items: center; gap: 8px; font-size: .82rem; color: var(--muted); }
+.filter-select {
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 5px 10px; font-size: .84rem; font-family: inherit;
+}
+.violations-pagination {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(100, 126, 166, .45);
+}
+.pagination-controls { display: flex; align-items: center; gap: 8px; }
+.evidence-btn-unavailable { color: var(--muted); border-style: dashed; }
+
+.evidence-backdrop {
+  position: fixed; inset: 0; z-index: 35;
+  background: rgba(5, 10, 19, .58);
+}
+.evidence-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 40;
+  width: 100%; max-width: 420px;
+  display: flex; flex-direction: column;
+  background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+  border-left: 1px solid var(--line);
+  box-shadow: -14px 0 38px rgba(0, 0, 0, .45);
+  transition: transform .2s ease;
+}
+.evidence-backdrop[hidden],
+.evidence-drawer[hidden] { display: none; }
+.evidence-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 20px; border-bottom: 1px solid var(--line);
+}
+.evidence-drawer-body {
+  flex: 1; overflow-y: auto; padding: 20px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.evidence-media {
+  position: relative; width: 100%; aspect-ratio: 16 / 9;
+  border-radius: 10px; overflow: hidden;
+  background: #050a13; border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center;
+}
+.evidence-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.evidence-media img[hidden],
+.evidence-unavailable[hidden] { display: none; }
+.evidence-unavailable { text-align: center; padding: 18px; }
+.evidence-unavailable strong { display: block; margin-bottom: 6px; color: var(--text); font-size: .92rem; }
+.evidence-unavailable p { margin: 0; }
+.evidence-meta {
+  margin: 0; padding: 14px 16px;
+  background: var(--bg-soft); border: 1px solid var(--line); border-radius: 10px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px;
+}
+.evidence-meta-full { grid-column: 1 / -1; }
+.evidence-meta dt { font-size: .74rem; color: var(--muted); margin-bottom: 3px; }
+.evidence-meta dd { margin: 0; font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.evidence-meta dd.type-RED_LIGHT { color: #fdba74; font-weight: 600; }
+.evidence-meta dd.type-FOOTPATH { color: #fca5a5; font-weight: 600; }
+.evidence-drawer-foot {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+  padding: 14px 20px; border-top: 1px solid var(--line); background: var(--bg-soft);
+}
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -286,7 +360,8 @@ h2 { font-size: 1.02rem; }
   }
   .density-fill,
   .btn,
-  .progress-bar {
+  .progress-bar,
+  .evidence-drawer {
     transition: none;
   }
 }

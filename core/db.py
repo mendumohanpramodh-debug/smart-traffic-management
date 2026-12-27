@@ -386,6 +386,47 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_violation(self, violation_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, ts, lane_id, type, vehicle_class, confidence, snapshot "
+                "FROM violations WHERE id = ?",
+                (int(violation_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def query_violations(
+        self,
+        *,
+        violation_type: str | None = None,
+        lane_id: str | None = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict], int]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if violation_type:
+            clauses.append("UPPER(type) = UPPER(?)")
+            params.append(violation_type.strip())
+        if lane_id:
+            clauses.append("LOWER(lane_id) = LOWER(?)")
+            params.append(lane_id.strip())
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        safe_limit = max(1, int(limit))
+        safe_offset = max(0, int(offset))
+        with self._connect() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) FROM violations{where}",
+                tuple(params),
+            ).fetchone()
+            total = int(total_row[0]) if total_row else 0
+            rows = conn.execute(
+                "SELECT id, ts, lane_id, type, vehicle_class, confidence, snapshot "
+                f"FROM violations{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                tuple(params) + (safe_limit, safe_offset),
+            ).fetchall()
+        return [dict(r) for r in rows], total
+
     def recent_signals(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(

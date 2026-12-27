@@ -316,9 +316,110 @@ def test_compact_violations_skips_snapshot_and_db_summary(admin_client, app, mon
     compact_resp = admin_client.get("/api/violations?compact=1")
     assert compact_resp.status_code == 200
     assert compact_resp.headers["Cache-Control"] == "no-store"
-    assert set(compact_resp.json.keys()) == {"recent"}
+    assert set(compact_resp.json.keys()) == {"recent", "total", "limit", "offset"}
+    assert compact_resp.json["total"] == 1
+    assert compact_resp.json["limit"] == 25
+    assert compact_resp.json["offset"] == 0
     assert len(compact_resp.json["recent"]) == 1
     assert compact_resp.json["recent"][0]["type"] == "FOOTPATH"
+    assert "snapshot" not in compact_resp.json["recent"][0]
+    assert compact_resp.json["recent"][0]["snapshot_url"] is None
+
+
+def test_violations_filtering_pagination_and_no_raw_paths(admin_client, app, tmp_path):
+    system = app.extensions["traffic"]["system"]
+    snap_dir = tmp_path / "violations"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    system.violation_detector.snapshot_dir = snap_dir
+
+    valid_img = snap_dir / "violation_valid.jpg"
+    valid_img.write_bytes(b"\xff\xd8\xff\xe0test-jpeg-bytes\xff\xd9")
+
+    for idx in range(30):
+        vtype = "RED_LIGHT" if idx % 2 == 0 else "FOOTPATH"
+        lane = "south" if idx % 3 == 0 else "north"
+        snap_path = str(valid_img) if idx == 29 else str(snap_dir / f"missing_{idx}.jpg")
+        system.db.log_violation(
+            vtype,
+            lane_id=lane,
+            vehicle_class="car",
+            confidence=0.874,
+            snapshot=snap_path,
+        )
+
+    page1 = admin_client.get("/api/violations?limit=10&offset=0")
+    assert page1.status_code == 200
+    assert page1.json["total"] == 30
+    assert page1.json["limit"] == 10
+    assert page1.json["offset"] == 0
+    assert len(page1.json["recent"]) == 10
+    first = page1.json["recent"][0]
+    assert "snapshot" not in first
+    assert first["snapshot_url"] == f"/api/violations/{first['id']}/snapshot"
+    assert page1.json["recent"][1]["snapshot_url"] is None
+
+    filtered = admin_client.get("/api/violations?compact=1&type=FOOTPATH&lane=south&limit=5&offset=0")
+    assert filtered.status_code == 200
+    assert filtered.json["total"] == 5
+    assert len(filtered.json["recent"]) == 5
+    assert all(
+        r["type"] == "FOOTPATH" and r["lane_id"] == "south" and "snapshot" not in r
+        for r in filtered.json["recent"]
+    )
+
+    page2 = admin_client.get("/api/violations?compact=1&limit=25&offset=25")
+    assert page2.status_code == 200
+    assert page2.json["total"] == 30
+    assert len(page2.json["recent"]) == 5
+
+    assert admin_client.get("/api/violations?limit=bad").status_code == 400
+    assert admin_client.get("/api/violations?offset=bad").status_code == 400
+
+
+def test_violation_snapshot_route_auth_serving_and_path_traversal(admin_client, app, tmp_path):
+    system = app.extensions["traffic"]["system"]
+    snap_dir = tmp_path / "violations"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    system.violation_detector.snapshot_dir = snap_dir
+
+    valid_img = snap_dir / "valid.jpg"
+    jpeg_bytes = b"\xff\xd8\xff\xe0fake-jpeg\xff\xd9"
+    valid_img.write_bytes(jpeg_bytes)
+
+    outside_file = tmp_path / "secret.jpg"
+    outside_file.write_bytes(b"secret-outside-data")
+
+    valid_id = system.db.log_violation("RED_LIGHT", lane_id="south", snapshot=str(valid_img))
+    missing_id = system.db.log_violation("RED_LIGHT", lane_id="south", snapshot=str(snap_dir / "gone.jpg"))
+    outside_id = system.db.log_violation("RED_LIGHT", lane_id="south", snapshot=str(outside_file))
+    traversal_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="south", snapshot=str(snap_dir / ".." / "secret.jpg")
+    )
+
+    anon = app.test_client()
+
+    # Unauthenticated request must return 401
+    assert anon.get(f"/api/violations/{valid_id}/snapshot").status_code == 401
+
+    # Valid authenticated session request returns 200 with image/jpeg
+    ok = admin_client.get(f"/api/violations/{valid_id}/snapshot")
+    assert ok.status_code == 200
+    assert ok.mimetype == "image/jpeg"
+    assert ok.data == jpeg_bytes
+
+    # Machine API key authentication is also accepted via @api_auth
+    api_key_ok = anon.get(
+        f"/api/violations/{valid_id}/snapshot",
+        headers={"X-API-Key": "test-api-key"},
+    )
+    assert api_key_ok.status_code == 200
+    assert api_key_ok.mimetype == "image/jpeg"
+
+    # Missing record, purged file, outside path, and path traversal must all return 404
+    assert admin_client.get("/api/violations/999999/snapshot").status_code == 404
+    assert admin_client.get(f"/api/violations/{missing_id}/snapshot").status_code == 404
+    assert admin_client.get(f"/api/violations/{outside_id}/snapshot").status_code == 404
+    assert admin_client.get(f"/api/violations/{traversal_id}/snapshot").status_code == 404
 
 
 def test_audit_limit_parameter(admin_client, app):

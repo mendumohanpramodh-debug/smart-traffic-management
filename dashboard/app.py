@@ -550,11 +550,78 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             }
         )
 
+    def _resolve_violation_snapshot(snapshot_value: str | None) -> Path | None:
+        if not snapshot_value or not isinstance(snapshot_value, str):
+            return None
+        snapshot_dir = Path(system.violation_detector.snapshot_dir).resolve()
+        raw_path = Path(snapshot_value)
+        if raw_path.is_absolute():
+            candidate = raw_path.resolve()
+        else:
+            candidate = project_path(raw_path).resolve()
+            if snapshot_dir not in candidate.parents:
+                candidate = (snapshot_dir / raw_path).resolve()
+        if snapshot_dir not in candidate.parents or not candidate.is_file():
+            return None
+        return candidate
+
+    def _serialize_violation(row: dict) -> dict:
+        item = {k: v for k, v in row.items() if k != "snapshot"}
+        target = _resolve_violation_snapshot(row.get("snapshot"))
+        item["snapshot_url"] = f"/api/violations/{row['id']}/snapshot" if target is not None else None
+        return item
+
+    def _sanitize_current_violations(violations: dict) -> dict:
+        if not isinstance(violations, dict):
+            return {}
+        sanitized = dict(violations)
+        for key in ("red_light_violations", "footpath_violations", "helmet_violations"):
+            entries = sanitized.get(key)
+            if isinstance(entries, list):
+                sanitized[key] = [
+                    {k: v for k, v in entry.items() if k != "snapshot"} if isinstance(entry, dict) else entry
+                    for entry in entries
+                ]
+        return sanitized
+
     @app.route("/api/violations")
     @api_auth
     def api_violations():
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = 25
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return jsonify({"error": "limit must be an integer"}), 400
+            limit = max(1, min(limit, 100))
+
+        raw_offset = request.args.get("offset")
+        if raw_offset is None or raw_offset == "":
+            offset = 0
+        else:
+            try:
+                offset = int(raw_offset)
+            except (TypeError, ValueError):
+                return jsonify({"error": "offset must be an integer"}), 400
+            offset = max(0, offset)
+
+        raw_type = (request.args.get("type") or "").strip()
+        violation_type = None if not raw_type or raw_type.lower() == "all" else raw_type
+        raw_lane = (request.args.get("lane") or "").strip()
+        lane_id = None if not raw_lane or raw_lane.lower() == "all" else raw_lane
+
+        rows, total = system.db.query_violations(
+            violation_type=violation_type,
+            lane_id=lane_id,
+            limit=limit,
+            offset=offset,
+        )
+        recent = [_serialize_violation(row) for row in rows]
+
         if _is_compact():
-            return jsonify({"recent": system.db.recent_violations(25)})
+            return jsonify({"recent": recent, "total": total, "limit": limit, "offset": offset})
         results = system.snapshot()
         violations = results.get("violations", {})
         emergencies = results.get("emergencies", {})
@@ -565,11 +632,25 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "footpath": len(violations.get("footpath_violations", [])),
                 "emergency": 1 if emergencies.get("emergency_vehicles") else 0,
                 "emergency_status": emergencies.get("_status", "active"),
-                "current": violations,
-                "recent": system.db.recent_violations(25),
+                "current": _sanitize_current_violations(violations),
+                "recent": recent,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
                 "totals": system.db.summary(),
             }
         )
+
+    @app.route("/api/violations/<int:violation_id>/snapshot")
+    @api_auth
+    def api_violation_snapshot(violation_id: int):
+        row = system.db.get_violation(violation_id)
+        if not row:
+            abort(404)
+        target = _resolve_violation_snapshot(row.get("snapshot"))
+        if target is None:
+            abort(404)
+        return send_file(target, mimetype="image/jpeg", as_attachment=False)
 
     @app.route("/api/signals")
     @api_auth

@@ -32,6 +32,24 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
+  function dateTime(iso, options) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const fmt = {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    };
+    if (options && options.includeYear) {
+      fmt.year = "numeric";
+    }
+    return d.toLocaleString([], fmt);
+  }
+
   const lastAnnounced = { polite: "", assertive: "" };
   const announceTimers = { polite: null, assertive: null };
 
@@ -82,6 +100,7 @@
     fetchJSON: fetchJSON,
     esc: esc,
     time: time,
+    dateTime: dateTime,
     announce: announce,
     setMeterValue: setMeterValue,
   };
