@@ -106,6 +106,35 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS webhook_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    events TEXT NOT NULL,
+    secret TEXT NOT NULL DEFAULT '',
+    cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    rule_id INTEGER,
+    rule_name TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    status TEXT NOT NULL,
+    http_status INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    duration_ms INTEGER,
+    FOREIGN KEY (rule_id) REFERENCES webhook_rules(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_ts ON webhook_deliveries(ts);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_rule_id ON webhook_deliveries(rule_id);
 """
 
 
@@ -444,6 +473,192 @@ class Database:
             )
             return cur.rowcount
 
+    # -- webhooks & alert deliveries ------------------------------------
+    @staticmethod
+    def _decode_webhook_rule(row: sqlite3.Row) -> dict:
+        item = dict(row)
+        try:
+            events = json.loads(item.get("events") or "[]")
+            if not isinstance(events, list):
+                events = []
+        except (TypeError, ValueError):
+            events = []
+        item["events"] = [str(e) for e in events]
+        item["enabled"] = bool(item.get("enabled", 1))
+        item["cooldown_seconds"] = int(item.get("cooldown_seconds", 60))
+        return item
+
+    def create_webhook_rule(
+        self,
+        name: str,
+        url: str,
+        events: list[str],
+        *,
+        secret: str = "",
+        cooldown_seconds: int = 60,
+        enabled: bool = True,
+    ) -> dict:
+        now = utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO webhook_rules (name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    name,
+                    url,
+                    json.dumps(list(events)),
+                    secret or "",
+                    max(0, int(cooldown_seconds)),
+                    1 if enabled else 0,
+                    now,
+                    now,
+                ),
+            )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into webhook_rules did not return a rowid")
+            rule_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (rule_id,),
+            ).fetchone()
+        return self._decode_webhook_rule(row)
+
+    def get_webhook_rule(self, rule_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (int(rule_id),),
+            ).fetchone()
+        return self._decode_webhook_rule(row) if row else None
+
+    def list_webhook_rules(self, *, enabled_only: bool = False) -> list[dict]:
+        sql = (
+            "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+            "FROM webhook_rules"
+        )
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY id DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [self._decode_webhook_rule(r) for r in rows]
+
+    def update_webhook_rule(
+        self,
+        rule_id: int,
+        *,
+        name: str | None = None,
+        url: str | None = None,
+        events: list[str] | None = None,
+        secret: str | None = None,
+        cooldown_seconds: int | None = None,
+        enabled: bool | None = None,
+    ) -> dict | None:
+        updates: list[str] = []
+        params: list[Any] = []
+        if name is not None:
+            updates.append("name = ?")
+            params.append(name)
+        if url is not None:
+            updates.append("url = ?")
+            params.append(url)
+        if events is not None:
+            updates.append("events = ?")
+            params.append(json.dumps(list(events)))
+        if secret is not None:
+            updates.append("secret = ?")
+            params.append(secret)
+        if cooldown_seconds is not None:
+            updates.append("cooldown_seconds = ?")
+            params.append(max(0, int(cooldown_seconds)))
+        if enabled is not None:
+            updates.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        if not updates:
+            return self.get_webhook_rule(rule_id)
+
+        updates.append("updated_at = ?")
+        params.append(utc_now())
+        params.append(int(rule_id))
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE webhook_rules SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (int(rule_id),),
+            ).fetchone()
+        return self._decode_webhook_rule(row) if row else None
+
+    def delete_webhook_rule(self, rule_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM webhook_rules WHERE id = ?", (int(rule_id),)
+            )
+            return cur.rowcount > 0
+
+    def log_webhook_delivery(
+        self,
+        rule_id: int | None,
+        rule_name: str,
+        event_type: str,
+        target_url: str,
+        status: str,
+        *,
+        http_status: int | None = None,
+        attempts: int = 1,
+        error: str = "",
+        duration_ms: int | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO webhook_deliveries "
+                "(ts, rule_id, rule_name, event_type, target_url, status, http_status, attempts, error, duration_ms) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    utc_now(),
+                    int(rule_id) if rule_id is not None else None,
+                    rule_name,
+                    event_type,
+                    target_url,
+                    status,
+                    int(http_status) if http_status is not None else None,
+                    max(1, int(attempts)),
+                    (error or "")[:500] or None,
+                    int(duration_ms) if duration_ms is not None else None,
+                ),
+            )
+            if cur.lastrowid is None:
+                raise RuntimeError(
+                    "INSERT into webhook_deliveries did not return a rowid"
+                )
+            return int(cur.lastrowid)
+
+    def recent_webhook_deliveries(
+        self, limit: int = 50, *, rule_id: int | None = None
+    ) -> list[dict]:
+        sql = (
+            "SELECT id, ts, rule_id, rule_name, event_type, target_url, status, "
+            "http_status, attempts, error, duration_ms "
+            "FROM webhook_deliveries"
+        )
+        params: list[Any] = []
+        if rule_id is not None:
+            sql += " WHERE rule_id = ?"
+            params.append(int(rule_id))
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
     # -- reads ----------------------------------------------------------
     def get_violation(self, violation_id: int) -> dict | None:
         with self._connect() as conn:
@@ -514,6 +729,8 @@ class Database:
                 f"SELECT COUNT(*) FROM violations{where}", params
             ).fetchone()
             total = int(total_row[0]) if total_row else 0
+            if total == 0 or (limit is not None and max(0, int(offset)) >= total):
+                return [], total
             rows = conn.execute(select_sql, select_params).fetchall()
         return [dict(r) for r in rows], total
 
@@ -699,6 +916,7 @@ class Database:
                 "lane_metrics",
                 "audit_log",
                 "uploads",
+                "webhook_deliveries",
             ):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
