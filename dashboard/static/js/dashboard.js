@@ -26,6 +26,41 @@
     density: document.getElementById("density-bars"),
     violationsBody: document.getElementById("violations-body"),
     violationCount: document.getElementById("violation-count"),
+    filterStatus: document.getElementById("filter-status"),
+    filterLane: document.getElementById("filter-lane"),
+    filterType: document.getElementById("filter-type"),
+    filterConfidence: document.getElementById("filter-confidence"),
+    filterFrom: document.getElementById("filter-from"),
+    filterTo: document.getElementById("filter-to"),
+    filterReset: document.getElementById("filter-reset"),
+    exportCsv: document.getElementById("export-csv"),
+    exportJson: document.getElementById("export-json"),
+    bulkBar: document.getElementById("bulk-review-bar"),
+    bulkCount: document.getElementById("bulk-selected-count"),
+    bulkNotes: document.getElementById("bulk-notes"),
+    bulkConfirm: document.getElementById("bulk-confirm"),
+    bulkFalsePositive: document.getElementById("bulk-false-positive"),
+    selectAll: document.getElementById("violations-select-all"),
+    pageInfo: document.getElementById("violations-page-info"),
+    prevPage: document.getElementById("violations-prev"),
+    nextPage: document.getElementById("violations-next"),
+    reviewDrawer: document.getElementById("review-drawer"),
+    reviewTitle: document.getElementById("review-drawer-title"),
+    reviewClose: document.getElementById("review-close"),
+    reviewSnapImg: document.getElementById("review-snapshot-img"),
+    reviewSnapEmpty: document.getElementById("review-snapshot-empty"),
+    reviewMetaId: document.getElementById("review-meta-id"),
+    reviewMetaStatus: document.getElementById("review-meta-status"),
+    reviewMetaTime: document.getElementById("review-meta-time"),
+    reviewMetaLane: document.getElementById("review-meta-lane"),
+    reviewMetaType: document.getElementById("review-meta-type"),
+    reviewMetaVehicle: document.getElementById("review-meta-vehicle"),
+    reviewMetaConfidence: document.getElementById("review-meta-confidence"),
+    reviewMetaReviewer: document.getElementById("review-meta-reviewer"),
+    reviewNotes: document.getElementById("review-notes"),
+    reviewConfirm: document.getElementById("review-confirm"),
+    reviewFalsePositive: document.getElementById("review-false-positive"),
+    reviewPending: document.getElementById("review-pending"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
     auditBody: document.getElementById("audit-body"),
@@ -44,11 +79,120 @@
   let prevEmergency = null;
   let prevEmergencyLane = null;
 
+  const PAGE_SIZE = 25;
+  let pageOffset = 0;
+  let lastViolationsTotal = null;
+  let currentViolations = [];
+  const selectedIds = new Set();
+  let activeViolationId = null;
+  let drawerReturnFocus = null;
+
   function rowsKey(items) {
     if (!items || !items.length) return "0";
     return items.length + ":" + items.map(function (item) {
-      return item && item.id != null ? item.id : (item && item.ts ? item.ts : "");
+      if (!item) return "";
+      const base = item.id != null ? String(item.id) : (item.ts ? String(item.ts) : "");
+      if (item.status != null) {
+        return base + ":" + item.status + ":" + (item.reviewed_at || "") + ":" + (item.notes || "");
+      }
+      return base;
     }).join(",");
+  }
+
+  function formatDateTime(iso) {
+    return T.dateTime ? T.dateTime(iso) : T.time(iso);
+  }
+
+  function formatStatusLabel(status) {
+    if (status === "false_positive") return "false positive";
+    return status || "pending";
+  }
+
+  function getActiveFilters() {
+    return {
+      status: el.filterStatus ? el.filterStatus.value.trim() : "",
+      lane: el.filterLane ? el.filterLane.value.trim() : "",
+      type: el.filterType ? el.filterType.value.trim() : "",
+      min_confidence: el.filterConfidence ? el.filterConfidence.value.trim() : "",
+      from: el.filterFrom ? el.filterFrom.value.trim() : "",
+      to: el.filterTo ? el.filterTo.value.trim() : "",
+    };
+  }
+
+  function buildFilterParams(filters, includePagination) {
+    const parts = [];
+    ["status", "lane", "type", "min_confidence", "from", "to"].forEach(function (k) {
+      if (filters[k]) {
+        parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(filters[k]));
+      }
+    });
+    if (includePagination) {
+      parts.push("limit=" + PAGE_SIZE);
+      parts.push("offset=" + pageOffset);
+    }
+    return parts.join("&");
+  }
+
+  function buildViolationsUrl() {
+    const filters = getActiveFilters();
+    const hasFilters = Boolean(
+      filters.status || filters.lane || filters.type || filters.min_confidence || filters.from || filters.to
+    );
+    if (!hasFilters && pageOffset === 0) {
+      return "/api/violations?compact=1";
+    }
+    return "/api/violations?compact=1&" + buildFilterParams(filters, true);
+  }
+
+  function syncExportLinks() {
+    const qs = buildFilterParams(getActiveFilters(), false);
+    if (el.exportCsv) {
+      el.exportCsv.href = "/api/violations/export.csv" + (qs ? "?" + qs : "");
+    }
+    if (el.exportJson) {
+      el.exportJson.href = "/api/violations/export.json" + (qs ? "?" + qs : "");
+    }
+  }
+
+  function updateBulkBar() {
+    if (!canOperate || !el.bulkBar) return;
+    const count = selectedIds.size;
+    el.bulkBar.classList.toggle("hidden", count === 0);
+    if (el.bulkCount) {
+      el.bulkCount.textContent = count + (count === 1 ? " selected" : " selected");
+    }
+    if (el.selectAll) {
+      const visibleIds = currentViolations.map(function (v) { return v.id; });
+      const allSelected = visibleIds.length > 0 && visibleIds.every(function (id) { return selectedIds.has(id); });
+      el.selectAll.checked = allSelected;
+      el.selectAll.indeterminate = count > 0 && !allSelected;
+    }
+  }
+
+  function updatePagination(listLength, total) {
+    const start = listLength ? pageOffset + 1 : 0;
+    const end = pageOffset + listLength;
+    if (el.pageInfo) {
+      if (total != null) {
+        el.pageInfo.textContent = listLength
+          ? ("Showing " + start + "–" + end + " of " + total)
+          : ("Showing 0 of " + total);
+      } else {
+        el.pageInfo.textContent = listLength
+          ? ("Showing " + start + "–" + end)
+          : "Showing 0 violations";
+      }
+    }
+    if (el.prevPage) {
+      el.prevPage.disabled = pageOffset <= 0;
+    }
+    if (el.nextPage) {
+      if (total != null) {
+        el.nextPage.disabled = (pageOffset + listLength) >= total;
+      } else {
+        el.nextPage.disabled = listLength < PAGE_SIZE;
+      }
+    }
   }
 
   function buildSignals() {
@@ -160,27 +304,175 @@
     });
   }
 
-  function renderViolations(items) {
+  function renderViolations(items, total) {
     if (!el.violationsBody) return;
     const list = items || [];
-    const key = rowsKey(list);
-    if (key === lastViolationsKey) return;
-    lastViolationsKey = key;
-    if (!list.length) {
-      el.violationsBody.innerHTML = '<tr><td colspan="5" class="muted">No violations recorded yet.</td></tr>';
-      if (el.violationCount) el.violationCount.textContent = "0";
+    currentViolations = list;
+    lastViolationsTotal = total != null ? total : null;
+
+    // Prune selections no longer on the current page.
+    const visibleSet = new Set(list.map(function (v) { return v.id; }));
+    Array.from(selectedIds).forEach(function (id) {
+      if (!visibleSet.has(id)) selectedIds.delete(id);
+    });
+
+    const key = rowsKey(list) + "|t=" + (total != null ? total : "") + "|o=" + pageOffset;
+    if (key === lastViolationsKey) {
+      updateBulkBar();
       return;
     }
-    if (el.violationCount) el.violationCount.textContent = String(list.length);
+    lastViolationsKey = key;
+
+    const colSpan = canOperate ? 9 : 8;
+    if (!list.length) {
+      el.violationsBody.innerHTML = '<tr><td colspan="' + colSpan + '" class="muted">No violations matching the active filters.</td></tr>';
+      if (el.violationCount) el.violationCount.textContent = total != null ? String(total) : "0";
+      updatePagination(0, total);
+      updateBulkBar();
+      return;
+    }
+    if (el.violationCount) {
+      el.violationCount.textContent = total != null ? String(total) : String(list.length);
+    }
     el.violationsBody.innerHTML = list.map(function (v) {
-      return '<tr>' +
-        '<td>' + T.esc(T.time(v.ts)) + '</td>' +
+      const status = v.status || "pending";
+      const snapUrl = v.snapshot_url || (v.snapshot ? ("/api/violations/" + v.id + "/snapshot") : "");
+      const checkedAttr = selectedIds.has(v.id) ? " checked" : "";
+      const checkCell = canOperate
+        ? '<td class="col-check"><input type="checkbox" class="violation-check" data-id="' + T.esc(v.id) + '" aria-label="Select violation ' + T.esc(v.id) + '"' + checkedAttr + '></td>'
+        : "";
+      const thumbCell = snapUrl
+        ? '<td><button type="button" class="snap-thumb-btn open-review" data-id="' + T.esc(v.id) + '" aria-label="View snapshot for violation ' + T.esc(v.id) + '"><img class="snap-thumb-img" src="' + T.esc(snapUrl) + '" alt="Violation ' + T.esc(v.id) + ' snapshot" loading="lazy"></button></td>'
+        : '<td><span class="muted small">—</span></td>';
+      return '<tr class="violation-row" data-id="' + T.esc(v.id) + '">' +
+        checkCell +
+        thumbCell +
+        '<td>' + T.esc(formatDateTime(v.ts)) + '</td>' +
         '<td>' + T.esc(v.lane_id || "—") + '</td>' +
         '<td class="type-' + T.esc(v.type) + '">' + T.esc(v.type) + '</td>' +
         '<td>' + T.esc(v.vehicle_class || "—") + '</td>' +
         '<td>' + (v.confidence != null ? Number(v.confidence).toFixed(2) : "—") + '</td>' +
+        '<td><span class="status-badge status-' + T.esc(status) + '">' + T.esc(formatStatusLabel(status)) + '</span></td>' +
+        '<td><button type="button" class="btn btn-small btn-ghost open-review" data-id="' + T.esc(v.id) + '">' + (canOperate ? "Review" : "View") + '</button></td>' +
         '</tr>';
     }).join("");
+    updatePagination(list.length, total);
+    updateBulkBar();
+
+    // Keep open drawer synchronized if the active violation changed.
+    if (activeViolationId != null) {
+      const updated = list.find(function (v) { return v.id === activeViolationId; });
+      if (updated) populateReviewDrawer(updated);
+    }
+  }
+
+  function populateReviewDrawer(v) {
+    if (!el.reviewDrawer || !v) return;
+    const status = v.status || "pending";
+    if (el.reviewTitle) el.reviewTitle.textContent = "Violation #" + v.id;
+    if (el.reviewMetaId) el.reviewMetaId.textContent = "#" + v.id;
+    if (el.reviewMetaStatus) {
+      el.reviewMetaStatus.innerHTML = '<span class="status-badge status-' + T.esc(status) + '">' + T.esc(formatStatusLabel(status)) + '</span>';
+    }
+    if (el.reviewMetaTime) el.reviewMetaTime.textContent = formatDateTime(v.ts);
+    if (el.reviewMetaLane) el.reviewMetaLane.textContent = v.lane_id || "—";
+    if (el.reviewMetaType) el.reviewMetaType.textContent = v.type || "—";
+    if (el.reviewMetaVehicle) el.reviewMetaVehicle.textContent = v.vehicle_class || "—";
+    if (el.reviewMetaConfidence) {
+      el.reviewMetaConfidence.textContent = v.confidence != null ? Number(v.confidence).toFixed(2) : "—";
+    }
+    if (el.reviewMetaReviewer) {
+      el.reviewMetaReviewer.textContent = v.reviewed_by
+        ? (v.reviewed_by + (v.reviewed_at ? (" · " + formatDateTime(v.reviewed_at)) : ""))
+        : "Not reviewed";
+    }
+    if (el.reviewNotes) {
+      el.reviewNotes.value = v.notes || "";
+    }
+    const snapUrl = v.snapshot_url || (v.snapshot ? ("/api/violations/" + v.id + "/snapshot") : "");
+    if (el.reviewSnapImg && el.reviewSnapEmpty) {
+      if (snapUrl) {
+        el.reviewSnapImg.alt = "Violation " + v.id + " evidence snapshot";
+        el.reviewSnapImg.src = snapUrl;
+        el.reviewSnapImg.classList.remove("hidden");
+        el.reviewSnapEmpty.classList.add("hidden");
+      } else {
+        el.reviewSnapImg.removeAttribute("src");
+        el.reviewSnapImg.classList.add("hidden");
+        el.reviewSnapEmpty.textContent = "No snapshot image available for this violation.";
+        el.reviewSnapEmpty.classList.remove("hidden");
+      }
+    }
+  }
+
+  function openReviewDrawer(violationId, triggerEl) {
+    if (!el.reviewDrawer) return;
+    const item = currentViolations.find(function (v) { return v.id === Number(violationId); });
+    if (!item) return;
+    activeViolationId = item.id;
+    drawerReturnFocus = triggerEl || document.activeElement || null;
+    populateReviewDrawer(item);
+    el.reviewDrawer.classList.remove("hidden");
+    if (el.reviewClose && typeof el.reviewClose.focus === "function") {
+      el.reviewClose.focus();
+    }
+    T.announce("Opened review drawer for violation " + item.id + ".", "polite", { force: true });
+  }
+
+  function closeReviewDrawer() {
+    if (!el.reviewDrawer || el.reviewDrawer.classList.contains("hidden")) return;
+    el.reviewDrawer.classList.add("hidden");
+    activeViolationId = null;
+    const target = drawerReturnFocus;
+    drawerReturnFocus = null;
+    if (target && typeof target.focus === "function") {
+      target.focus();
+    }
+    T.announce("Closed review drawer.", "polite", { force: true });
+  }
+
+  async function submitSingleReview(nextStatus) {
+    if (!canOperate || activeViolationId == null) return;
+    const notes = el.reviewNotes ? el.reviewNotes.value : "";
+    try {
+      const resp = await T.fetchJSON("/api/violations/" + activeViolationId + "/review", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus, notes: notes }),
+      });
+      if (resp && resp.violation) {
+        populateReviewDrawer(resp.violation);
+      }
+      T.announce("Violation #" + activeViolationId + " marked " + formatStatusLabel(nextStatus) + ".", "polite", { force: true });
+      lastViolationsKey = null;
+      await violationsPoller.trigger();
+      if (auditPoller) await auditPoller.trigger();
+    } catch (err) {
+      T.announce("Review update failed: " + err.message, "assertive", { force: true });
+    }
+  }
+
+  async function submitBulkReview(nextStatus) {
+    if (!canOperate || selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const notes = el.bulkNotes ? el.bulkNotes.value : "";
+    try {
+      const resp = await T.fetchJSON("/api/violations/bulk-review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids, status: nextStatus, notes: notes }),
+      });
+      selectedIds.clear();
+      if (el.bulkNotes) el.bulkNotes.value = "";
+      updateBulkBar();
+      const updated = (resp && resp.updated) || ids.length;
+      T.announce(updated + " violations marked " + formatStatusLabel(nextStatus) + ".", "polite", { force: true });
+      lastViolationsKey = null;
+      await violationsPoller.trigger();
+      if (auditPoller) await auditPoller.trigger();
+    } catch (err) {
+      T.announce("Bulk review failed: " + err.message, "assertive", { force: true });
+    }
   }
 
   async function override(lane) {
@@ -255,8 +547,8 @@
 
   async function refreshViolations() {
     try {
-      const data = await T.fetchJSON("/api/violations?compact=1");
-      renderViolations(data.recent || []);
+      const data = await T.fetchJSON(buildViolationsUrl());
+      renderViolations(data.recent || [], data.total != null ? data.total : null);
     } catch (err) { /* handled by refresh */ }
   }
 
@@ -282,14 +574,14 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") clearTimeout(timerId);
         timerId = null;
       }
     }
 
     function schedule() {
       clearTimer();
-      if (document.hidden || isPaused) return;
+      if (document.hidden || isPaused || typeof setTimeout !== "function") return;
       timerId = setTimeout(tick, intervalMs);
     }
 
@@ -342,9 +634,147 @@
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
   const pollers = [statsPoller, violationsPoller];
+  let auditPoller = null;
   if (el.auditBody) {
-    pollers.push(createPoller(refreshAudit, 5000));
+    auditPoller = createPoller(refreshAudit, 5000);
+    pollers.push(auditPoller);
   }
+
+  function handleFilterChange() {
+    pageOffset = 0;
+    lastViolationsKey = null;
+    syncExportLinks();
+    violationsPoller.trigger();
+  }
+
+  [el.filterStatus, el.filterLane, el.filterType, el.filterConfidence, el.filterFrom, el.filterTo].forEach(function (input) {
+    if (input) input.addEventListener("change", handleFilterChange);
+  });
+  if (el.filterReset) {
+    el.filterReset.addEventListener("click", function () {
+      if (el.filterStatus) el.filterStatus.value = "";
+      if (el.filterLane) el.filterLane.value = "";
+      if (el.filterType) el.filterType.value = "";
+      if (el.filterConfidence) el.filterConfidence.value = "";
+      if (el.filterFrom) el.filterFrom.value = "";
+      if (el.filterTo) el.filterTo.value = "";
+      handleFilterChange();
+    });
+  }
+  if (el.prevPage) {
+    el.prevPage.addEventListener("click", function () {
+      if (pageOffset > 0) {
+        pageOffset = Math.max(0, pageOffset - PAGE_SIZE);
+        lastViolationsKey = null;
+        violationsPoller.trigger();
+      }
+    });
+  }
+  if (el.nextPage) {
+    el.nextPage.addEventListener("click", function () {
+      if (lastViolationsTotal == null || (pageOffset + PAGE_SIZE) < lastViolationsTotal) {
+        pageOffset += PAGE_SIZE;
+        lastViolationsKey = null;
+        violationsPoller.trigger();
+      }
+    });
+  }
+  if (el.selectAll && canOperate) {
+    el.selectAll.addEventListener("change", function () {
+      const checked = Boolean(el.selectAll.checked);
+      currentViolations.forEach(function (v) {
+        if (checked) selectedIds.add(v.id);
+        else selectedIds.delete(v.id);
+      });
+      if (el.violationsBody) {
+        el.violationsBody.querySelectorAll(".violation-check").forEach(function (cb) {
+          cb.checked = checked;
+        });
+      }
+      updateBulkBar();
+    });
+  }
+  if (el.bulkConfirm && canOperate) {
+    el.bulkConfirm.addEventListener("click", function () { submitBulkReview("confirmed"); });
+  }
+  if (el.bulkFalsePositive && canOperate) {
+    el.bulkFalsePositive.addEventListener("click", function () { submitBulkReview("false_positive"); });
+  }
+  if (el.violationsBody) {
+    el.violationsBody.addEventListener("change", function (event) {
+      const target = event.target;
+      if (target && target.classList && target.classList.contains("violation-check")) {
+        const id = Number(target.dataset.id);
+        if (target.checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+        updateBulkBar();
+      }
+    });
+    el.violationsBody.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.closest && target.closest(".violation-check")) return;
+      const btn = target.closest ? target.closest(".open-review") : null;
+      if (btn) {
+        openReviewDrawer(btn.dataset.id, btn);
+        return;
+      }
+      const row = target.closest ? target.closest(".violation-row") : null;
+      if (row) {
+        openReviewDrawer(row.dataset.id, row.querySelector(".open-review") || row);
+      }
+    });
+  }
+  if (el.reviewSnapImg && el.reviewSnapEmpty) {
+    el.reviewSnapImg.addEventListener("error", function () {
+      el.reviewSnapImg.classList.add("hidden");
+      el.reviewSnapEmpty.textContent = "Snapshot image could not be loaded.";
+      el.reviewSnapEmpty.classList.remove("hidden");
+    });
+  }
+  if (el.reviewClose) {
+    el.reviewClose.addEventListener("click", closeReviewDrawer);
+  }
+  if (el.reviewDrawer) {
+    el.reviewDrawer.addEventListener("click", function (event) {
+      if (event.target === el.reviewDrawer) closeReviewDrawer();
+    });
+  }
+  if (el.reviewConfirm && canOperate) {
+    el.reviewConfirm.addEventListener("click", function () { submitSingleReview("confirmed"); });
+  }
+  if (el.reviewFalsePositive && canOperate) {
+    el.reviewFalsePositive.addEventListener("click", function () { submitSingleReview("false_positive"); });
+  }
+  if (el.reviewPending && canOperate) {
+    el.reviewPending.addEventListener("click", function () { submitSingleReview("pending"); });
+  }
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", function (event) {
+      if (!el.reviewDrawer || el.reviewDrawer.classList.contains("hidden")) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeReviewDrawer();
+        return;
+      }
+      if (event.key === "Tab" && typeof el.reviewDrawer.querySelectorAll === "function") {
+        const focusables = Array.from(
+          el.reviewDrawer.querySelectorAll('button:not([disabled]), textarea:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')
+        );
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+  syncExportLinks();
 
   function setPaused(paused) {
     isPaused = Boolean(paused);
@@ -393,13 +823,15 @@
     });
   }
 
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
+      }
+    });
+  }
 
   pollers.forEach(function (p) { p.start(); });
 })();
