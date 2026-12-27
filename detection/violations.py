@@ -11,6 +11,8 @@ from pathlib import Path
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
+from core.config import active_stoplines, parse_stopline_config, stopline_y_to_pixels
+
 logger = logging.getLogger("traffic.violations")
 
 
@@ -45,30 +47,39 @@ class ViolationDetector:
 
     def reload_zones(self, config: dict) -> None:
         """Refresh stop line and footpath region settings and clear polygon caches."""
-        stopline = config.get("stopline", {}) or {}
-        stopline_by_lane = {
-            str(lane): float(value) for lane, value in (stopline.get("y_by_lane") or {}).items()
-        }
+        stopline_enabled, stopline_y, stopline_lane, stopline_by_lane = parse_stopline_config(
+            config, default_y=0.72
+        )
         with self._lock:
             self.config = config
-            self.stopline_enabled = bool(stopline.get("enabled", True))
-            self.stopline_y = float(stopline.get("y", 0.72))
-            self.stopline_lane = stopline.get("lane", "south")
+            self.stopline_enabled = stopline_enabled
+            self.stopline_y = stopline_y
+            self.stopline_lane = stopline_lane
             self.stopline_by_lane = stopline_by_lane
             self._poly_cache.clear()
 
     def _to_pixels(self, value: float, height: int) -> float:
-        return value * height if 0 <= value <= 1 else value
+        return stopline_y_to_pixels(value, height)
 
     def _line_y(self, height: int, lane: str | None = None) -> float:
         with self._lock:
             value = self.stopline_by_lane.get(lane, self.stopline_y) if lane else self.stopline_y
         return self._to_pixels(value, height)
 
+    def _prune_expired(self, now: float) -> None:
+        while self._last_seen:
+            oldest_key, oldest_ts = next(iter(self._last_seen.items()))
+            if now - oldest_ts < self.cooldown:
+                break
+            del self._last_seen[oldest_key]
+
     def _cooldown_ok(self, key: str, now: float) -> bool:
-        last = self._last_seen.get(key, 0.0)
-        if now - last < self.cooldown:
+        self._prune_expired(now)
+        last = self._last_seen.get(key)
+        if last is not None and now - last < self.cooldown:
             return False
+        if key in self._last_seen:
+            del self._last_seen[key]
         self._last_seen[key] = now
         return True
 
@@ -96,6 +107,8 @@ class ViolationDetector:
         now: float | None = None,
     ) -> dict:
         now = time.monotonic() if now is None else now
+        if self._last_seen:
+            self._prune_expired(now)
         height, width = frame.shape[:2]
         signal_states = signal_states or {}
         red_light: list[dict] = []
@@ -202,7 +215,7 @@ class ViolationDetector:
         height, width = frame.shape[:2]
         with self._lock:
             stopline_enabled = self.stopline_enabled
-            lines = dict(self.stopline_by_lane) if self.stopline_by_lane else {self.stopline_lane: self.stopline_y}
+            lines = active_stoplines(self.stopline_by_lane, self.stopline_lane, self.stopline_y)
             footpaths = dict(self.config.get("footpath_regions", {}) or {})
 
         if self.footpath_enabled and footpaths:
@@ -229,7 +242,7 @@ class ViolationDetector:
                     cv2.putText(frame, f"FOOTPATH {name.upper()}", (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 100, 255), 1, cv2.LINE_AA)
 
         if stopline_enabled:
-            for lane, _ in lines.items():
+            for lane in lines:
                 y = int(self._line_y(height, lane))
                 cv2.line(frame, (0, y), (width, y), (0, 200, 255), 2)
                 cv2.putText(
