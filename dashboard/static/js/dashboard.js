@@ -75,12 +75,66 @@
     overrideCancel: document.getElementById("override-cancel"),
     overrideClose: document.getElementById("override-dialog-close"),
     auditBody: document.getElementById("audit-body"),
+    toggleBrowserAlerts: document.getElementById("toggle-browser-alerts"),
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
     liveFeed: document.getElementById("live-feed"),
+    alertsPanel: document.getElementById("alerts"),
+    webhookForm: document.getElementById("webhook-rule-form"),
+    webhookName: document.getElementById("webhook-name"),
+    webhookUrl: document.getElementById("webhook-url"),
+    webhookCooldown: document.getElementById("webhook-cooldown"),
+    webhookSecret: document.getElementById("webhook-secret"),
+    webhookFeedback: document.getElementById("webhook-form-feedback"),
+    webhookRulesList: document.getElementById("webhook-rules-list"),
+    webhookDeliveriesBody: document.getElementById("webhook-deliveries-body"),
   };
 
   let isPaused = false;
+  let browserAlertsEnabled = false;
+
+  const EVENT_LABELS = {
+    emergency_preemption: "Emergency preemption",
+    red_light_violation: "Red light violation",
+    footpath_violation: "Footpath violation",
+    manual_override: "Manual override",
+    camera_disconnect: "Camera disconnect",
+    test: "Test alert",
+  };
+
+  function readStoredBrowserAlerts() {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem("traffic_browser_alerts") === "1";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function writeStoredBrowserAlerts(enabled) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("traffic_browser_alerts", enabled ? "1" : "0");
+      }
+    } catch (err) { /* ignore storage restrictions */ }
+  }
+
+  function syncBrowserAlertsButton() {
+    if (!el.toggleBrowserAlerts) return;
+    el.toggleBrowserAlerts.setAttribute("aria-pressed", browserAlertsEnabled ? "true" : "false");
+    el.toggleBrowserAlerts.textContent = browserAlertsEnabled ? "Browser alerts: On" : "Browser alerts: Off";
+  }
+
+  function sendBrowserNotification(title, body) {
+    if (!browserAlertsEnabled) return;
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(title, { body: body });
+      }
+    } catch (err) { /* ignore browser notification failures */ }
+  }
+
+  browserAlertsEnabled = readStoredBrowserAlerts();
+  syncBrowserAlertsButton();
 
   const cards = {};
   const densityRows = {};
@@ -296,12 +350,11 @@
     const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
       if (isEmergency) {
-        T.announce(
-          emergencyLane
-            ? ("Emergency priority active. Lane " + emergencyLane + " has priority.")
-            : "Emergency priority active.",
-          "assertive"
-        );
+        const msg = emergencyLane
+          ? ("Emergency priority active. Lane " + emergencyLane + " has priority.")
+          : "Emergency priority active.";
+        T.announce(msg, "assertive");
+        sendBrowserNotification("Smart Traffic — Emergency Priority", msg);
       } else if (prevEmergency === true) {
         T.announce("Emergency priority cleared.", "polite");
       }
@@ -586,6 +639,7 @@
       if (nextConnectionState !== prevConnectionState) {
         if (nextConnectionState === "worker stopped") {
           T.announce("Live telemetry stopped: worker stopped.", "assertive");
+          sendBrowserNotification("Smart Traffic — Stream Stopped", "Live video worker stopped.");
         } else if (prevConnectionState !== null) {
           T.announce("Live traffic telemetry restored.", "polite");
         }
@@ -619,6 +673,7 @@
       if (prevConnectionState !== "connection lost") {
         prevConnectionState = "connection lost";
         T.announce("Connection to live traffic API lost.", "assertive");
+        sendBrowserNotification("Smart Traffic — Connection Lost", "Lost connection to live traffic API.");
       }
     }
   }
@@ -642,6 +697,100 @@
         return '<tr><td>' + T.esc(T.time(a.ts)) + '</td><td>' + T.esc(a.username || "—") + '</td>' +
           '<td>' + T.esc(a.action) + '</td><td>' + T.esc(a.detail || "") + '</td><td>' + T.esc(a.ip || "") + '</td></tr>';
       }).join("") : '<tr><td colspan="5" class="muted">No audit entries.</td></tr>';
+    } catch (err) { /* admin only */ }
+  }
+
+  let lastDeliveriesKey = null;
+
+  function showWebhookFeedback(message, isError) {
+    if (!el.webhookFeedback) return;
+    el.webhookFeedback.textContent = message;
+    el.webhookFeedback.className = "webhook-feedback " + (isError ? "is-error" : "is-success");
+  }
+
+  function formatEventLabel(eventType) {
+    return EVENT_LABELS[eventType] || eventType || "—";
+  }
+
+  function renderWebhookRules(rules) {
+    if (!el.webhookRulesList) return;
+    const list = rules || [];
+    if (!list.length) {
+      el.webhookRulesList.innerHTML = '<p class="muted small">No webhook rules configured yet.</p>';
+      return;
+    }
+    el.webhookRulesList.innerHTML = list.map(function (rule) {
+      const eventNames = (rule.events || []).map(formatEventLabel).join(", ") || "None";
+      const checked = rule.enabled ? "true" : "false";
+      const signedTag = rule.has_secret ? " · Signed" : "";
+      return '<div class="rule-card" data-rule-id="' + T.esc(rule.id) + '">' +
+        '<div class="rule-card-main">' +
+          '<div class="rule-card-head">' +
+            '<span class="rule-card-name">' + T.esc(rule.name) + '</span>' +
+            '<button type="button" class="rule-switch" role="switch" aria-checked="' + checked + '" ' +
+              'aria-label="Enable ' + T.esc(rule.name) + '" data-rule-id="' + T.esc(rule.id) + '">' +
+              '<span class="rule-switch-knob" aria-hidden="true"></span>' +
+            '</button>' +
+          '</div>' +
+          '<div class="rule-card-meta">Events: <strong>' + T.esc(eventNames) + '</strong> · Cooldown <strong>' +
+            T.esc(rule.cooldown_seconds) + 's</strong>' + T.esc(signedTag) + '</div>' +
+        '</div>' +
+        '<div class="rule-card-actions">' +
+          '<button type="button" class="btn btn-small btn-ghost webhook-test-btn" data-rule-id="' + T.esc(rule.id) + '">Send test</button>' +
+          '<button type="button" class="btn btn-small btn-dismiss webhook-delete-btn" data-rule-id="' + T.esc(rule.id) + '">Delete</button>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  function renderWebhookDeliveries(rows) {
+    if (!el.webhookDeliveriesBody) return;
+    const list = rows || [];
+    const key = list.length + ":" + list.map(function (d) {
+      return d.id + ":" + d.status + ":" + (d.http_status || "") + ":" + (d.attempts || 1);
+    }).join(",");
+    if (key === lastDeliveriesKey) return;
+    lastDeliveriesKey = key;
+    if (!list.length) {
+      el.webhookDeliveriesBody.innerHTML = '<tr><td colspan="5" class="muted">No deliveries recorded yet.</td></tr>';
+      return;
+    }
+    el.webhookDeliveriesBody.innerHTML = list.map(function (d) {
+      const ok = d.status === "delivered";
+      let statusLabel;
+      if (ok) {
+        statusLabel = (d.http_status ? d.http_status + " " : "") + "OK";
+      } else if (d.http_status) {
+        statusLabel = d.http_status + " Error";
+      } else if (d.error && String(d.error).toLowerCase().indexOf("timed out") !== -1) {
+        statusLabel = "Timeout";
+      } else {
+        statusLabel = "Failed";
+      }
+      const titleAttr = d.error ? (' title="' + T.esc(d.error) + '"') : "";
+      return '<tr>' +
+        '<td>' + T.esc(T.time(d.ts)) + '</td>' +
+        '<td><strong>' + T.esc(d.rule_name || "—") + '</strong></td>' +
+        '<td>' + T.esc(formatEventLabel(d.event_type)) + '</td>' +
+        '<td><span class="delivery-pill ' + (ok ? "is-ok" : "is-fail") + '"' + titleAttr + '>' + T.esc(statusLabel) + '</span></td>' +
+        '<td>' + T.esc(d.attempts || 1) + '</td>' +
+      '</tr>';
+    }).join("");
+  }
+
+  async function refreshWebhookRules() {
+    if (!el.webhookRulesList) return;
+    try {
+      const data = await T.fetchJSON("/api/alerts/rules");
+      renderWebhookRules(data.rules || []);
+    } catch (err) { /* admin only */ }
+  }
+
+  async function refreshWebhookDeliveries() {
+    if (!el.webhookDeliveriesBody) return;
+    try {
+      const data = await T.fetchJSON("/api/alerts/deliveries?limit=25");
+      renderWebhookDeliveries(data.recent || []);
     } catch (err) { /* admin only */ }
   }
 
@@ -755,6 +904,140 @@
   if (el.auditBody) {
     auditPoller = createPoller(refreshAudit, 5000);
     pollers.push(auditPoller);
+  }
+  let deliveriesPoller = null;
+  if (el.alertsPanel && el.webhookDeliveriesBody) {
+    deliveriesPoller = createPoller(refreshWebhookDeliveries, 5000);
+    pollers.push(deliveriesPoller);
+    refreshWebhookRules();
+  }
+
+  if (el.toggleBrowserAlerts) {
+    el.toggleBrowserAlerts.addEventListener("click", async function () {
+      const next = !browserAlertsEnabled;
+      if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+        try {
+          const perm = await Notification.requestPermission();
+          if (perm === "denied") {
+            browserAlertsEnabled = false;
+            writeStoredBrowserAlerts(false);
+            syncBrowserAlertsButton();
+            T.announce("Browser notifications are blocked by the browser.", "assertive", { force: true });
+            return;
+          }
+        } catch (err) { /* ignore */ }
+      }
+      browserAlertsEnabled = next;
+      writeStoredBrowserAlerts(next);
+      syncBrowserAlertsButton();
+      T.announce(next ? "Browser alerts enabled." : "Browser alerts disabled.", "polite", { force: true });
+    });
+  }
+
+  if (el.webhookForm) {
+    el.webhookForm.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const checkedEvents = Array.from(el.webhookForm.querySelectorAll('input[name="events"]:checked'))
+        .map(function (cb) { return cb.value; });
+      if (!checkedEvents.length) {
+        showWebhookFeedback("Select at least one trigger event.", true);
+        return;
+      }
+      const payload = {
+        name: el.webhookName ? el.webhookName.value.trim() : "",
+        url: el.webhookUrl ? el.webhookUrl.value.trim() : "",
+        cooldown_seconds: el.webhookCooldown ? Number(el.webhookCooldown.value || 60) : 60,
+        secret: el.webhookSecret ? el.webhookSecret.value : "",
+        events: checkedEvents,
+      };
+      try {
+        await T.fetchJSON("/api/alerts/rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (el.webhookName) el.webhookName.value = "";
+        if (el.webhookUrl) el.webhookUrl.value = "";
+        if (el.webhookSecret) el.webhookSecret.value = "";
+        showWebhookFeedback("Webhook rule saved.", false);
+        T.announce("Webhook rule saved.", "polite", { force: true });
+        await refreshWebhookRules();
+        if (auditPoller) await auditPoller.trigger();
+      } catch (err) {
+        showWebhookFeedback(err.message || "Failed to save rule.", true);
+        T.announce("Failed to save webhook rule: " + err.message, "assertive", { force: true });
+      }
+    });
+  }
+
+  if (el.webhookRulesList) {
+    el.webhookRulesList.addEventListener("click", async function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+
+      const toggleBtn = target.closest(".rule-switch");
+      if (toggleBtn) {
+        const ruleId = toggleBtn.dataset.ruleId;
+        const currentlyEnabled = toggleBtn.getAttribute("aria-checked") === "true";
+        try {
+          await T.fetchJSON("/api/alerts/rules/" + encodeURIComponent(ruleId), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: !currentlyEnabled }),
+          });
+          await refreshWebhookRules();
+          if (auditPoller) await auditPoller.trigger();
+        } catch (err) {
+          showWebhookFeedback("Toggle failed: " + err.message, true);
+        }
+        return;
+      }
+
+      const testBtn = target.closest(".webhook-test-btn");
+      if (testBtn) {
+        const ruleId = testBtn.dataset.ruleId;
+        const origLabel = testBtn.textContent;
+        testBtn.disabled = true;
+        testBtn.textContent = "Sending…";
+        try {
+          const resp = await T.fetchJSON("/api/alerts/rules/" + encodeURIComponent(ruleId) + "/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          const d = resp.delivery || {};
+          if (d.status === "delivered") {
+            showWebhookFeedback("Test delivered (" + (d.http_status || 200) + " OK).", false);
+          } else {
+            showWebhookFeedback("Test failed: " + (d.error || ("HTTP " + (d.http_status || "error"))), true);
+          }
+          lastDeliveriesKey = null;
+          await refreshWebhookDeliveries();
+          if (auditPoller) await auditPoller.trigger();
+        } catch (err) {
+          showWebhookFeedback("Test failed: " + err.message, true);
+        } finally {
+          testBtn.disabled = false;
+          testBtn.textContent = origLabel;
+        }
+        return;
+      }
+
+      const deleteBtn = target.closest(".webhook-delete-btn");
+      if (deleteBtn) {
+        const ruleId = deleteBtn.dataset.ruleId;
+        try {
+          await T.fetchJSON("/api/alerts/rules/" + encodeURIComponent(ruleId), {
+            method: "DELETE",
+          });
+          showWebhookFeedback("Webhook rule deleted.", false);
+          await refreshWebhookRules();
+          if (auditPoller) await auditPoller.trigger();
+        } catch (err) {
+          showWebhookFeedback("Delete failed: " + err.message, true);
+        }
+      }
+    });
   }
 
   function handleFilterChange() {

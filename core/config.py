@@ -96,6 +96,14 @@ DEFAULTS: dict[str, Any] = {
         "max_output_mb": 500,
     },
     "retention": {"days": 90, "purge_on_start": False},
+    "alerts": {
+        "queue_size": 256,
+        "timeout_seconds": 5.0,
+        "max_retries": 3,
+        "backoff_seconds": 0.5,
+        "allow_private_urls": False,
+        "signing_secret": "",
+    },
     "security": {
         "host": "127.0.0.1",
         "port": 5000,
@@ -318,4 +326,14 @@ def redact(config: dict) -> dict:
     for key in ("secret_key", "api_key"):
         if security.get(key):
             security[key] = "***"
+    alerts = safe.get("alerts")
+    if isinstance(alerts, dict):
+        for key in ("signing_secret", "webhook_secret", "secret"):
+            if alerts.get(key):
+                alerts[key] = "***"
+        rules = alerts.get("rules")
+        if isinstance(rules, list):
+            for rule in rules:
+                if isinstance(rule, dict) and rule.get("secret"):
+                    rule["secret"] = "***"
     return safe

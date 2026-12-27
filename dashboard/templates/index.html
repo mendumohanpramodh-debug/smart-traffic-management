@@ -17,6 +17,7 @@
   <div class="status-item"><span class="muted">Updated</span> <span id="updated-at">—</span></div>
   <div class="spacer"></div>
   <div class="status-item"><span class="muted">FPS</span> <strong id="kpi-fps">0</strong></div>
+  <button id="toggle-browser-alerts" class="btn btn-small btn-ghost" type="button" aria-pressed="false">Browser alerts: Off</button>
   <button id="toggle-live-updates" class="btn btn-small btn-ghost" type="button" aria-pressed="false">Pause live updates</button>
 </section>
 
@@ -206,6 +207,95 @@
   </article>
 
   {% if user and user.role == 'admin' %}
+  <article class="panel panel-alerts" id="alerts">
+    <header class="panel-head">
+      <h2>Alerts &amp; Webhooks</h2>
+      <span class="badge">admin</span>
+    </header>
+    <div class="alerts-grid">
+      <div class="alerts-col">
+        <form id="webhook-rule-form" class="webhook-form" autocomplete="off">
+          <h3>Add webhook rule</h3>
+          <label class="field">
+            <span>Rule name</span>
+            <input id="webhook-name" name="name" type="text" maxlength="80" placeholder="Operations Pager">
+          </label>
+          <div class="webhook-form-row">
+            <label class="field webhook-url-field">
+              <span>Target URL</span>
+              <input id="webhook-url" name="url" type="url" required placeholder="https://ops.citytraffic.gov/hooks/incidents">
+            </label>
+            <label class="field webhook-cooldown-field">
+              <span>Cooldown (s)</span>
+              <input id="webhook-cooldown" name="cooldown_seconds" type="number" min="0" max="86400" value="60">
+            </label>
+          </div>
+          <label class="field">
+            <span>Signing secret</span>
+            <input id="webhook-secret" name="secret" type="password" maxlength="256" placeholder="Optional HMAC-SHA256 secret" autocomplete="new-password">
+          </label>
+          <fieldset class="webhook-events-group">
+            <legend>Trigger events</legend>
+            <div class="webhook-events-list">
+              <label class="webhook-event-check">
+                <input type="checkbox" name="events" value="emergency_preemption" checked>
+                <span>Emergency preemption</span>
+              </label>
+              <label class="webhook-event-check">
+                <input type="checkbox" name="events" value="red_light_violation" checked>
+                <span>Red light violation</span>
+              </label>
+              <label class="webhook-event-check">
+                <input type="checkbox" name="events" value="footpath_violation">
+                <span>Footpath violation</span>
+              </label>
+              <label class="webhook-event-check">
+                <input type="checkbox" name="events" value="manual_override">
+                <span>Manual override</span>
+              </label>
+              <label class="webhook-event-check">
+                <input type="checkbox" name="events" value="camera_disconnect" checked>
+                <span>Camera disconnect</span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="webhook-form-actions">
+            <button id="webhook-save-btn" class="btn btn-primary" type="submit">Save rule</button>
+            <span id="webhook-form-feedback" class="webhook-feedback hidden" role="status"></span>
+          </div>
+        </form>
+        <div id="webhook-rules-list" class="webhook-rules-list" aria-live="off">
+          <p class="muted small">Loading webhook rules…</p>
+        </div>
+      </div>
+      <div class="alerts-col">
+        <div class="deliveries-card">
+          <div class="deliveries-head">
+            <h3>Recent deliveries</h3>
+            <span class="muted small deliveries-window">LAST 24H</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <caption class="sr-only">Recent webhook deliveries</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Rule</th>
+                  <th scope="col">Event</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Attempts</th>
+                </tr>
+              </thead>
+              <tbody id="webhook-deliveries-body">
+                <tr><td colspan="5" class="muted">No deliveries recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </article>
+
   <article class="panel panel-audit" id="audit">
     <header class="panel-head"><h2>Audit trail</h2><span class="badge">admin</span></header>
     <div class="table-wrap">
