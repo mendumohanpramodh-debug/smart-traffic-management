@@ -11,7 +11,7 @@ from tests.conftest import SAMPLE_VIDEO
 
 
 class _FakeCapture:
-    def __init__(self, frames_before_fail: int = 2, fps: float = 25.0):
+    def __init__(self, frames_before_fail: int | None = 2, fps: float = 25.0):
         self._remaining = frames_before_fail
         self._fps = fps
         self.released = False
@@ -31,9 +31,12 @@ class _FakeCapture:
         return True
 
     def grab(self) -> bool:
-        return self._remaining > 0
+        return self._remaining is None or self._remaining > 0
 
     def read(self):
+        if self._remaining is None:
+            time.sleep(0.001)
+            return True, self._frame.copy()
         if self._remaining > 0:
             self._remaining -= 1
             return True, self._frame.copy()
@@ -80,7 +83,7 @@ def test_worker_startup_failure_backoff_and_recovery(system, monkeypatch):
     observed_delays: list[float] = []
     open_calls = 0
     recovered = threading.Event()
-    cap = _FakeCapture(frames_before_fail=50)
+    cap = _FakeCapture(frames_before_fail=None)
 
     def fake_open():
         nonlocal open_calls
@@ -136,7 +139,7 @@ def test_worker_midstream_read_failure_releases_and_reconnects_rtsp(system, monk
         reconnect_max_delay=0.2,
     )
     cap1 = _FakeCapture(frames_before_fail=1)
-    cap2 = _FakeCapture(frames_before_fail=50)
+    cap2 = _FakeCapture(frames_before_fail=None)
     captures = [cap1, cap2]
     reconnected = threading.Event()
 
@@ -182,7 +185,7 @@ def test_worker_reconnect_wakes_backoff_and_restarts_stopped_worker(system, monk
     first_failed = threading.Event()
     reopened = threading.Event()
     calls = 0
-    cap = _FakeCapture(frames_before_fail=50)
+    cap = _FakeCapture(frames_before_fail=None)
 
     def fake_open():
         nonlocal calls
@@ -219,7 +222,7 @@ def test_worker_reconnect_wakes_backoff_and_restarts_stopped_worker(system, monk
 
     # Calling reconnect() while stopped must restart the worker thread.
     reopened.clear()
-    cap3 = _FakeCapture(frames_before_fail=50)
+    cap3 = _FakeCapture(frames_before_fail=None)
     monkeypatch.setattr(worker, "_open", lambda: (reopened.set(), cap3)[1])
     worker.reconnect()
     try:
