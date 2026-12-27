@@ -162,11 +162,12 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert by_text["Audit"]["href"] == "/#audit"
 
     assert len(parsed.tables) == 2
-    for table in parsed.tables:
+    expected_cols = [9, 5]
+    for table, col_count in zip(parsed.tables, expected_cols):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
         ths = table["ths"]
-        assert len(ths) == 5
+        assert len(ths) == col_count
         assert all(th.get("scope") == "col" for th in ths)
 
 
@@ -214,7 +215,7 @@ def test_scrollable_table_wrappers_are_focusable_named_regions_for_admin(admin_c
 
     assert len(parsed.table_wraps) == 2
     expected = [
-        ("violations-heading", "Recent violations"),
+        ("violations-heading", "Violation review queue"),
         ("audit-heading", "Audit trail"),
     ]
     for wrap, (expected_id, expected_heading) in zip(parsed.table_wraps, expected):
@@ -241,7 +242,7 @@ def test_scrollable_table_wrapper_is_focusable_named_region_for_viewer(app):
     assert wrap.get("tabindex") == "0"
     assert wrap.get("role") == "region"
     assert wrap.get("aria-labelledby") == "violations-heading"
-    assert parsed.heading_ids.get("violations-heading") == "Recent violations"
+    assert parsed.heading_ids.get("violations-heading") == "Violation review queue"
     assert "audit-heading" not in parsed.heading_ids
 
 
