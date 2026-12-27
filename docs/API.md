@@ -126,6 +126,35 @@ curl -s -b "$JAR" -X POST "$BASE/api/purge" \
 Passwords must be at least 10 characters. Roles are `viewer`, `operator`,
 `admin`.
 
+### Alerts & webhooks (admin)
+
+```bash
+curl -s -b "$JAR" "$BASE/api/alerts/rules" | jq
+
+curl -s -b "$JAR" -X POST "$BASE/api/alerts/rules" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+  -d '{"name":"Operations Pager","url":"https://ops.example.com/hooks/incidents","events":["emergency_preemption","camera_disconnect"],"cooldown_seconds":30,"secret":"shared-secret"}' | jq
+
+curl -s -b "$JAR" -X PATCH "$BASE/api/alerts/rules/1" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+  -d '{"enabled":false}' | jq
+
+curl -s -b "$JAR" -X POST "$BASE/api/alerts/rules/1/test" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{}' | jq
+
+curl -s -b "$JAR" -X DELETE "$BASE/api/alerts/rules/1" \
+  -H "X-CSRF-Token: $CSRF" | jq
+
+curl -s -b "$JAR" "$BASE/api/alerts/deliveries?limit=25" | jq
+```
+
+Supported event types: `emergency_preemption`, `red_light_violation`,
+`footpath_violation`, `manual_override`, `camera_disconnect`. When a rule
+defines a signing secret, outbound POST bodies are signed with
+`X-Traffic-Signature: sha256=<hmac-hex>` and secrets are masked in API
+responses. Target URLs must use `http`/`https` and are validated against SSRF
+rules (blocking loopback, private, and link-local addresses by default).
+
 ## Operations
 
 ```bash
