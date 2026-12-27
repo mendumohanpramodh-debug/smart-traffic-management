@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.config import project_path
+from .base_detector import _extract_boxes, _lookup_class_name
 
 logger = logging.getLogger("traffic.emergency")
 
@@ -55,20 +56,22 @@ class EmergencyAccidentDetector:
         if self.model is not None and frame is not None:
             try:
                 with self._predict_lock:
-                    result = self.model.predict(source=frame, verbose=False)[0]
-                names = getattr(self.model, "names", {}) or {}
-                for box in getattr(result, "boxes", []) or []:
-                    coords = [int(v) for v in box.xyxy[0].tolist()]
-                    class_id = int(box.cls[0].item())
-                    name = names.get(class_id, str(class_id)) if isinstance(names, dict) else str(class_id)
-                    emergencies.append(
-                        {
-                            "type": name.upper(),
-                            "bbox": coords,
-                            "center": ((coords[0] + coords[2]) // 2, (coords[1] + coords[3]) // 2),
-                            "confidence": round(float(box.conf[0].item()), 4),
-                        }
-                    )
+                    results = self.model.predict(source=frame, verbose=False)
+                if results:
+                    boxes = getattr(results[0], "boxes", None)
+                    if boxes is not None and len(boxes) > 0:
+                        names = getattr(self.model, "names", {}) or {}
+                        for coords_raw, class_id, confidence in _extract_boxes(boxes):
+                            coords = [int(v) for v in coords_raw]
+                            name = _lookup_class_name(names, class_id)
+                            emergencies.append(
+                                {
+                                    "type": name.upper(),
+                                    "bbox": coords,
+                                    "center": ((coords[0] + coords[2]) // 2, (coords[1] + coords[3]) // 2),
+                                    "confidence": round(confidence, 4),
+                                }
+                            )
             except Exception as exc:
                 logger.error("emergency inference failed: %s", exc)
 
