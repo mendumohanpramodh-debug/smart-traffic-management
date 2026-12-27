@@ -671,6 +671,8 @@ class Database:
         with self._connect() as conn:
             total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
             total = int(total_row[0]) if total_row else 0
+            if total == 0 or (limit is not None and max(0, int(offset)) >= total):
+                return [], total
             rows = conn.execute(select_sql, select_params).fetchall()
         return [dict(r) for r in rows], total
 
