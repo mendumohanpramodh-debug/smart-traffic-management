@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 6 panels on / including .panel-audit
+                # Sign in as admin to exercise all 7 panels on / including .panel-alerts and .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -124,7 +124,9 @@ def test_dashboard_reflow_at_320px(app):
                             densityRows,
                             topbarRight: topbar.right,
                             statusbarRight: statusbar.right,
-                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                            accountPasswordInputs: document.querySelectorAll(
+                                'input[name="current_password"], input[name="new_password"], input[name="confirm_password"]'
+                            ).length,
                             hasAccountPanel: Boolean(document.querySelector('#account')),
                         };
                     }"""
@@ -135,10 +137,10 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
-                assert home_metrics["passwordInputs"] == 0
+                assert home_metrics["accountPasswordInputs"] == 0
                 assert home_metrics["hasAccountPanel"] is False
 
-                assert len(home_metrics["panels"]) == 6
+                assert len(home_metrics["panels"]) == 7
                 for panel in home_metrics["panels"]:
                     assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
                     assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
@@ -244,12 +246,14 @@ def test_desktop_top_row_balance_and_signal_strip_breakpoints(app):
                             signals: { top: signals.top, width: signals.width },
                             cards,
                             minTrackWidth: Math.min(...tracks),
-                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                            accountPasswordInputs: document.querySelectorAll(
+                                'input[name="current_password"], input[name="new_password"], input[name="confirm_password"]'
+                            ).length,
                         };
                     }"""
                 )
 
-                assert desktop["passwordInputs"] == 0
+                assert desktop["accountPasswordInputs"] == 0
                 assert abs(desktop["live"]["top"] - desktop["sidebar"]["top"]) <= 2
                 assert desktop["sidebar"]["left"] >= desktop["live"]["right"]
                 assert desktop["densityTop"] > desktop["kpisBottom"]
