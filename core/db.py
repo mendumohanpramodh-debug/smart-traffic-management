@@ -1,8 +1,8 @@
 """SQLite persistence layer.
 
-Every write opens a short-lived connection so the module is safe to use from
-Flask request threads and the video worker at the same time.  WAL mode keeps
-readers from blocking the writer.
+Uses thread-local managed SQLite connections so the module is safe to use from
+Flask request threads and the video worker at the same time without leaking
+file descriptors.  WAL mode keeps readers from blocking the writer.
 """
 
 from __future__ import annotations
@@ -11,9 +11,15 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import threading
+import time
+import weakref
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+VALID_VIOLATION_STATUSES = ("pending", "confirmed", "false_positive")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS violations (
@@ -26,9 +32,14 @@ CREATE TABLE IF NOT EXISTS violations (
     confidence REAL,
     bbox TEXT,
     details TEXT,
-    snapshot TEXT
+    snapshot TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    notes TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_violations_ts ON violations(ts);
+CREATE INDEX IF NOT EXISTS idx_violations_ts_type ON violations(ts, type);
 
 CREATE TABLE IF NOT EXISTS signal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,6 +60,7 @@ CREATE TABLE IF NOT EXISTS lane_metrics (
     density_level TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_lane_metrics_ts ON lane_metrics(ts);
+CREATE INDEX IF NOT EXISTS idx_lane_metrics_ts_lane_count ON lane_metrics(ts, lane_id, vehicle_count);
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +93,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     output_path TEXT,
     username TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_uploads_ts ON uploads(ts);
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -103,22 +116,112 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class _ManagedConnection:
+    """Weak-referenceable wrapper that closes its SQLite connection on cleanup."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.closed = False
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            try:
+                self.conn.close()
+            except sqlite3.Error:
+                pass
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def _copy_summary(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "window_hours": data["window_hours"],
+        "violations": data["violations"],
+        "signal_changes": data["signal_changes"],
+        "uploads": data["uploads"],
+        "violations_by_type": dict(data["violations_by_type"]),
+        "average_lane_counts": dict(data["average_lane_counts"]),
+    }
+
+
 class Database:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, summary_cache_ttl: float = 2.0):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._connections: weakref.WeakSet[_ManagedConnection] = weakref.WeakSet()
+        self._cache_lock = threading.Lock()
+        self._summary_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+        self._summary_cache_version = 0
+        self._summary_cache_ttl = float(summary_cache_ttl)
         self._init()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=10)
+    def _get_connection(self) -> sqlite3.Connection:
+        managed: _ManagedConnection | None = getattr(self._local, "managed", None)
+        if managed is not None and not managed.closed:
+            return managed.conn
+        conn = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        managed = _ManagedConnection(conn)
+        self._local.managed = managed
+        with self._conn_lock:
+            self._connections.add(managed)
         return conn
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = self._get_connection()
+        with conn:
+            yield conn
+
+    def close(self) -> None:
+        conn_lock = getattr(self, "_conn_lock", None)
+        if conn_lock is None:
+            return
+        with conn_lock:
+            connections = list(self._connections)
+            self._connections.clear()
+        for managed in connections:
+            managed.close()
+        local = getattr(self, "_local", None)
+        if local is not None:
+            local.managed = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            self._migrate_violations(conn)
+
+    def _migrate_violations(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add review workflow columns and indexes to existing databases."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(violations)").fetchall()}
+        migrations = (
+            ("status", "ALTER TABLE violations ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'"),
+            ("reviewed_by", "ALTER TABLE violations ADD COLUMN reviewed_by TEXT"),
+            ("reviewed_at", "ALTER TABLE violations ADD COLUMN reviewed_at TEXT"),
+            ("notes", "ALTER TABLE violations ADD COLUMN notes TEXT"),
+        )
+        for column, ddl in migrations:
+            if column not in existing:
+                conn.execute(ddl)
+        conn.execute("UPDATE violations SET status = 'pending' WHERE status IS NULL OR status = ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_violations_status_ts ON violations(status, ts)")
+
+    def _invalidate_summary_cache(self) -> None:
+        with self._cache_lock:
+            self._summary_cache_version += 1
+            self._summary_cache.clear()
 
     def ping(self) -> bool:
         try:
@@ -157,7 +260,9 @@ class Database:
                     snapshot,
                 ),
             )
-            return int(cur.lastrowid)
+            lastrowid = int(cur.lastrowid)
+        self._invalidate_summary_cache()
+        return lastrowid
 
     def log_signal_event(
         self,
@@ -174,6 +279,7 @@ class Database:
                 "VALUES (?,?,?,?,?,?)",
                 (utc_now(), lane_id, previous_state, new_state, reason, duration),
             )
+        self._invalidate_summary_cache()
 
     def log_lane_metrics(self, lane_counts: dict[str, int], levels: dict[str, str]) -> None:
         ts = utc_now()
@@ -185,6 +291,7 @@ class Database:
                 "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
                 rows,
             )
+        self._invalidate_summary_cache()
 
     def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:
         with self._connect() as conn:
@@ -201,7 +308,9 @@ class Database:
                 f"INSERT INTO uploads (ts, {', '.join(fields)}) VALUES (?, {', '.join('?' for _ in fields)})",
                 [utc_now(), *values],
             )
-            return int(cur.lastrowid)
+            lastrowid = int(cur.lastrowid)
+        self._invalidate_summary_cache()
+        return lastrowid
 
     # -- users ----------------------------------------------------------
     def create_user(self, username: str, password_hash: str, role: str = "viewer") -> None:
@@ -290,14 +399,153 @@ class Database:
             return cur.rowcount
 
     # -- reads ----------------------------------------------------------
+    def get_violation(self, violation_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "bbox, details, snapshot, status, reviewed_by, reviewed_at, notes "
+                "FROM violations WHERE id = ?",
+                (int(violation_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
     def recent_violations(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, ts, lane_id, type, vehicle_class, confidence, snapshot "
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "snapshot, status, reviewed_by, reviewed_at, notes "
                 "FROM violations ORDER BY id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def query_violations(
+        self,
+        *,
+        violation_type: str | None = None,
+        lane_id: str | None = None,
+        status: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        min_confidence: float | None = None,
+        limit: int | None = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict], int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if violation_type:
+            clauses.append("UPPER(type) = UPPER(?)")
+            params.append(violation_type)
+        if lane_id:
+            clauses.append("lane_id = ?")
+            params.append(lane_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if date_from:
+            clauses.append("ts >= ?")
+            params.append(date_from)
+        if date_to:
+            clauses.append("ts <= ?")
+            params.append(date_to)
+        if min_confidence is not None:
+            clauses.append("confidence >= ?")
+            params.append(float(min_confidence))
+
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        select_sql = (
+            "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+            "snapshot, status, reviewed_by, reviewed_at, notes "
+            f"FROM violations{where} ORDER BY id DESC"
+        )
+        select_params = list(params)
+        if limit is not None:
+            select_sql += " LIMIT ? OFFSET ?"
+            select_params.extend([int(limit), max(0, int(offset))])
+
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
+            total = int(total_row[0]) if total_row else 0
+            rows = conn.execute(select_sql, select_params).fetchall()
+        return [dict(r) for r in rows], total
+
+    def review_violation(
+        self,
+        violation_id: int,
+        *,
+        status: str,
+        reviewed_by: str,
+        notes: str | None = None,
+    ) -> dict | None:
+        if status not in VALID_VIOLATION_STATUSES:
+            raise ValueError(f"invalid violation status: {status!r}")
+        now = utc_now()
+        with self._connect() as conn:
+            if notes is None:
+                cur = conn.execute(
+                    "UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+                    (status, reviewed_by, now, int(violation_id)),
+                )
+            else:
+                cleaned_notes = notes.strip() or None
+                cur = conn.execute(
+                    "UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ?, notes = ? WHERE id = ?",
+                    (status, reviewed_by, now, cleaned_notes, int(violation_id)),
+                )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "snapshot, status, reviewed_by, reviewed_at, notes "
+                "FROM violations WHERE id = ?",
+                (int(violation_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def bulk_review_violations(
+        self,
+        violation_ids: list[int],
+        *,
+        status: str,
+        reviewed_by: str,
+        notes: str | None = None,
+    ) -> list[int]:
+        if status not in VALID_VIOLATION_STATUSES:
+            raise ValueError(f"invalid violation status: {status!r}")
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for raw_id in violation_ids:
+            vid = int(raw_id)
+            if vid > 0 and vid not in seen:
+                seen.add(vid)
+                unique_ids.append(vid)
+        if not unique_ids:
+            return []
+        placeholders = ",".join("?" for _ in unique_ids)
+        now = utc_now()
+        with self._connect() as conn:
+            existing_rows = conn.execute(
+                f"SELECT id FROM violations WHERE id IN ({placeholders}) ORDER BY id",
+                unique_ids,
+            ).fetchall()
+            matched_ids = [int(r["id"]) for r in existing_rows]
+            if not matched_ids:
+                return []
+            matched_placeholders = ",".join("?" for _ in matched_ids)
+            if notes is None:
+                conn.execute(
+                    f"UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ? "
+                    f"WHERE id IN ({matched_placeholders})",
+                    [status, reviewed_by, now, *matched_ids],
+                )
+            else:
+                cleaned_notes = notes.strip() or None
+                conn.execute(
+                    f"UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ?, notes = ? "
+                    f"WHERE id IN ({matched_placeholders})",
+                    [status, reviewed_by, now, cleaned_notes, *matched_ids],
+                )
+        return matched_ids
 
     def recent_signals(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
@@ -332,9 +580,15 @@ class Database:
         return int(row[0]) if row else 0
 
     def summary(self, hours: int = 24) -> dict:
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._summary_cache.get(hours)
+            if cached is not None and now < cached[0]:
+                return _copy_summary(cached[1])
+            version = self._summary_cache_version
+
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
         with self._connect() as conn:
-            violations = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()[0]
             signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
             uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
             by_type = conn.execute(
@@ -345,23 +599,46 @@ class Database:
                 "SELECT lane_id, AVG(vehicle_count) AS avg_count FROM lane_metrics WHERE ts>=? GROUP BY lane_id",
                 (since,),
             ).fetchall()
-        return {
+
+        violations_by_type = {r["type"]: r["n"] for r in by_type}
+        result = {
             "window_hours": hours,
-            "violations": violations,
+            "violations": sum(violations_by_type.values()),
             "signal_changes": signals,
             "uploads": uploads,
-            "violations_by_type": {r["type"]: r["n"] for r in by_type},
+            "violations_by_type": violations_by_type,
             "average_lane_counts": {r["lane_id"]: round(r["avg_count"] or 0, 2) for r in by_lane},
         }
+
+        if self._summary_cache_ttl > 0:
+            with self._cache_lock:
+                if self._summary_cache_version == version:
+                    self._summary_cache[hours] = (time.monotonic() + self._summary_cache_ttl, result)
+
+        return _copy_summary(result)
 
     def purge_older_than(self, days: int = 90) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         now = utc_now()
         removed = 0
+        snapshot_paths: list[str] = []
         with self._connect() as conn:
-            for table in ("violations", "signal_events", "lane_metrics", "audit_log"):
+            snap_rows = conn.execute(
+                "SELECT snapshot FROM violations WHERE ts < ? AND snapshot IS NOT NULL AND snapshot != ''",
+                (cutoff,),
+            ).fetchall()
+            snapshot_paths = [str(r["snapshot"]) for r in snap_rows if r["snapshot"]]
+            for table in ("violations", "signal_events", "lane_metrics", "audit_log", "uploads"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             removed += cur.rowcount
+        for raw_path in snapshot_paths:
+            try:
+                snap_file = Path(raw_path)
+                if snap_file.is_file():
+                    snap_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._invalidate_summary_cache()
         return removed

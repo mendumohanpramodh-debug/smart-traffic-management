@@ -11,11 +11,13 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import cv2
 
@@ -41,14 +43,20 @@ class SmartTrafficManagementSystem:
         *,
         setup_logs: bool = True,
         persist: bool = True,
+        density_detector: TrafficDensityDetector | None = None,
+        emergency_detector: EmergencyAccidentDetector | None = None,
+        db: Database | None = None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
             setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
 
         self.persist = persist
-        db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
-        self.db = Database(db_path)
+        if db is not None:
+            self.db = db
+        else:
+            db_path = project_path(self.config.get("database", {}).get("path", "data/traffic.db"))
+            self.db = Database(db_path)
 
         self._lock = threading.RLock()
         self._pipeline_lock = threading.Lock()
@@ -60,9 +68,11 @@ class SmartTrafficManagementSystem:
             on_change=self._on_signal_change,
             lock=self._lock,
         )
-        self.density_detector = TrafficDensityDetector(self.config)
+        self.density_detector = density_detector if density_detector is not None else TrafficDensityDetector(self.config)
         self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
-        self.emergency_detector = EmergencyAccidentDetector(self.config)
+        self.emergency_detector = (
+            emergency_detector if emergency_detector is not None else EmergencyAccidentDetector(self.config)
+        )
         self.tracker = SimpleTracker()
 
         self.running = False
@@ -74,7 +84,8 @@ class SmartTrafficManagementSystem:
         self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._signal_changes = 0
-        self._unique_tracks: set[int] = set()
+        self._highest_track_id = 0
+        self._unique_vehicle_count = 0
         self.system_stats = {
             "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "frames_processed": 0,
@@ -87,7 +98,8 @@ class SmartTrafficManagementSystem:
             "fps": 0.0,
         }
         self._fps_window: list[float] = []
-        logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
+        if density_detector is None:
+            logger.info("system initialised (detector=%s, available=%s)", self.density_detector.model_name or "none", self.density_detector.available)
 
     # ------------------------------------------------------------------
     def _persist_signal_events(self, events: list[tuple[str, str, str, str, float | None]]) -> None:
@@ -122,9 +134,15 @@ class SmartTrafficManagementSystem:
 
             detections = self.density_detector.detect(frame)
             tracks = self.tracker.update(detections)
+            prev_highest = self._highest_track_id
+            highest = prev_highest
             for track in tracks:
-                self._unique_tracks.add(track.track_id)
-            unique_vehicles = len(self._unique_tracks)
+                if track.track_id > prev_highest:
+                    self._unique_vehicle_count += 1
+                    if track.track_id > highest:
+                        highest = track.track_id
+            self._highest_track_id = highest
+            unique_vehicles = self._unique_vehicle_count
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
@@ -273,21 +291,42 @@ class SmartTrafficManagementSystem:
         *,
         max_frames: int | None = None,
         detection_interval: int | None = None,
+        progress_callback: Callable[[int, int | None, int], None] | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             return {"error": f"could not open video: {video_path}"}
 
-        # Offline analysis must not pollute live signal metrics or analytics.
+        # Offline analysis reuses loaded read-only detector weights while keeping
+        # per-job tracker, violation, and signal state isolated from live metrics.
         worker = SmartTrafficManagementSystem(
             config=copy.deepcopy(self.config),
             setup_logs=False,
             persist=False,
+            density_detector=self.density_detector,
+            emergency_detector=self.emergency_detector,
+            db=self.db,
         )
-        fps = cap.get(cv2.CAP_PROP_FPS) or self.config.get("fps", 25)
+        raw_fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
+        if max_frames is None:
+            configured_max = self.config.get("uploads", {}).get("max_frames")
+            effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
+        else:
+            effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
+        raw_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        expected_total: int | None = None
+        if raw_count is not None and math.isfinite(raw_count) and int(raw_count) > 0:
+            expected_total = int(raw_count)
+            if effective_max_frames:
+                expected_total = min(expected_total, effective_max_frames)
+        elif max_frames and int(max_frames) > 0:
+            expected_total = int(max_frames)
+
         writer = None
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
@@ -298,8 +337,12 @@ class SmartTrafficManagementSystem:
         detections = 0
         violations = 0
         peak = {lane: 0 for lane in worker.signal_controller.lanes}
-        interval = int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1))
+        interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
         last_results = None
+        last_reported = -1
+        if progress_callback:
+            progress_callback(0, expected_total, 0)
+            last_reported = 0
         try:
             while True:
                 ok, frame = cap.read()
@@ -316,8 +359,13 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
-                if max_frames and frame_total >= max_frames:
+                if progress_callback and frame_total % interval == 0:
+                    progress_callback(frame_total, expected_total, processed)
+                    last_reported = frame_total
+                if effective_max_frames and frame_total >= effective_max_frames:
                     break
+            if progress_callback and frame_total != last_reported:
+                progress_callback(frame_total, expected_total, processed)
         finally:
             cap.release()
             if writer:
