@@ -26,24 +26,43 @@
     density: document.getElementById("density-bars"),
     violationsBody: document.getElementById("violations-body"),
     violationCount: document.getElementById("violation-count"),
-    violationTypeFilter: document.getElementById("violation-type-filter"),
-    violationLaneFilter: document.getElementById("violation-lane-filter"),
-    violationClearFilters: document.getElementById("violation-clear-filters"),
-    violationsRange: document.getElementById("violations-range"),
-    violationsPrev: document.getElementById("violations-prev"),
-    violationsNext: document.getElementById("violations-next"),
-    evidenceBackdrop: document.getElementById("evidence-drawer-backdrop"),
-    evidenceDrawer: document.getElementById("evidence-drawer"),
-    evidenceClose: document.getElementById("evidence-drawer-close"),
-    evidenceImage: document.getElementById("evidence-image"),
-    evidenceUnavailable: document.getElementById("evidence-unavailable"),
-    evidenceTime: document.getElementById("evidence-time"),
-    evidenceLane: document.getElementById("evidence-lane"),
-    evidenceType: document.getElementById("evidence-type"),
-    evidenceVehicle: document.getElementById("evidence-vehicle"),
-    evidenceConfidence: document.getElementById("evidence-confidence"),
-    evidencePrev: document.getElementById("evidence-prev"),
-    evidenceNext: document.getElementById("evidence-next"),
+    filterStatus: document.getElementById("filter-status"),
+    filterLane: document.getElementById("filter-lane"),
+    filterType: document.getElementById("filter-type"),
+    filterConfidence: document.getElementById("filter-confidence"),
+    filterFrom: document.getElementById("filter-from"),
+    filterTo: document.getElementById("filter-to"),
+    filterReset: document.getElementById("filter-reset"),
+    exportCsv: document.getElementById("export-csv"),
+    exportJson: document.getElementById("export-json"),
+    bulkBar: document.getElementById("bulk-review-bar"),
+    bulkCount: document.getElementById("bulk-selected-count"),
+    bulkNotes: document.getElementById("bulk-notes"),
+    bulkConfirm: document.getElementById("bulk-confirm"),
+    bulkFalsePositive: document.getElementById("bulk-false-positive"),
+    selectAll: document.getElementById("violations-select-all"),
+    pageInfo: document.getElementById("violations-page-info"),
+    prevPage: document.getElementById("violations-prev"),
+    nextPage: document.getElementById("violations-next"),
+    reviewDrawer: document.getElementById("review-drawer"),
+    reviewTitle: document.getElementById("review-drawer-title"),
+    reviewClose: document.getElementById("review-close"),
+    reviewSnapImg: document.getElementById("review-snapshot-img"),
+    reviewSnapEmpty: document.getElementById("review-snapshot-empty"),
+    reviewMetaId: document.getElementById("review-meta-id"),
+    reviewMetaStatus: document.getElementById("review-meta-status"),
+    reviewMetaTime: document.getElementById("review-meta-time"),
+    reviewMetaLane: document.getElementById("review-meta-lane"),
+    reviewMetaType: document.getElementById("review-meta-type"),
+    reviewMetaVehicle: document.getElementById("review-meta-vehicle"),
+    reviewMetaConfidence: document.getElementById("review-meta-confidence"),
+    reviewMetaReviewer: document.getElementById("review-meta-reviewer"),
+    reviewNotes: document.getElementById("review-notes"),
+    reviewConfirm: document.getElementById("review-confirm"),
+    reviewFalsePositive: document.getElementById("review-false-positive"),
+    reviewPending: document.getElementById("review-pending"),
+    reviewPrev: document.getElementById("review-prev"),
+    reviewNext: document.getElementById("review-next"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
     auditBody: document.getElementById("audit-body"),
@@ -62,11 +81,144 @@
   let prevEmergency = null;
   let prevEmergencyLane = null;
 
+  const PAGE_SIZE = 25;
+  let pageOffset = 0;
+  let lastViolationsTotal = null;
+  let currentViolations = [];
+  const selectedIds = new Set();
+  let activeViolationId = null;
+  let drawerReturnFocus = null;
+
   function rowsKey(items) {
     if (!items || !items.length) return "0";
     return items.length + ":" + items.map(function (item) {
-      return item && item.id != null ? item.id : (item && item.ts ? item.ts : "");
+      if (!item) return "";
+      const base = item.id != null ? String(item.id) : (item.ts ? String(item.ts) : "");
+      if (item.status != null) {
+        return base + ":" + item.status + ":" + (item.reviewed_at || "") + ":" + (item.notes || "");
+      }
+      return base;
     }).join(",");
+  }
+
+  function formatDateTime(iso, options) {
+    return typeof T.dateTime === "function" ? T.dateTime(iso, options) : T.time(iso);
+  }
+
+  function formatViolationType(raw) {
+    if (!raw) return "—";
+    const key = String(raw).toUpperCase();
+    if (key === "RED_LIGHT") return "Red light";
+    if (key === "FOOTPATH") return "Footpath";
+    if (key === "HELMET") return "No helmet";
+    const text = key.replace(/_/g, " ").toLowerCase();
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function formatLabel(raw) {
+    if (raw == null || raw === "") return "—";
+    const text = String(raw).trim();
+    if (!text) return "—";
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function formatConfidence(value) {
+    if (value == null || value === "") return "—";
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "—";
+    return Math.round(num * 100) + "%";
+  }
+
+  function formatStatusLabel(status) {
+    if (status === "false_positive") return "false positive";
+    return status || "pending";
+  }
+
+  function getActiveFilters() {
+    return {
+      status: el.filterStatus ? el.filterStatus.value.trim() : "",
+      lane: el.filterLane ? el.filterLane.value.trim() : "",
+      type: el.filterType ? el.filterType.value.trim() : "",
+      min_confidence: el.filterConfidence ? el.filterConfidence.value.trim() : "",
+      from: el.filterFrom ? el.filterFrom.value.trim() : "",
+      to: el.filterTo ? el.filterTo.value.trim() : "",
+    };
+  }
+
+  function buildFilterParams(filters, includePagination) {
+    const parts = [];
+    ["status", "lane", "type", "min_confidence", "from", "to"].forEach(function (k) {
+      if (filters[k]) {
+        parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(filters[k]));
+      }
+    });
+    if (includePagination) {
+      parts.push("limit=" + PAGE_SIZE);
+      parts.push("offset=" + pageOffset);
+    }
+    return parts.join("&");
+  }
+
+  function buildViolationsUrl() {
+    const filters = getActiveFilters();
+    const hasFilters = Boolean(
+      filters.status || filters.lane || filters.type || filters.min_confidence || filters.from || filters.to
+    );
+    if (!hasFilters && pageOffset === 0) {
+      return "/api/violations?compact=1";
+    }
+    return "/api/violations?compact=1&" + buildFilterParams(filters, true);
+  }
+
+  function syncExportLinks() {
+    const qs = buildFilterParams(getActiveFilters(), false);
+    if (el.exportCsv) {
+      el.exportCsv.href = "/api/violations/export.csv" + (qs ? "?" + qs : "");
+    }
+    if (el.exportJson) {
+      el.exportJson.href = "/api/violations/export.json" + (qs ? "?" + qs : "");
+    }
+  }
+
+  function updateBulkBar() {
+    if (!canOperate || !el.bulkBar) return;
+    const count = selectedIds.size;
+    el.bulkBar.classList.toggle("hidden", count === 0);
+    if (el.bulkCount) {
+      el.bulkCount.textContent = count + (count === 1 ? " selected" : " selected");
+    }
+    if (el.selectAll) {
+      const visibleIds = currentViolations.map(function (v) { return v.id; });
+      const allSelected = visibleIds.length > 0 && visibleIds.every(function (id) { return selectedIds.has(id); });
+      el.selectAll.checked = allSelected;
+      el.selectAll.indeterminate = count > 0 && !allSelected;
+    }
+  }
+
+  function updatePagination(listLength, total) {
+    const start = listLength ? pageOffset + 1 : 0;
+    const end = pageOffset + listLength;
+    if (el.pageInfo) {
+      if (total != null) {
+        el.pageInfo.textContent = listLength
+          ? ("Showing " + start + "–" + end + " of " + total)
+          : ("Showing 0 of " + total);
+      } else {
+        el.pageInfo.textContent = listLength
+          ? ("Showing " + start + "–" + end)
+          : "Showing 0 violations";
+      }
+    }
+    if (el.prevPage) {
+      el.prevPage.disabled = pageOffset <= 0;
+    }
+    if (el.nextPage) {
+      if (total != null) {
+        el.nextPage.disabled = (pageOffset + listLength) >= total;
+      } else {
+        el.nextPage.disabled = listLength < PAGE_SIZE;
+      }
+    }
   }
 
   function buildSignals() {
@@ -178,261 +330,226 @@
     });
   }
 
-  const violationsState = {
-    type: "",
-    lane: "",
-    limit: 25,
-    offset: 0,
-    total: 0,
-    items: [],
-    selectedId: null,
-    triggerButton: null,
-    drawerOpen: false,
-  };
-
-  function formatViolationType(raw) {
-    if (!raw) return "—";
-    const key = String(raw).toUpperCase();
-    if (key === "RED_LIGHT") return "Red light";
-    if (key === "FOOTPATH") return "Footpath";
-    if (key === "HELMET") return "No helmet";
-    const text = key.replace(/_/g, " ").toLowerCase();
-    return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-
-  function formatLabel(raw) {
-    if (raw == null || raw === "") return "—";
-    const text = String(raw).trim();
-    if (!text) return "—";
-    return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-
-  function formatConfidence(value) {
-    if (value == null || value === "") return "—";
-    const num = Number(value);
-    if (!Number.isFinite(num)) return "—";
-    return Math.round(num * 100) + "%";
-  }
-
-  function formatDateTime(iso, options) {
-    if (typeof T.dateTime === "function") {
-      return T.dateTime(iso, options);
-    }
-    return T.time(iso);
-  }
-
-  function buildViolationsUrl() {
-    let url = "/api/violations?compact=1";
-    if (violationsState.type) {
-      url += "&type=" + encodeURIComponent(violationsState.type);
-    }
-    if (violationsState.lane) {
-      url += "&lane=" + encodeURIComponent(violationsState.lane);
-    }
-    if (violationsState.limit !== 25) {
-      url += "&limit=" + encodeURIComponent(String(violationsState.limit));
-    }
-    if (violationsState.offset > 0) {
-      url += "&offset=" + encodeURIComponent(String(violationsState.offset));
-    }
-    return url;
-  }
-
-  function showUnavailableSnapshot() {
-    if (el.evidenceImage) {
-      el.evidenceImage.hidden = true;
-      el.evidenceImage.removeAttribute("src");
-    }
-    if (el.evidenceUnavailable) {
-      el.evidenceUnavailable.hidden = false;
-    }
-  }
-
-  function updateEvidenceDrawerContent(violation) {
-    if (!violation) return;
-    const typeLabel = formatViolationType(violation.type);
-    const laneLabel = formatLabel(violation.lane_id);
-    const vehicleLabel = formatLabel(violation.vehicle_class);
-    const confidenceLabel = formatConfidence(violation.confidence);
-    const timeLabel = formatDateTime(violation.ts, { includeYear: true });
-
-    if (el.evidenceTime) el.evidenceTime.textContent = timeLabel;
-    if (el.evidenceLane) el.evidenceLane.textContent = laneLabel;
-    if (el.evidenceType) {
-      el.evidenceType.textContent = typeLabel;
-      el.evidenceType.className = violation.type ? "type-" + String(violation.type) : "";
-    }
-    if (el.evidenceVehicle) el.evidenceVehicle.textContent = vehicleLabel;
-    if (el.evidenceConfidence) el.evidenceConfidence.textContent = confidenceLabel;
-
-    if (violation.snapshot_url) {
-      if (el.evidenceUnavailable) el.evidenceUnavailable.hidden = true;
-      if (el.evidenceImage) {
-        el.evidenceImage.hidden = false;
-        el.evidenceImage.alt = typeLabel + " violation on " + laneLabel + " lane (" + vehicleLabel + ")";
-        if (el.evidenceImage.getAttribute("src") !== violation.snapshot_url) {
-          el.evidenceImage.setAttribute("src", violation.snapshot_url);
-        }
-      }
-    } else {
-      showUnavailableSnapshot();
-    }
-
-    const idx = violationsState.items.findIndex(function (item) {
-      return String(item.id) === String(violation.id);
-    });
-    if (el.evidencePrev) el.evidencePrev.disabled = idx <= 0;
-    if (el.evidenceNext) el.evidenceNext.disabled = idx < 0 || idx >= violationsState.items.length - 1;
-  }
-
   function syncActiveRowHighlight() {
     if (!el.violationsBody || typeof el.violationsBody.querySelectorAll !== "function") return;
-    el.violationsBody.querySelectorAll("tr[data-violation-id]").forEach(function (row) {
-      const isSelected = violationsState.drawerOpen && String(row.dataset.violationId) === String(violationsState.selectedId);
+    el.violationsBody.querySelectorAll("tr.violation-row").forEach(function (row) {
+      const isSelected = activeViolationId != null && String(row.dataset.id) === String(activeViolationId);
       if (row.classList && typeof row.classList.toggle === "function") {
         row.classList.toggle("is-active", isSelected);
       }
-      const btn = typeof row.querySelector === "function" ? row.querySelector(".evidence-btn") : null;
-      if (btn && btn.classList && typeof btn.classList.toggle === "function" && !btn.classList.contains("evidence-btn-unavailable")) {
-        btn.classList.toggle("btn-primary", isSelected);
-      }
     });
   }
 
-  function openEvidenceDrawer(violation, triggerBtn) {
-    if (!violation || !el.evidenceDrawer) return;
-    violationsState.drawerOpen = true;
-    violationsState.selectedId = violation.id;
-    if (triggerBtn) {
-      violationsState.triggerButton = triggerBtn;
-    }
-    updateEvidenceDrawerContent(violation);
-    if (el.evidenceBackdrop) el.evidenceBackdrop.hidden = false;
-    el.evidenceDrawer.hidden = false;
-    syncActiveRowHighlight();
-    if (el.evidenceClose && typeof el.evidenceClose.focus === "function") {
-      el.evidenceClose.focus();
-    }
-  }
-
-  function closeEvidenceDrawer() {
-    if (!violationsState.drawerOpen) return;
-    const prevSelectedId = violationsState.selectedId;
-    const fallbackTrigger = violationsState.triggerButton;
-    violationsState.drawerOpen = false;
-    violationsState.selectedId = null;
-    violationsState.triggerButton = null;
-    if (el.evidenceDrawer) el.evidenceDrawer.hidden = true;
-    if (el.evidenceBackdrop) el.evidenceBackdrop.hidden = true;
-    syncActiveRowHighlight();
-
-    let focusTarget = null;
-    if (prevSelectedId != null && el.violationsBody && typeof el.violationsBody.querySelector === "function") {
-      focusTarget = el.violationsBody.querySelector('.evidence-btn[data-violation-id="' + String(prevSelectedId) + '"]');
-    }
-    if (!focusTarget) {
-      focusTarget = fallbackTrigger;
-    }
-    if (focusTarget && typeof focusTarget.focus === "function") {
-      focusTarget.focus();
-    }
-  }
-
-  function stepEvidenceDrawer(delta) {
-    if (!violationsState.drawerOpen || !violationsState.items.length) return;
-    const idx = violationsState.items.findIndex(function (item) {
-      return String(item.id) === String(violationsState.selectedId);
-    });
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= violationsState.items.length) return;
-    const nextItem = violationsState.items[nextIdx];
-    violationsState.selectedId = nextItem.id;
-    updateEvidenceDrawerContent(nextItem);
-    syncActiveRowHighlight();
-  }
-
-  function renderViolations(payload) {
+  function renderViolations(items, total) {
     if (!el.violationsBody) return;
-    const isArray = Array.isArray(payload);
-    const list = isArray ? payload : ((payload && payload.recent) || []);
-    const total = isArray
-      ? list.length
-      : (payload && payload.total != null ? Number(payload.total) : list.length);
-    const offset = isArray
-      ? violationsState.offset
-      : (payload && payload.offset != null ? Number(payload.offset) : violationsState.offset);
-    const limit = isArray
-      ? violationsState.limit
-      : (payload && payload.limit != null ? Number(payload.limit) : violationsState.limit);
+    const list = items || [];
+    currentViolations = list;
+    lastViolationsTotal = total != null ? total : null;
 
-    violationsState.items = list;
-    violationsState.total = total;
-    violationsState.offset = offset;
-    violationsState.limit = limit;
+    // Prune selections no longer on the current page.
+    const visibleSet = new Set(list.map(function (v) { return v.id; }));
+    Array.from(selectedIds).forEach(function (id) {
+      if (!visibleSet.has(id)) selectedIds.delete(id);
+    });
 
-    if (el.violationCount) {
-      el.violationCount.textContent = total + " matching";
-    }
-    if (el.violationsRange) {
-      if (!list.length || total <= 0) {
-        el.violationsRange.textContent = "Showing 0 of " + total;
-      } else {
-        const start = offset + 1;
-        const end = Math.min(offset + list.length, total);
-        el.violationsRange.textContent = "Showing " + start + "–" + end + " of " + total;
-      }
-    }
-    if (el.violationsPrev) el.violationsPrev.disabled = offset <= 0;
-    if (el.violationsNext) el.violationsNext.disabled = offset + list.length >= total;
-
-    const key = rowsKey(list) + "|" + total + "|" + offset + "|" +
-      (violationsState.drawerOpen ? String(violationsState.selectedId) : "") + "|" +
-      violationsState.type + "|" + violationsState.lane + "|" +
-      list.map(function (item) { return item && item.snapshot_url ? "1" : "0"; }).join("");
-    if (key === lastViolationsKey) return;
-    lastViolationsKey = key;
-
-    if (!list.length) {
-      const emptyMsg = (violationsState.type || violationsState.lane)
-        ? "No violations match the current filters."
-        : "No violations recorded yet.";
-      el.violationsBody.innerHTML = '<tr><td colspan="6" class="muted">' + T.esc(emptyMsg) + '</td></tr>';
+    const key = rowsKey(list) + "|t=" + (total != null ? total : "") + "|o=" + pageOffset +
+      "|s=" + (activeViolationId != null ? String(activeViolationId) : "") +
+      "|u=" + list.map(function (v) { return v && v.snapshot_url ? "1" : "0"; }).join("");
+    if (key === lastViolationsKey) {
+      updateBulkBar();
       return;
     }
+    lastViolationsKey = key;
 
+    const colSpan = canOperate ? 9 : 8;
+    if (!list.length) {
+      el.violationsBody.innerHTML = '<tr><td colspan="' + colSpan + '" class="muted">No violations matching the active filters.</td></tr>';
+      if (el.violationCount) el.violationCount.textContent = total != null ? String(total) : "0";
+      updatePagination(0, total);
+      updateBulkBar();
+      return;
+    }
+    if (el.violationCount) {
+      el.violationCount.textContent = total != null ? String(total) : String(list.length);
+    }
     el.violationsBody.innerHTML = list.map(function (v) {
-      const id = v.id != null ? String(v.id) : "";
-      const isSelected = violationsState.drawerOpen && id !== "" && String(violationsState.selectedId) === id;
+      const status = v.status || "pending";
+      const isSelected = activeViolationId != null && String(v.id) === String(activeViolationId);
+      const snapUrl = v.snapshot_url || "";
       const typeLabel = formatViolationType(v.type);
       const laneLabel = formatLabel(v.lane_id);
       const vehicleLabel = formatLabel(v.vehicle_class);
       const confidenceLabel = formatConfidence(v.confidence);
-      const timeLabel = formatDateTime(v.ts);
-      const hasSnapshot = Boolean(v.snapshot_url);
-      const btnClass = hasSnapshot
-        ? ("btn btn-small evidence-btn" + (isSelected ? " btn-primary" : ""))
-        : "btn btn-small btn-ghost evidence-btn evidence-btn-unavailable";
-      const btnText = hasSnapshot ? "View photo" : "Unavailable";
-      const ariaLabel = hasSnapshot
-        ? ("View photo evidence for " + typeLabel + " violation on " + laneLabel + " lane")
-        : ("Snapshot unavailable for " + typeLabel + " violation on " + laneLabel + " lane");
-      return '<tr class="violation-row' + (isSelected ? " is-active" : "") + '" data-violation-id="' + T.esc(id) + '">' +
-        '<td class="col-time">' + T.esc(timeLabel) + '</td>' +
+      const checkedAttr = selectedIds.has(v.id) ? " checked" : "";
+      const checkCell = canOperate
+        ? '<td class="col-check"><input type="checkbox" class="violation-check" data-id="' + T.esc(v.id) + '" aria-label="Select violation ' + T.esc(v.id) + '"' + checkedAttr + '></td>'
+        : "";
+      const thumbCell = snapUrl
+        ? '<td><button type="button" class="snap-thumb-btn open-review" data-id="' + T.esc(v.id) + '" aria-label="View snapshot for violation ' + T.esc(v.id) + '"><img class="snap-thumb-img" src="' + T.esc(snapUrl) + '" alt="Violation ' + T.esc(v.id) + ' snapshot" loading="lazy"></button></td>'
+        : '<td><span class="muted small">Unavailable</span></td>';
+      return '<tr class="violation-row' + (isSelected ? " is-active" : "") + '" data-id="' + T.esc(v.id) + '">' +
+        checkCell +
+        thumbCell +
+        '<td class="col-time">' + T.esc(formatDateTime(v.ts)) + '</td>' +
         '<td>' + T.esc(laneLabel) + '</td>' +
         '<td class="type-' + T.esc(v.type) + '">' + T.esc(typeLabel) + '</td>' +
         '<td>' + T.esc(vehicleLabel) + '</td>' +
         '<td class="col-num">' + T.esc(confidenceLabel) + '</td>' +
-        '<td class="col-action"><button class="' + btnClass + '" type="button" data-violation-id="' + T.esc(id) + '" aria-label="' + T.esc(ariaLabel) + '">' + btnText + '</button></td>' +
+        '<td><span class="status-badge status-' + T.esc(status) + '">' + T.esc(formatStatusLabel(status)) + '</span></td>' +
+        '<td class="col-action"><button type="button" class="btn btn-small btn-ghost open-review" data-id="' + T.esc(v.id) + '">' + (canOperate ? "Review" : "View") + '</button></td>' +
         '</tr>';
     }).join("");
+    updatePagination(list.length, total);
+    updateBulkBar();
 
-    if (violationsState.drawerOpen) {
-      const current = list.find(function (item) {
-        return String(item.id) === String(violationsState.selectedId);
-      });
-      if (current) {
-        updateEvidenceDrawerContent(current);
+    // Keep open drawer synchronized if the active violation changed.
+    if (activeViolationId != null) {
+      const updated = list.find(function (v) { return String(v.id) === String(activeViolationId); });
+      if (updated) populateReviewDrawer(updated);
+    }
+  }
+
+  function populateReviewDrawer(v) {
+    if (!el.reviewDrawer || !v) return;
+    const status = v.status || "pending";
+    const typeLabel = formatViolationType(v.type);
+    const laneLabel = formatLabel(v.lane_id);
+    const vehicleLabel = formatLabel(v.vehicle_class);
+    const confidenceLabel = formatConfidence(v.confidence);
+    if (el.reviewTitle) el.reviewTitle.textContent = "Violation #" + v.id;
+    if (el.reviewMetaId) el.reviewMetaId.textContent = "#" + v.id;
+    if (el.reviewMetaStatus) {
+      el.reviewMetaStatus.innerHTML = '<span class="status-badge status-' + T.esc(status) + '">' + T.esc(formatStatusLabel(status)) + '</span>';
+    }
+    if (el.reviewMetaTime) el.reviewMetaTime.textContent = formatDateTime(v.ts, { includeYear: true });
+    if (el.reviewMetaLane) el.reviewMetaLane.textContent = laneLabel;
+    if (el.reviewMetaType) {
+      el.reviewMetaType.textContent = typeLabel;
+      el.reviewMetaType.className = v.type ? "type-" + String(v.type) : "";
+    }
+    if (el.reviewMetaVehicle) el.reviewMetaVehicle.textContent = vehicleLabel;
+    if (el.reviewMetaConfidence) {
+      el.reviewMetaConfidence.textContent = confidenceLabel;
+    }
+    if (el.reviewMetaReviewer) {
+      el.reviewMetaReviewer.textContent = v.reviewed_by
+        ? (v.reviewed_by + (v.reviewed_at ? (" · " + formatDateTime(v.reviewed_at, { includeYear: true })) : ""))
+        : "Not reviewed";
+    }
+    if (el.reviewNotes) {
+      el.reviewNotes.value = v.notes || "";
+    }
+    const snapUrl = v.snapshot_url || "";
+    if (el.reviewSnapImg && el.reviewSnapEmpty) {
+      if (snapUrl) {
+        el.reviewSnapImg.alt = typeLabel + " violation on " + laneLabel + " lane (" + vehicleLabel + ")";
+        el.reviewSnapImg.src = snapUrl;
+        el.reviewSnapImg.classList.remove("hidden");
+        el.reviewSnapEmpty.classList.add("hidden");
+      } else {
+        el.reviewSnapImg.removeAttribute("src");
+        el.reviewSnapImg.classList.add("hidden");
+        el.reviewSnapEmpty.textContent = "No snapshot image available for this violation.";
+        el.reviewSnapEmpty.classList.remove("hidden");
       }
+    }
+    const idx = currentViolations.findIndex(function (item) {
+      return String(item.id) === String(v.id);
+    });
+    if (el.reviewPrev) el.reviewPrev.disabled = idx <= 0;
+    if (el.reviewNext) el.reviewNext.disabled = idx < 0 || idx >= currentViolations.length - 1;
+  }
+
+  function openReviewDrawer(violationId, triggerEl) {
+    if (!el.reviewDrawer) return;
+    const item = currentViolations.find(function (v) { return String(v.id) === String(violationId); });
+    if (!item) return;
+    activeViolationId = item.id;
+    drawerReturnFocus = triggerEl || document.activeElement || null;
+    populateReviewDrawer(item);
+    el.reviewDrawer.classList.remove("hidden");
+    syncActiveRowHighlight();
+    if (el.reviewClose && typeof el.reviewClose.focus === "function") {
+      el.reviewClose.focus();
+    }
+    T.announce("Opened review drawer for violation " + item.id + ".", "polite", { force: true });
+  }
+
+  function closeReviewDrawer() {
+    if (!el.reviewDrawer || el.reviewDrawer.classList.contains("hidden")) return;
+    const prevId = activeViolationId;
+    const fallbackTarget = drawerReturnFocus;
+    el.reviewDrawer.classList.add("hidden");
+    activeViolationId = null;
+    drawerReturnFocus = null;
+    syncActiveRowHighlight();
+    let target = null;
+    if (prevId != null && el.violationsBody && typeof el.violationsBody.querySelector === "function") {
+      target = el.violationsBody.querySelector('.open-review[data-id="' + String(prevId) + '"]');
+    }
+    if (!target) {
+      target = fallbackTarget;
+    }
+    if (target && typeof target.focus === "function") {
+      target.focus();
+    }
+    T.announce("Closed review drawer.", "polite", { force: true });
+  }
+
+  function stepReviewDrawer(delta) {
+    if (!el.reviewDrawer || el.reviewDrawer.classList.contains("hidden") || !currentViolations.length) return;
+    const idx = currentViolations.findIndex(function (item) {
+      return String(item.id) === String(activeViolationId);
+    });
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= currentViolations.length) return;
+    const nextItem = currentViolations[nextIdx];
+    activeViolationId = nextItem.id;
+    populateReviewDrawer(nextItem);
+    syncActiveRowHighlight();
+  }
+
+  async function submitSingleReview(nextStatus) {
+    if (!canOperate || activeViolationId == null) return;
+    const notes = el.reviewNotes ? el.reviewNotes.value : "";
+    try {
+      const resp = await T.fetchJSON("/api/violations/" + activeViolationId + "/review", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus, notes: notes }),
+      });
+      if (resp && resp.violation) {
+        populateReviewDrawer(resp.violation);
+      }
+      T.announce("Violation #" + activeViolationId + " marked " + formatStatusLabel(nextStatus) + ".", "polite", { force: true });
+      lastViolationsKey = null;
+      await violationsPoller.trigger();
+      if (auditPoller) await auditPoller.trigger();
+    } catch (err) {
+      T.announce("Review update failed: " + err.message, "assertive", { force: true });
+    }
+  }
+
+  async function submitBulkReview(nextStatus) {
+    if (!canOperate || selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const notes = el.bulkNotes ? el.bulkNotes.value : "";
+    try {
+      const resp = await T.fetchJSON("/api/violations/bulk-review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids, status: nextStatus, notes: notes }),
+      });
+      selectedIds.clear();
+      if (el.bulkNotes) el.bulkNotes.value = "";
+      updateBulkBar();
+      const updated = (resp && resp.updated) || ids.length;
+      T.announce(updated + " violations marked " + formatStatusLabel(nextStatus) + ".", "polite", { force: true });
+      lastViolationsKey = null;
+      await violationsPoller.trigger();
+      if (auditPoller) await auditPoller.trigger();
+    } catch (err) {
+      T.announce("Bulk review failed: " + err.message, "assertive", { force: true });
     }
   }
 
@@ -509,7 +626,7 @@
   async function refreshViolations() {
     try {
       const data = await T.fetchJSON(buildViolationsUrl());
-      renderViolations(data);
+      renderViolations(data.recent || [], data.total != null ? data.total : null);
     } catch (err) { /* handled by refresh */ }
   }
 
@@ -535,14 +652,14 @@
 
     function clearTimer() {
       if (timerId !== null) {
-        clearTimeout(timerId);
+        if (typeof clearTimeout === "function") clearTimeout(timerId);
         timerId = null;
       }
     }
 
     function schedule() {
       clearTimer();
-      if (document.hidden || isPaused) return;
+      if (document.hidden || isPaused || typeof setTimeout !== "function") return;
       timerId = setTimeout(tick, intervalMs);
     }
 
@@ -595,9 +712,153 @@
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);
   const pollers = [statsPoller, violationsPoller];
+  let auditPoller = null;
   if (el.auditBody) {
-    pollers.push(createPoller(refreshAudit, 5000));
+    auditPoller = createPoller(refreshAudit, 5000);
+    pollers.push(auditPoller);
   }
+
+  function handleFilterChange() {
+    pageOffset = 0;
+    lastViolationsKey = null;
+    syncExportLinks();
+    violationsPoller.trigger();
+  }
+
+  [el.filterStatus, el.filterLane, el.filterType, el.filterConfidence, el.filterFrom, el.filterTo].forEach(function (input) {
+    if (input) input.addEventListener("change", handleFilterChange);
+  });
+  if (el.filterReset) {
+    el.filterReset.addEventListener("click", function () {
+      if (el.filterStatus) el.filterStatus.value = "";
+      if (el.filterLane) el.filterLane.value = "";
+      if (el.filterType) el.filterType.value = "";
+      if (el.filterConfidence) el.filterConfidence.value = "";
+      if (el.filterFrom) el.filterFrom.value = "";
+      if (el.filterTo) el.filterTo.value = "";
+      handleFilterChange();
+    });
+  }
+  if (el.prevPage) {
+    el.prevPage.addEventListener("click", function () {
+      if (pageOffset > 0) {
+        pageOffset = Math.max(0, pageOffset - PAGE_SIZE);
+        lastViolationsKey = null;
+        violationsPoller.trigger();
+      }
+    });
+  }
+  if (el.nextPage) {
+    el.nextPage.addEventListener("click", function () {
+      if (lastViolationsTotal == null || (pageOffset + PAGE_SIZE) < lastViolationsTotal) {
+        pageOffset += PAGE_SIZE;
+        lastViolationsKey = null;
+        violationsPoller.trigger();
+      }
+    });
+  }
+  if (el.selectAll && canOperate) {
+    el.selectAll.addEventListener("change", function () {
+      const checked = Boolean(el.selectAll.checked);
+      currentViolations.forEach(function (v) {
+        if (checked) selectedIds.add(v.id);
+        else selectedIds.delete(v.id);
+      });
+      if (el.violationsBody) {
+        el.violationsBody.querySelectorAll(".violation-check").forEach(function (cb) {
+          cb.checked = checked;
+        });
+      }
+      updateBulkBar();
+    });
+  }
+  if (el.bulkConfirm && canOperate) {
+    el.bulkConfirm.addEventListener("click", function () { submitBulkReview("confirmed"); });
+  }
+  if (el.bulkFalsePositive && canOperate) {
+    el.bulkFalsePositive.addEventListener("click", function () { submitBulkReview("false_positive"); });
+  }
+  if (el.violationsBody) {
+    el.violationsBody.addEventListener("change", function (event) {
+      const target = event.target;
+      if (target && target.classList && target.classList.contains("violation-check")) {
+        const id = Number(target.dataset.id);
+        if (target.checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+        updateBulkBar();
+      }
+    });
+    el.violationsBody.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.closest && target.closest(".violation-check")) return;
+      const btn = target.closest ? target.closest(".open-review") : (target.dataset && target.dataset.id != null ? target : null);
+      if (btn) {
+        openReviewDrawer(btn.dataset.id, btn);
+        return;
+      }
+      const row = target.closest ? target.closest(".violation-row") : null;
+      if (row) {
+        openReviewDrawer(row.dataset.id, row.querySelector(".open-review") || row);
+      }
+    });
+  }
+  if (el.reviewSnapImg && el.reviewSnapEmpty) {
+    el.reviewSnapImg.addEventListener("error", function () {
+      el.reviewSnapImg.classList.add("hidden");
+      el.reviewSnapEmpty.textContent = "Snapshot image could not be loaded.";
+      el.reviewSnapEmpty.classList.remove("hidden");
+    });
+  }
+  if (el.reviewClose) {
+    el.reviewClose.addEventListener("click", closeReviewDrawer);
+  }
+  if (el.reviewPrev) {
+    el.reviewPrev.addEventListener("click", function () { stepReviewDrawer(-1); });
+  }
+  if (el.reviewNext) {
+    el.reviewNext.addEventListener("click", function () { stepReviewDrawer(1); });
+  }
+  if (el.reviewDrawer) {
+    el.reviewDrawer.addEventListener("click", function (event) {
+      if (event.target === el.reviewDrawer) closeReviewDrawer();
+    });
+  }
+  if (el.reviewConfirm && canOperate) {
+    el.reviewConfirm.addEventListener("click", function () { submitSingleReview("confirmed"); });
+  }
+  if (el.reviewFalsePositive && canOperate) {
+    el.reviewFalsePositive.addEventListener("click", function () { submitSingleReview("false_positive"); });
+  }
+  if (el.reviewPending && canOperate) {
+    el.reviewPending.addEventListener("click", function () { submitSingleReview("pending"); });
+  }
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", function (event) {
+      if (!el.reviewDrawer || el.reviewDrawer.classList.contains("hidden")) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeReviewDrawer();
+        return;
+      }
+      if (event.key === "Tab" && typeof el.reviewDrawer.querySelectorAll === "function") {
+        const focusables = Array.from(
+          el.reviewDrawer.querySelectorAll('button:not([disabled]), textarea:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')
+        );
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+  syncExportLinks();
 
   function setPaused(paused) {
     isPaused = Boolean(paused);
@@ -646,101 +907,15 @@
     });
   }
 
-  if (el.violationTypeFilter) {
-    el.violationTypeFilter.addEventListener("change", function () {
-      violationsState.type = el.violationTypeFilter.value || "";
-      violationsState.offset = 0;
-      lastViolationsKey = null;
-      violationsPoller.trigger();
-    });
-  }
-  if (el.violationLaneFilter) {
-    el.violationLaneFilter.addEventListener("change", function () {
-      violationsState.lane = el.violationLaneFilter.value || "";
-      violationsState.offset = 0;
-      lastViolationsKey = null;
-      violationsPoller.trigger();
-    });
-  }
-  if (el.violationClearFilters) {
-    el.violationClearFilters.addEventListener("click", function () {
-      violationsState.type = "";
-      violationsState.lane = "";
-      violationsState.offset = 0;
-      if (el.violationTypeFilter) el.violationTypeFilter.value = "";
-      if (el.violationLaneFilter) el.violationLaneFilter.value = "";
-      lastViolationsKey = null;
-      violationsPoller.trigger();
-    });
-  }
-  if (el.violationsPrev) {
-    el.violationsPrev.addEventListener("click", function () {
-      if (violationsState.offset <= 0) return;
-      violationsState.offset = Math.max(0, violationsState.offset - violationsState.limit);
-      lastViolationsKey = null;
-      violationsPoller.trigger();
-    });
-  }
-  if (el.violationsNext) {
-    el.violationsNext.addEventListener("click", function () {
-      if (violationsState.offset + violationsState.items.length >= violationsState.total) return;
-      violationsState.offset += violationsState.limit;
-      lastViolationsKey = null;
-      violationsPoller.trigger();
-    });
-  }
-  if (el.violationsBody) {
-    el.violationsBody.addEventListener("click", function (event) {
-      const target = event && event.target;
-      const btn = target && typeof target.closest === "function"
-        ? target.closest(".evidence-btn")
-        : (target && target.dataset && target.dataset.violationId != null ? target : null);
-      if (!btn) return;
-      const id = btn.dataset ? btn.dataset.violationId : null;
-      if (!id) return;
-      const item = violationsState.items.find(function (v) {
-        return String(v.id) === String(id);
-      });
-      if (item) {
-        openEvidenceDrawer(item, btn);
-      }
-    });
-  }
-  if (el.evidenceClose) {
-    el.evidenceClose.addEventListener("click", closeEvidenceDrawer);
-  }
-  if (el.evidenceBackdrop) {
-    el.evidenceBackdrop.addEventListener("click", closeEvidenceDrawer);
-  }
-  if (el.evidencePrev) {
-    el.evidencePrev.addEventListener("click", function () { stepEvidenceDrawer(-1); });
-  }
-  if (el.evidenceNext) {
-    el.evidenceNext.addEventListener("click", function () { stepEvidenceDrawer(1); });
-  }
-  if (el.evidenceImage) {
-    el.evidenceImage.addEventListener("error", function () {
-      if (violationsState.drawerOpen) {
-        showUnavailableSnapshot();
-      }
-    });
-  }
   if (typeof document.addEventListener === "function") {
-    document.addEventListener("keydown", function (event) {
-      if (event && event.key === "Escape" && violationsState.drawerOpen) {
-        if (typeof event.preventDefault === "function") event.preventDefault();
-        closeEvidenceDrawer();
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        pollers.forEach(function (p) { p.pause(); });
+      } else if (!isPaused) {
+        pollers.forEach(function (p) { p.resume(); });
       }
     });
   }
-
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      pollers.forEach(function (p) { p.pause(); });
-    } else if (!isPaused) {
-      pollers.forEach(function (p) { p.resume(); });
-    }
-  });
 
   pollers.forEach(function (p) { p.start(); });
 })();

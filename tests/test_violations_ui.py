@@ -17,25 +17,25 @@ def test_dashboard_template_renders_violation_filters_pagination_and_drawer(admi
 
     for element_id in (
         "violation-count",
-        "violation-type-filter",
-        "violation-lane-filter",
-        "violation-clear-filters",
-        "violations-range",
+        "filter-status",
+        "filter-type",
+        "filter-lane",
+        "filter-reset",
+        "violations-page-info",
         "violations-prev",
         "violations-next",
-        "evidence-drawer",
-        "evidence-drawer-close",
-        "evidence-image",
-        "evidence-unavailable",
-        "evidence-prev",
-        "evidence-next",
+        "review-drawer",
+        "review-close",
+        "review-snapshot-img",
+        "review-snapshot-empty",
+        "review-prev",
+        "review-next",
     ):
         assert f'id="{element_id}"' in body, f"missing #{element_id} in index.html"
 
-    assert '<th scope="col" class="col-action">Evidence</th>' in body
     assert 'role="dialog"' in body
     assert 'aria-modal="true"' in body
-    assert 'aria-labelledby="evidence-drawer-title"' in body
+    assert 'aria-labelledby="review-drawer-title"' in body
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node runtime not available")
@@ -66,6 +66,12 @@ function makeElement(id, attrs = {{}}) {{
     children: [],
     classList: {{
       _set: new Set((attrMap.className || "").split(/\\s+/).filter(Boolean)),
+      add(name) {{
+        this._set.add(name);
+      }},
+      remove(name) {{
+        this._set.delete(name);
+      }},
       toggle(name, force) {{
         if (force) this._set.add(name);
         else this._set.delete(name);
@@ -115,8 +121,8 @@ function makeElement(id, attrs = {{}}) {{
 }}
 
 let lastFocused = null;
-const triggerBtn101 = makeElement("btn-101", {{ dataset: {{ violationId: "101" }} }});
-const triggerBtn102 = makeElement("btn-102", {{ dataset: {{ violationId: "102" }} }});
+const triggerBtn101 = makeElement("btn-101", {{ dataset: {{ id: "101" }} }});
+const triggerBtn102 = makeElement("btn-102", {{ dataset: {{ id: "102" }} }});
 
 const elements = {{
   "signal-grid": makeElement("signal-grid", {{ dataset: {{ lanes: JSON.stringify(["north", "south"]) }} }}),
@@ -125,29 +131,36 @@ const elements = {{
   "density-bars": makeElement("density-bars"),
   "violations-body": makeElement("violations-body"),
   "violation-count": makeElement("violation-count"),
-  "violation-type-filter": makeElement("violation-type-filter"),
-  "violation-lane-filter": makeElement("violation-lane-filter"),
-  "violation-clear-filters": makeElement("violation-clear-filters"),
-  "violations-range": makeElement("violations-range"),
+  "filter-status": makeElement("filter-status"),
+  "filter-type": makeElement("filter-type"),
+  "filter-lane": makeElement("filter-lane"),
+  "filter-confidence": makeElement("filter-confidence"),
+  "filter-from": makeElement("filter-from"),
+  "filter-to": makeElement("filter-to"),
+  "filter-reset": makeElement("filter-reset"),
+  "violations-page-info": makeElement("violations-page-info"),
   "violations-prev": makeElement("violations-prev", {{ disabled: true }}),
   "violations-next": makeElement("violations-next", {{ disabled: true }}),
-  "evidence-drawer-backdrop": makeElement("evidence-drawer-backdrop", {{ hidden: true }}),
-  "evidence-drawer": makeElement("evidence-drawer", {{ hidden: true }}),
-  "evidence-drawer-close": makeElement("evidence-drawer-close"),
-  "evidence-image": makeElement("evidence-image", {{ hidden: true }}),
-  "evidence-unavailable": makeElement("evidence-unavailable", {{ hidden: true }}),
-  "evidence-time": makeElement("evidence-time"),
-  "evidence-lane": makeElement("evidence-lane"),
-  "evidence-type": makeElement("evidence-type"),
-  "evidence-vehicle": makeElement("evidence-vehicle"),
-  "evidence-confidence": makeElement("evidence-confidence"),
-  "evidence-prev": makeElement("evidence-prev", {{ disabled: true }}),
-  "evidence-next": makeElement("evidence-next", {{ disabled: true }}),
+  "review-drawer": makeElement("review-drawer", {{ className: "drawer-backdrop hidden" }}),
+  "review-drawer-title": makeElement("review-drawer-title"),
+  "review-close": makeElement("review-close"),
+  "review-snapshot-img": makeElement("review-snapshot-img", {{ className: "hidden" }}),
+  "review-snapshot-empty": makeElement("review-snapshot-empty"),
+  "review-meta-id": makeElement("review-meta-id"),
+  "review-meta-status": makeElement("review-meta-status"),
+  "review-meta-time": makeElement("review-meta-time"),
+  "review-meta-lane": makeElement("review-meta-lane"),
+  "review-meta-type": makeElement("review-meta-type"),
+  "review-meta-vehicle": makeElement("review-meta-vehicle"),
+  "review-meta-confidence": makeElement("review-meta-confidence"),
+  "review-meta-reviewer": makeElement("review-meta-reviewer"),
+  "review-prev": makeElement("review-prev", {{ disabled: true }}),
+  "review-next": makeElement("review-next", {{ disabled: true }}),
 }};
 
 elements["violations-body"]._querySelector = function (sel) {{
-  if (sel.includes('data-violation-id="101"')) return triggerBtn101;
-  if (sel.includes('data-violation-id="102"')) return triggerBtn102;
+  if (sel.includes('data-id="101"')) return triggerBtn101;
+  if (sel.includes('data-id="102"')) return triggerBtn102;
   return null;
 }};
 
@@ -165,6 +178,7 @@ const sandbox = {{
   Boolean,
   Object,
   Array,
+  Set,
   isNaN,
   encodeURIComponent,
   setTimeout(fn, ms) {{
@@ -206,6 +220,7 @@ const sandbox = {{
                 type: "FOOTPATH",
                 vehicle_class: "motorcycle",
                 confidence: 0.874,
+                status: "pending",
                 snapshot_url: null,
               }},
             ],
@@ -222,6 +237,7 @@ const sandbox = {{
                 type: "RED_LIGHT",
                 vehicle_class: "car",
                 confidence: 0.92,
+                status: "pending",
                 snapshot_url: "/api/violations/101/snapshot",
               }},
               {{
@@ -231,6 +247,7 @@ const sandbox = {{
                 type: "FOOTPATH",
                 vehicle_class: "motorcycle",
                 confidence: 0.874,
+                status: "pending",
                 snapshot_url: null,
               }},
             ],
@@ -253,31 +270,31 @@ sandbox.globalThis = sandbox;
   out.dateTimeSample = sandbox.window.Traffic.dateTime("2026-12-26T14:22:08Z");
   out.dateTimeWithYear = sandbox.window.Traffic.dateTime("2026-12-26T14:22:08Z", {{ includeYear: true }});
   out.initialCount = elements["violation-count"].textContent;
-  out.initialRange = elements["violations-range"].textContent;
+  out.initialRange = elements["violations-page-info"].textContent;
   out.initialHtml = elements["violations-body"].innerHTML;
   out.prevDisabledInitial = elements["violations-prev"].disabled;
   out.nextDisabledInitial = elements["violations-next"].disabled;
 
-  // Open evidence drawer on row 101 (has snapshot)
+  // Open review drawer on row 101 (has snapshot)
   elements["violations-body"].dispatch("click", {{ target: triggerBtn101 }});
-  out.drawerHiddenAfterOpen = elements["evidence-drawer"].hidden;
-  out.drawerImgSrc = elements["evidence-image"].src;
-  out.drawerImgHidden = elements["evidence-image"].hidden;
-  out.drawerUnavailableHidden = elements["evidence-unavailable"].hidden;
-  out.drawerType = elements["evidence-type"].textContent;
-  out.drawerConfidence = elements["evidence-confidence"].textContent;
-  out.focusOnCloseBtn = lastFocused === elements["evidence-drawer-close"];
+  out.drawerHiddenAfterOpen = elements["review-drawer"].classList.contains("hidden");
+  out.drawerImgSrc = elements["review-snapshot-img"].src;
+  out.drawerImgHidden = elements["review-snapshot-img"].classList.contains("hidden");
+  out.drawerUnavailableHidden = elements["review-snapshot-empty"].classList.contains("hidden");
+  out.drawerType = elements["review-meta-type"].textContent;
+  out.drawerConfidence = elements["review-meta-confidence"].textContent;
+  out.focusOnCloseBtn = lastFocused === elements["review-close"];
 
   // Step to next incident (row 102, missing snapshot)
-  elements["evidence-next"].dispatch("click");
-  out.afterNextImgHidden = elements["evidence-image"].hidden;
-  out.afterNextUnavailableHidden = elements["evidence-unavailable"].hidden;
-  out.afterNextType = elements["evidence-type"].textContent;
-  out.afterNextConfidence = elements["evidence-confidence"].textContent;
+  elements["review-next"].dispatch("click");
+  out.afterNextImgHidden = elements["review-snapshot-img"].classList.contains("hidden");
+  out.afterNextUnavailableHidden = elements["review-snapshot-empty"].classList.contains("hidden");
+  out.afterNextType = elements["review-meta-type"].textContent;
+  out.afterNextConfidence = elements["review-meta-confidence"].textContent;
 
   // Close with Escape and verify focus restored to row button 102
   sandbox.document.dispatch("keydown", {{ key: "Escape" }});
-  out.drawerHiddenAfterEsc = elements["evidence-drawer"].hidden;
+  out.drawerHiddenAfterEsc = elements["review-drawer"].classList.contains("hidden");
   out.focusRestoredId = lastFocused ? lastFocused.id : null;
 
   // Pagination: click Next -> offset=25
@@ -287,10 +304,10 @@ sandbox.globalThis = sandbox;
   out.lastUrlAfterNext = fetchUrls.filter((u) => u.startsWith("/api/violations")).slice(-1)[0];
 
   // Filter by FOOTPATH + south -> offset resets to 0
-  elements["violation-type-filter"].value = "FOOTPATH";
-  elements["violation-type-filter"].dispatch("change");
-  elements["violation-lane-filter"].value = "south";
-  elements["violation-lane-filter"].dispatch("change");
+  elements["filter-type"].value = "FOOTPATH";
+  elements["filter-type"].dispatch("change");
+  elements["filter-lane"].value = "south";
+  elements["filter-lane"].dispatch("change");
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   out.filteredUrl = fetchUrls.filter((u) => u.startsWith("/api/violations")).slice(-1)[0];
@@ -303,7 +320,7 @@ sandbox.globalThis = sandbox;
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   out.pollUrlPreserved = fetchUrls.filter((u) => u.startsWith("/api/violations")).slice(-1)[0];
-  out.drawerStillOpenAfterPoll = !elements["evidence-drawer"].hidden;
+  out.drawerStillOpenAfterPoll = !elements["review-drawer"].classList.contains("hidden");
 
   console.log(JSON.stringify(out));
 }})().catch((err) => {{
@@ -322,14 +339,13 @@ sandbox.globalThis = sandbox;
 
     assert "2026" in result["dateTimeWithYear"]
     assert result["dateTimeSample"] != "—"
-    assert result["initialCount"] == "64 matching"
+    assert result["initialCount"] == "64"
     assert result["initialRange"] == "Showing 1–2 of 64"
     assert "Red light" in result["initialHtml"]
     assert "Footpath" in result["initialHtml"]
     assert "RED_LIGHT<" not in result["initialHtml"]
     assert "92%" in result["initialHtml"]
     assert "87%" in result["initialHtml"]
-    assert "View photo" in result["initialHtml"]
     assert "Unavailable" in result["initialHtml"]
     assert result["prevDisabledInitial"] is True
     assert result["nextDisabledInitial"] is False
@@ -353,8 +369,8 @@ sandbox.globalThis = sandbox;
     assert "offset=25" in result["lastUrlAfterNext"]
     assert "type=FOOTPATH" in result["filteredUrl"]
     assert "lane=south" in result["filteredUrl"]
-    assert "offset=" not in result["filteredUrl"]
-    assert result["filteredCount"] == "3 matching"
+    assert "offset=0" in result["filteredUrl"]
+    assert result["filteredCount"] == "3"
     assert "type=FOOTPATH" in result["pollUrlPreserved"]
     assert "lane=south" in result["pollUrlPreserved"]
     assert result["drawerStillOpenAfterPoll"] is True
