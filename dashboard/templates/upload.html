@@ -27,6 +27,7 @@
 
     <div id="result-panel" class="result hidden" role="status" aria-live="off">
       <h2>Analysis complete</h2>
+      <p id="result-name" class="muted small hidden"></p>
       <div class="kpis kpis-small">
         <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
         <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
@@ -34,9 +35,33 @@
         <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations">0</strong></div>
       </div>
       <a id="result-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Open annotated video</a>
+      <p id="result-unavailable" class="muted small hidden">Annotated video file is no longer available on disk.</p>
     </div>
 
     {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
+  </article>
+
+  <article class="panel" id="recent-jobs-panel">
+    <header class="panel-head">
+      <h2>Recent analyses</h2>
+      <span id="recent-jobs-count" class="badge">0</span>
+    </header>
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Recent video analyses</caption>
+        <thead>
+          <tr>
+            <th scope="col">Clip</th>
+            <th scope="col">Status</th>
+            <th scope="col">Violations</th>
+            <th scope="col">Output</th>
+          </tr>
+        </thead>
+        <tbody id="recent-jobs-body">
+          <tr><td colspan="4" class="muted">No video analyses yet. Upload a clip above to get started.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </article>
 </section>
 {% endblock %}
