@@ -10,7 +10,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
 
 from contextlib import contextmanager
 from werkzeug.serving import make_server
