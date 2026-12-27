@@ -205,6 +205,7 @@ class SmartSignalController:
             now = time.monotonic() if now is None else now
             try:
                 effective_duration = max(1.0, float(duration))
+                self._initialized = True
                 self._emergency_lane = lane
                 self._emergency_until = now + effective_duration
                 self._start_phase(lane, now, reason)
