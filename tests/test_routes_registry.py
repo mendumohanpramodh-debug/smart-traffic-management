@@ -35,6 +35,7 @@ EXPECTED_ROUTES: dict[str, tuple[str, set[str]]] = {
     "api_users": ("/api/users", {"GET"}),
     "api_users_create": ("/api/users", {"POST"}),
     "upload": ("/upload", {"GET", "POST"}),
+    "api_jobs": ("/api/jobs", {"GET"}),
     "api_job": ("/api/jobs/<job_id>", {"GET"}),
     "output_file": ("/output/<path:name>", {"GET"}),
 }
@@ -63,6 +64,7 @@ def test_all_template_and_security_url_for_endpoints_resolve(app):
         assert url_for("stream") == "/stream"
         assert url_for("snapshot") == "/snapshot.jpg"
         assert url_for("upload") == "/upload"
+        assert url_for("api_jobs") == "/api/jobs"
         assert url_for("api_job", job_id="abc123") == "/api/jobs/abc123"
 
 
