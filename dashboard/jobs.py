@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import inspect
 import logging
 import threading
@@ -79,6 +80,35 @@ class JobManager:
         has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
         return has_varargs or len(positional) >= 2
 
+    @staticmethod
+    def _build_progress(job: dict) -> dict:
+        status = job.get("status")
+        result = job.get("result") if isinstance(job.get("result"), dict) else None
+        raw_total = job.get("frames_total")
+        total = int(raw_total) if raw_total is not None and int(raw_total) > 0 else None
+        done = max(0, int(job.get("frames_processed") or 0))
+        processed = done
+        if result is not None:
+            if result.get("frames_total") is not None:
+                total = max(0, int(result["frames_total"]))
+                done = total
+            if result.get("frames_processed") is not None:
+                processed = max(0, int(result["frames_processed"]))
+        if status == "done":
+            percent: int | None = 100
+        elif status == "queued":
+            percent = 0
+        elif total:
+            percent = min(100, max(0, round((done / total) * 100)))
+        else:
+            percent = None
+        return {
+            "frames_done": done,
+            "frames_total": total,
+            "frames_processed": processed,
+            "percent": percent,
+        }
+
     def _persist_update(self, job_id: str, **fields: Any) -> None:
         if self._db is None:
             return
@@ -93,14 +123,16 @@ class JobManager:
         func: Callable[..., dict],
         meta: dict | None = None,
         *,
+        job_id: str | None = None,
         frames_total: int = 0,
         username: str | None = None,
         on_cancel: Callable[[], None] | None = None,
     ) -> str:
-        job_id = uuid.uuid4().hex[:12]
-        meta_dict = dict(meta or {})
+        job_id = job_id or uuid.uuid4().hex[:12]
+        meta_dict = copy.deepcopy(meta) if meta else {}
         effective_user = username if username is not None else meta_dict.get("username")
         created_at = time.time()
+        total_int = max(0, int(frames_total or 0))
         job = {
             "id": job_id,
             "name": name,
@@ -109,7 +141,13 @@ class JobManager:
             "started": None,
             "finished": None,
             "frames_processed": 0,
-            "frames_total": max(0, int(frames_total or 0)),
+            "frames_total": total_int,
+            "progress": {
+                "frames_done": 0,
+                "frames_total": total_int if total_int > 0 else None,
+                "frames_processed": 0,
+                "percent": 0,
+            },
             "result": None,
             "error": None,
             "upload_id": None,
@@ -150,19 +188,17 @@ class JobManager:
                     self._on_cancel.pop(job_id, None)
                 raise
 
-        def progress_cb(frames_done: int, total: int) -> None:
-            done_int = max(0, int(frames_done))
-            total_int = max(done_int, int(total)) if total else max(0, int(total))
-            with self._lock:
-                job["frames_processed"] = done_int
-                if total_int > 0:
-                    job["frames_total"] = total_int
-                effective_total = job["frames_total"]
-            if self._db is not None:
-                try:
-                    self._db.update_job_progress(job_id, done_int, effective_total)
-                except Exception as exc:  # pragma: no cover
-                    logger.warning("failed to persist job %s progress: %s", job_id, exc)
+        def progress_cb(
+            frames_done: int,
+            total: int | None = None,
+            frames_processed: int | None = None,
+        ) -> None:
+            self.update_progress(
+                job_id,
+                frames_done,
+                total,
+                frames_processed if frames_processed is not None else frames_done,
+            )
 
         accepts_hooks = self._accepts_runtime_hooks(func)
 
@@ -222,6 +258,15 @@ class JobManager:
                     job["frames_total"] = final_total
                     job["frames_processed"] = final_done
                     job["finished"] = finished_ts
+                    progress = job["progress"]
+                    if isinstance(result, dict):
+                        if result.get("frames_total") is not None:
+                            total = max(0, int(result["frames_total"]))
+                            progress["frames_total"] = total
+                            progress["frames_done"] = total
+                        if result.get("frames_processed") is not None:
+                            progress["frames_processed"] = max(0, int(result["frames_processed"]))
+                    progress["percent"] = 100
                 self._persist_update(
                     job_id,
                     status="done",
@@ -278,6 +323,38 @@ class JobManager:
             raise
         return job_id
 
+    def update_progress(
+        self,
+        job_id: str,
+        frames_done: int,
+        frames_total: int | None = None,
+        frames_processed: int = 0,
+    ) -> None:
+        done = max(0, int(frames_done))
+        total = int(frames_total) if frames_total is not None and int(frames_total) > 0 else None
+        processed = max(0, int(frames_processed))
+        percent = min(100, max(0, round((done / total) * 100))) if total else None
+        effective_total = 0
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job["progress"] = {
+                "frames_done": done,
+                "frames_total": total,
+                "frames_processed": processed,
+                "percent": percent,
+            }
+            job["frames_processed"] = done
+            if total is not None:
+                job["frames_total"] = max(done, total)
+            effective_total = int(job.get("frames_total") or 0)
+        if self._db is not None:
+            try:
+                self._db.update_job_progress(job_id, done, effective_total)
+            except Exception as exc:  # pragma: no cover
+                logger.warning("failed to persist job %s progress: %s", job_id, exc)
+
     def cancel(self, job_id: str, wait_timeout: float = 0.5) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -288,11 +365,11 @@ class JobManager:
                 # Check DB for historical/terminal jobs
                 pass
             elif job["status"] in TERMINAL:
-                return dict(job)
+                return copy.deepcopy(job)
 
         if job is None:
             if self._db is not None:
-                return self._db.get_job(job_id)
+                return self.get(job_id)
             return None
 
         if cancel_event is not None:
@@ -352,20 +429,35 @@ class JobManager:
             self._futures.pop(jid, None)
             self._on_cancel.pop(jid, None)
 
+    def _attach_progress(self, job: dict) -> dict:
+        with self._lock:
+            mem = self._jobs.get(job["id"])
+            if mem is not None and "progress" in mem:
+                job["progress"] = copy.deepcopy(mem["progress"])
+            elif "progress" not in job:
+                job["progress"] = self._build_progress(job)
+        return job
+
     def get(self, job_id: str) -> dict | None:
         if self._db is not None:
             db_job = self._db.get_job(job_id)
             if db_job is not None:
-                return db_job
+                return self._attach_progress(copy.deepcopy(db_job))
         with self._lock:
             job = self._jobs.get(job_id)
-            return dict(job) if job else None
+            return copy.deepcopy(job) if job else None
 
     def list(self, limit: int = 50) -> list[dict]:
         if self._db is not None:
-            return self._db.list_jobs(limit=limit)
+            db_jobs = [self._attach_progress(copy.deepcopy(j)) for j in self._db.list_jobs(limit=limit)]
+            seen = {j["id"] for j in db_jobs}
+            with self._lock:
+                extra = [copy.deepcopy(j) for jid, j in self._jobs.items() if jid not in seen]
+            combined = db_jobs + extra
+            combined.sort(key=lambda j: j.get("created") or 0, reverse=True)
+            return combined[: int(limit)]
         with self._lock:
             return [
-                dict(j)
+                copy.deepcopy(j)
                 for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)[: int(limit)]
             ]

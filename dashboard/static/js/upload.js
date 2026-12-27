@@ -29,6 +29,7 @@
   const peakBars = document.getElementById("peak-lane-bars");
   const resultCsvLink = document.getElementById("result-csv-link");
   const resultLink = document.getElementById("result-link");
+  const resultUnavailable = document.getElementById("result-unavailable");
 
   const resultVideo = document.getElementById("result-video");
   const videoPlaceholder = document.getElementById("video-placeholder");
@@ -37,7 +38,7 @@
   const codecWarning = document.getElementById("codec-warning");
 
   const uploadsCount = document.getElementById("uploads-count");
-  const uploadsTbody = document.getElementById("uploads-tbody");
+  const uploadsTbody = document.getElementById("uploads-tbody") || document.getElementById("recent-jobs-body");
 
   const MAX_POLL_RETRIES = 5;
   const BASE_POLL_MS = 1000;
@@ -82,13 +83,22 @@
     fileName.textContent = "Selected: " + file.name + " · " + (file.size / (1024 * 1024)).toFixed(1) + " MB";
   }
 
-  function setProgressUI(label, pct, showCancel, dotState) {
+  function setProgressUI(label, pct, showCancel, dotState, indeterminate) {
     if (activeJobBar) activeJobBar.classList.remove("hidden");
     progressWrap.classList.remove("hidden");
     status.textContent = label;
-    const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-    if (progressPct) progressPct.textContent = clamped + "%";
-    T.setMeterValue(progressWrap, progressBar, clamped, 100, clamped + "%");
+    if (indeterminate) {
+      progressWrap.classList.add("progress-indeterminate");
+      progressBar.style.width = "";
+      progressWrap.removeAttribute("aria-valuenow");
+      progressWrap.setAttribute("aria-valuetext", label);
+      if (progressPct) progressPct.textContent = "";
+    } else {
+      progressWrap.classList.remove("progress-indeterminate");
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      if (progressPct) progressPct.textContent = clamped + "%";
+      T.setMeterValue(progressWrap, progressBar, clamped, 100, clamped + "%");
+    }
     if (cancelBtn) {
       cancelBtn.classList.toggle("hidden", !showCancel);
       cancelBtn.disabled = false;
@@ -101,6 +111,7 @@
   function hideProgressUI() {
     if (activeJobBar) activeJobBar.classList.add("hidden");
     progressWrap.classList.add("hidden");
+    progressWrap.classList.remove("progress-indeterminate");
     if (cancelBtn) cancelBtn.classList.add("hidden");
     T.setMeterValue(progressWrap, progressBar, 0, 100, "0%");
     if (progressPct) progressPct.textContent = "";
@@ -177,6 +188,9 @@
     const available = record.output_available !== false && outputUrl !== "#";
     resultLink.href = available ? outputUrl : "#";
     resultLink.classList.toggle("hidden", !available);
+    if (resultUnavailable) {
+      resultUnavailable.classList.toggle("hidden", available);
+    }
 
     if (reviewMeta) reviewMeta.textContent = clipName;
     if (reviewBadge) reviewBadge.classList.toggle("hidden", !available);
@@ -212,15 +226,15 @@
   function renderHistoryTable() {
     if (!uploadsTbody) return;
     const rows = [];
-    const seenUploadIds = new Set();
 
     // Active / non-done jobs from /api/jobs first (queued, running, cancelled, error)
     cachedJobs.forEach(function (job) {
       if (job.status === "done" && job.upload_id != null) {
         return; // Shown via /api/uploads with full persisted metadata
       }
-      const processed = Number(job.frames_processed || 0);
-      const total = Number(job.frames_total || 0);
+      const prog = job.progress || {};
+      const processed = Number(prog.frames_done != null ? prog.frames_done : (job.frames_processed || 0));
+      const total = Number(prog.frames_total != null ? prog.frames_total : (job.frames_total || 0));
       const frameText = total > 0 ? fmtNum(processed) + " / " + fmtNum(total) : fmtNum(processed);
       const isActive = job.status === "queued" || job.status === "running";
       const pillDot = isActive ? '<span class="status-pill-dot" aria-hidden="true"></span>' : "";
@@ -243,7 +257,6 @@
 
     // Persisted completed uploads from /api/uploads
     cachedUploads.forEach(function (up) {
-      seenUploadIds.add(up.id);
       const isSelected = selectedUploadId != null && Number(selectedUploadId) === Number(up.id);
       const reportUrl = up.report_url || "/api/uploads/" + encodeURIComponent(up.id) + "/report.csv";
       const violClass = Number(up.violations || 0) > 0 ? "kpi-warn" : "";
@@ -316,21 +329,26 @@
   }
 
   function formatJobProgress(job) {
-    const processed = Number(job.frames_processed || 0);
-    const total = Number(job.frames_total || 0);
+    const prog = job.progress || {};
+    const processed = Number(prog.frames_done != null ? prog.frames_done : (job.frames_processed || 0));
+    const total = Number(prog.frames_total != null ? prog.frames_total : (job.frames_total || 0));
     if (job.status === "queued") {
-      return { label: "Queued · " + (job.name || "waiting for worker"), pct: 0 };
+      return { label: "Queued · " + (job.name || "waiting for worker"), pct: 0, indeterminate: false };
     }
     if (total > 0) {
-      const pct = Math.min(100, Math.round((processed / total) * 100));
+      const pct = prog.percent != null && Number.isFinite(Number(prog.percent))
+        ? Math.min(100, Math.max(0, Math.round(Number(prog.percent))))
+        : Math.min(100, Math.round((processed / total) * 100));
       return {
         label: "Processing · " + fmtNum(processed) + " / " + fmtNum(total) + " frames",
         pct: pct,
+        indeterminate: false,
       };
     }
     return {
       label: "Processing · " + fmtNum(processed) + " frames",
       pct: processed > 0 ? 50 : 5,
+      indeterminate: true,
     };
   }
 
@@ -338,7 +356,7 @@
     activeJobId = job.id;
     button.disabled = true;
     const prog = formatJobProgress(job);
-    setProgressUI(prog.label, prog.pct, true, "live");
+    setProgressUI(prog.label, prog.pct, true, "live", prog.indeterminate);
     poll(job.id, job.status || "queued");
   }
 
@@ -354,7 +372,7 @@
           stopPolling();
           activeJobId = null;
           button.disabled = false;
-          setProgressUI("Cancelled", 0, false, "paused");
+          setProgressUI("Cancelled", 0, false, "paused", false);
         }
         T.announce("Video analysis cancelled.", "polite", { force: true });
         await refreshHistory(false);
@@ -380,15 +398,16 @@
       if (activeJobId !== jobId) return;
       try {
         const job = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId));
+        if (activeJobId !== jobId) return;
         pollFailureCount = 0;
 
         if (job.status === "done") {
           stopPolling();
           activeJobId = null;
           button.disabled = false;
-          setProgressUI("Complete", 100, false, "live");
+          setProgressUI("Complete", 100, false, "live", false);
           const result = job.result || {};
-          const processed = result.frames_processed || 0;
+          const processed = result.frames_processed != null ? result.frames_processed : (result.frames_total || 0);
           const violations = result.violations_total || 0;
           showAnalysis(Object.assign({ id: job.upload_id, upload_id: job.upload_id }, result));
           T.announce(
@@ -403,7 +422,7 @@
           stopPolling();
           activeJobId = null;
           button.disabled = false;
-          setProgressUI("Cancelled", 0, false, "paused");
+          setProgressUI("Cancelled", 0, false, "paused", false);
           T.announce("Video analysis cancelled.", "polite");
           await refreshHistory(false);
           return;
@@ -413,14 +432,14 @@
           stopPolling();
           activeJobId = null;
           button.disabled = false;
-          setProgressUI("Failed", 0, false, "down");
+          setProgressUI("Failed", 0, false, "down", false);
           showError(job.error || "analysis failed");
           await refreshHistory(false);
           return;
         }
 
         const prog = formatJobProgress(job);
-        setProgressUI(prog.label, prog.pct, true, "live");
+        setProgressUI(prog.label, prog.pct, true, "live", prog.indeterminate);
 
         if (job.status && job.status !== lastPhase) {
           lastPhase = job.status;
@@ -469,7 +488,7 @@
         xhr.upload.onprogress = function (evt) {
           if (evt.lengthComputable && evt.total > 0) {
             const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
-            setProgressUI("Uploading · " + pct + "%", pct, false, "live");
+            setProgressUI("Uploading · " + pct + "%", pct, false, "live", false);
           }
         };
       }
@@ -529,17 +548,19 @@
 
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
+    if (button.disabled) return;
     clearError();
     if (!input.files || !input.files.length) {
       showError("Choose a video first.");
       return;
     }
+    stopPolling();
     button.disabled = true;
-    setProgressUI("Uploading…", 0, false, "live");
+    setProgressUI("Uploading…", 0, false, "live", false);
     T.announce("Uploading video.", "polite", { force: true });
     try {
       const payload = await uploadWithProgress(input.files[0]);
-      setProgressUI("Queued · waiting for worker", 0, true, "live");
+      setProgressUI("Queued · waiting for worker", 0, true, "live", false);
       T.announce("Upload complete. Video queued for analysis.", "polite");
       poll(payload.job_id, "queued");
       await refreshHistory(false);

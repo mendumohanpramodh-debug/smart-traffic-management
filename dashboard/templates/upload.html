@@ -92,12 +92,13 @@
           <a id="result-csv-link" class="btn btn-primary" href="#" download>Download CSV</a>
           <a id="result-link" class="btn" href="#" target="_blank" rel="noopener">Open video</a>
         </div>
+        <p id="result-unavailable" class="muted small hidden">Annotated video file is no longer available on disk.</p>
       </div>
     </aside>
   </div>
 
   <!-- Full-width Bottom Panel: Recent uploads -->
-  <section class="panel uploads-history-panel">
+  <section class="panel uploads-history-panel" id="recent-jobs-panel">
     <div class="panel-head">
       <h2>Recent uploads</h2>
       <span id="uploads-count" class="muted small">0 clips</span>
@@ -116,7 +117,7 @@
             <th scope="col" class="num">Actions</th>
           </tr>
         </thead>
-        <tbody id="uploads-tbody">
+        <tbody id="recent-jobs-body">
           <tr>
             <td colspan="7" class="muted">Loading recent uploads…</td>
           </tr>

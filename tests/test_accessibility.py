@@ -172,6 +172,7 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
     assert len(parsed.tables) == 1
     assert parsed.tables[0]["caption"]
     assert "sr-only" in (parsed.tables[0]["caption_class"] or "").split()
+    assert len(parsed.tables[0]["ths"]) == 7
     assert all(th.get("scope") == "col" for th in parsed.tables[0]["ths"])
 
     by_text = {link["text"]: link for link in parsed.nav_links}

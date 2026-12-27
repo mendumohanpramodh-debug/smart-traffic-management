@@ -9,8 +9,10 @@ two.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -85,7 +87,8 @@ class SmartTrafficManagementSystem:
         self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._signal_changes = 0
-        self._unique_tracks: set[int] = set()
+        self._highest_track_id = 0
+        self._unique_vehicle_count = 0
         self.system_stats = {
             "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "frames_processed": 0,
@@ -134,9 +137,15 @@ class SmartTrafficManagementSystem:
 
             detections = self.density_detector.detect(frame)
             tracks = self.tracker.update(detections)
+            prev_highest = self._highest_track_id
+            highest = prev_highest
             for track in tracks:
-                self._unique_tracks.add(track.track_id)
-            unique_vehicles = len(self._unique_tracks)
+                if track.track_id > prev_highest:
+                    self._unique_vehicle_count += 1
+                    if track.track_id > highest:
+                        highest = track.track_id
+            self._highest_track_id = highest
+            unique_vehicles = self._unique_vehicle_count
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
@@ -329,6 +338,23 @@ class SmartTrafficManagementSystem:
             "H.264 transcode failed; saved as mp4v which may not play inline in all browsers.",
         )
 
+    @staticmethod
+    def _progress_callback_arity(callback: Callable[..., None] | None) -> int:
+        if callback is None:
+            return 0
+        try:
+            sig = inspect.signature(callback)
+        except (TypeError, ValueError):
+            return 3
+        if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()):
+            return 3
+        positional = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        return len(positional)
+
     def process_video_file(
         self,
         video_path: str,
@@ -336,7 +362,7 @@ class SmartTrafficManagementSystem:
         *,
         max_frames: int | None = None,
         detection_interval: int | None = None,
-        progress_callback: Callable[[int, int], None] | None = None,
+        progress_callback: Callable[..., None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
@@ -358,22 +384,20 @@ class SmartTrafficManagementSystem:
         fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
-        raw_frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-
         if max_frames is None:
             configured_max = self.config.get("uploads", {}).get("max_frames")
             effective_max_frames = int(configured_max) if configured_max and int(configured_max) > 0 else None
         else:
             effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
 
-        if raw_frame_count > 0 and effective_max_frames:
-            expected_total = min(raw_frame_count, effective_max_frames)
-        elif raw_frame_count > 0:
-            expected_total = raw_frame_count
-        elif effective_max_frames:
-            expected_total = effective_max_frames
-        else:
-            expected_total = 0
+        raw_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        expected_total: int | None = None
+        if raw_count is not None and math.isfinite(raw_count) and int(raw_count) > 0:
+            expected_total = int(raw_count)
+            if effective_max_frames:
+                expected_total = min(expected_total, effective_max_frames)
+        elif max_frames and int(max_frames) > 0:
+            expected_total = int(max_frames)
 
         out_path_obj = Path(output_path) if output_path else None
         writer = None
@@ -391,12 +415,20 @@ class SmartTrafficManagementSystem:
         interval = max(1, int(detection_interval or self.config.get("uploads", {}).get("detection_interval", 1)))
         last_results = None
         cancelled = False
-        progress_step = 1 if expected_total <= 50 else max(1, expected_total // 100)
-        last_progress_ts = 0.0
+        cb_arity = self._progress_callback_arity(progress_callback)
+        last_reported = -1
 
-        if progress_callback is not None:
-            progress_callback(0, expected_total)
+        def _emit_progress(done: int, proc: int) -> None:
+            nonlocal last_reported
+            if progress_callback is None:
+                return
+            last_reported = done
+            if cb_arity >= 3:
+                progress_callback(done, expected_total, proc)
+            else:
+                progress_callback(done, max(expected_total or 0, done))
 
+        _emit_progress(0, 0)
         try:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
@@ -416,13 +448,12 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
-                if progress_callback is not None:
-                    now_mono = time.monotonic()
-                    if frame_total % progress_step == 0 or (now_mono - last_progress_ts) >= 0.25:
-                        last_progress_ts = now_mono
-                        progress_callback(frame_total, max(expected_total, frame_total))
+                if progress_callback is not None and frame_total % interval == 0:
+                    _emit_progress(frame_total, processed)
                 if effective_max_frames and frame_total >= effective_max_frames:
                     break
+            if not cancelled and progress_callback is not None and frame_total != last_reported:
+                _emit_progress(frame_total, processed)
         finally:
             cap.release()
             if writer:
@@ -441,9 +472,6 @@ class SmartTrafficManagementSystem:
                 "peak_lane_counts": peak,
                 "output_path": None,
             }
-
-        if progress_callback is not None:
-            progress_callback(frame_total, max(expected_total, frame_total))
 
         if out_path_obj and out_path_obj.exists():
             if codec == "avc1":

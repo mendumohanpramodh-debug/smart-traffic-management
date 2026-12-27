@@ -275,7 +275,6 @@ h2 { font-size: 1.02rem; }
 .drop-copy strong { font-size: .92rem; }
 .drop-copy span { overflow-wrap: anywhere; }
 .upload-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
-
 .active-job-bar {
   margin-top: 14px; padding: 12px 14px; border-radius: 10px;
   background: #0f1a2c; border: 1px solid var(--line);
@@ -284,8 +283,24 @@ h2 { font-size: 1.02rem; }
 .active-job-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .active-job-status { display: flex; align-items: center; gap: 8px; font-size: .86rem; min-width: 0; flex-wrap: wrap; }
 .progress-pct { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
-.progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 0; }
+.progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 0; position: relative; }
 .progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
+.progress.progress-indeterminate .progress-bar {
+  width: 35%;
+  animation: progress-indeterminate 1.4s ease-in-out infinite;
+  transition: none;
+}
+@keyframes progress-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress.progress-indeterminate .progress-bar {
+    width: 100%;
+    animation: none;
+    opacity: .65;
+  }
+}
 
 .btn-danger {
   background: rgba(239, 68, 68, .16); border-color: rgba(239, 68, 68, .48); color: #fecaca;
