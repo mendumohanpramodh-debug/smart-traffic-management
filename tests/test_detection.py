@@ -281,6 +281,102 @@ def test_per_lane_stop_lines(tmp_path):
     assert detector._line_y(100) == pytest.approx(60.0)
 
 
+@pytest.mark.parametrize(
+    ("value", "height", "expected"),
+    [
+        (0, 720, 0.0),
+        (0.6, 720, 432.0),
+        (1, 720, 720.0),
+        (450, 720, 450.0),
+        (450.5, 720, 450.5),
+    ],
+)
+def test_stopline_y_to_pixels_normalized_and_pixel_values(value, height, expected):
+    from core.config import stopline_y_to_pixels
+
+    result = stopline_y_to_pixels(value, height)
+    assert isinstance(result, float)
+    assert result == pytest.approx(expected)
+
+
+def test_parse_stopline_config_defaults_and_overrides():
+    from core.config import parse_stopline_config
+
+    # Canonical default (0.6) when stopline section is absent or None.
+    for raw in ({}, {"stopline": None}, {"stopline": {"y_by_lane": None}}):
+        enabled, y, lane, y_by_lane = parse_stopline_config(raw)
+        assert enabled is True
+        assert y == pytest.approx(0.6)
+        assert lane == "south"
+        assert y_by_lane == {}
+
+    # Explicit default_y override (used by ViolationDetector for raw configs).
+    enabled, y, lane, y_by_lane = parse_stopline_config({}, default_y=0.72)
+    assert enabled is True
+    assert y == pytest.approx(0.72)
+    assert lane == "south"
+    assert y_by_lane == {}
+
+    # Configured values take precedence over default_y, including y=0.
+    cfg = {
+        "stopline": {
+            "enabled": False,
+            "y": 0,
+            "lane": "west",
+            "y_by_lane": {"north": "0.45", "east": 500},
+        }
+    }
+    parsed = parse_stopline_config(cfg, default_y=0.72)
+    assert parsed.enabled is False
+    assert parsed.y == pytest.approx(0.0)
+    assert parsed.lane == "west"
+    assert parsed.y_by_lane == {"north": pytest.approx(0.45), "east": pytest.approx(500.0)}
+
+
+def test_active_stoplines_handles_empty_none_and_populated_maps():
+    from core.config import active_stoplines
+
+    assert active_stoplines(None, "south", 0.6) == {"south": 0.6}
+    assert active_stoplines({}, "south", 0.72) == {"south": 0.72}
+
+    per_lane = {"north": 0.4, "east": 420.0}
+    selected = active_stoplines(per_lane, "south", 0.6)
+    assert selected == {"north": 0.4, "east": 420.0}
+    assert selected is not per_lane
+
+
+def test_violation_detector_stopline_defaults_and_unlisted_lane_fallback(tmp_path):
+    # Raw config without stopline preserves ViolationDetector's 0.72 fallback.
+    raw_detector = ViolationDetector({}, snapshot_dir=tmp_path)
+    assert raw_detector.stopline_enabled is True
+    assert raw_detector.stopline_y == pytest.approx(0.72)
+    assert raw_detector.stopline_lane == "south"
+    assert raw_detector.stopline_by_lane == {}
+    assert raw_detector._line_y(100) == pytest.approx(72.0)
+
+    # Explicit y_by_lane=None does not raise and falls back to stopline.y.
+    none_map_detector = ViolationDetector(
+        {"stopline": {"enabled": True, "y": 480, "lane": "east", "y_by_lane": None}},
+        snapshot_dir=tmp_path,
+    )
+    assert none_map_detector.stopline_by_lane == {}
+    assert none_map_detector._line_y(720, "north") == pytest.approx(480.0)
+
+    # Unlisted lane falls back to stopline.y while listed lane uses y_by_lane.
+    per_lane_detector = ViolationDetector(
+        {"stopline": {"enabled": True, "y": 0.6, "lane": "south", "y_by_lane": {"north": 0.4}}},
+        snapshot_dir=tmp_path,
+    )
+    assert per_lane_detector._line_y(200, "north") == pytest.approx(80.0)
+    assert per_lane_detector._line_y(200, "west") == pytest.approx(120.0)
+
+    # draw_violations renders active stoplines at integer pixel Y coordinates.
+    frame = np.zeros((200, 300, 3), dtype=np.uint8)
+    per_lane_detector.draw_violations(frame, {})
+    assert tuple(frame[80, 150]) == (0, 200, 255)
+    assert tuple(frame[120, 150]) == (0, 0, 0)
+
+
 def test_footpath_region_violation(tmp_path):
     config = detector_config()
     config["footpath_regions"] = {"sidewalk": [[0, 0], [1, 0], [1, 1], [0, 1]]}
@@ -574,3 +670,89 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert hd_pts is not None
         assert hd_pts is not first_pts
         assert not np.array_equal(hd_pts, first_pts)
+
+
+def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retaining_ids(config_dict, monkeypatch):
+    from detection.tracker import Track
+    from main import SmartTrafficManagementSystem
+
+    system = SmartTrafficManagementSystem(config=config_dict, setup_logs=False, persist=False)
+    assert not hasattr(system, "_unique_tracks")
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    scripted_detections = [
+        [det([10, 10, 40, 40]), det([60, 10, 90, 40])],  # 2 new tracks (ids 1, 2)
+        [det([12, 12, 42, 42]), det([60, 60, 90, 90])],  # 1 re-matched (id 1) + 1 new (id 3)
+        [det([14, 14, 44, 44]), det([62, 62, 92, 92])],  # 2 re-matched (ids 1, 3)
+        [],  # empty frame
+    ]
+    idx = 0
+
+    def fake_detect(_frame):
+        nonlocal idx
+        batch = scripted_detections[idx]
+        idx += 1
+        return batch
+
+    monkeypatch.setattr(system.density_detector, "detect", fake_detect)
+
+    r1 = system.process_frame(frame, now=100.0, persist=False)
+    assert r1["stats"]["unique_vehicles"] == 2
+    r2 = system.process_frame(frame, now=101.0, persist=False)
+    assert r2["stats"]["unique_vehicles"] == 3
+    r3 = system.process_frame(frame, now=102.0, persist=False)
+    assert r3["stats"]["unique_vehicles"] == 3
+    r4 = system.process_frame(frame, now=103.0, persist=False)
+    assert r4["stats"]["unique_vehicles"] == 3
+
+    # After tracker.reset(), SimpleTracker continues issuing monotonic IDs; count stays accurate.
+    system.tracker.reset()
+    scripted_detections.append([det([10, 10, 40, 40]), det([60, 10, 90, 40])])
+    r5 = system.process_frame(frame, now=104.0, persist=False)
+    assert r5["stats"]["unique_vehicles"] == 5
+
+    # Multiple new tracks returned out of ID order in one frame must all be counted.
+    unordered_tracks = [
+        Track(track_id=12, bbox=[10, 10, 30, 30], name="car", confidence=0.9, centroid=(20.0, 20.0), first_seen=1, last_seen=1),
+        Track(track_id=10, bbox=[40, 10, 60, 30], name="car", confidence=0.9, centroid=(50.0, 20.0), first_seen=1, last_seen=1),
+        Track(track_id=4, bbox=[70, 10, 90, 30], name="car", confidence=0.9, centroid=(80.0, 20.0), first_seen=1, last_seen=1),
+    ]
+    scripted_detections.append([])
+    monkeypatch.setattr(system.tracker, "update", lambda _dets: unordered_tracks)
+    r6 = system.process_frame(frame, now=105.0, persist=False)
+    assert r6["stats"]["unique_vehicles"] == 7
+    assert system._highest_track_id == 12
+
+
+def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_now(tmp_path):
+    config = detector_config()
+    config["violations"]["cooldown_seconds"] = 8
+    detector = ViolationDetector(config, snapshot_dir=tmp_path)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    assert detector._cooldown_ok("red:1", 100.0) is True
+    assert detector._cooldown_ok("red:1", 107.9) is False
+    assert detector._cooldown_ok("red:2", 105.0) is True
+
+    # Synthetic non-monotonic timestamp must not evict unexpired keys.
+    assert detector._cooldown_ok("red:3", 102.0) is True
+    assert "red:1" in detector._last_seen
+    assert "red:2" in detector._last_seen
+    assert "red:3" in detector._last_seen
+
+    # Once red:1 reaches cooldown (108.0 - 100.0 >= 8.0), it is pruned while red:2 stays.
+    assert detector._cooldown_ok("red:4", 108.0) is True
+    assert "red:1" not in detector._last_seen
+    assert "red:2" in detector._last_seen
+    assert "red:4" in detector._last_seen
+
+    # Quiet period: analyze() with no tracks prunes all expired cooldown keys.
+    detector.analyze(frame, [], {"south": "GREEN"}, now=120.0)
+    assert detector._last_seen == {}
+
+    # Re-triggering the same key after expiry succeeds and keeps insertion order monotonic.
+    assert detector._cooldown_ok("red:1", 120.0) is True
+    assert detector._cooldown_ok("red:2", 124.0) is True
+    assert detector._cooldown_ok("red:1", 128.0) is True
+    assert list(detector._last_seen.keys()) == ["red:2", "red:1"]
+
