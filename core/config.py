@@ -18,7 +18,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -226,6 +226,47 @@ def resolve_model_path(config: dict) -> Path | None:
         if path.exists():
             return path
     return None
+
+
+class StoplineConfig(NamedTuple):
+    """Parsed stopline configuration values."""
+
+    enabled: bool
+    y: float
+    lane: str
+    y_by_lane: dict[str, float]
+
+
+def parse_stopline_config(
+    config: dict,
+    default_y: float = DEFAULTS["stopline"]["y"],
+) -> StoplineConfig:
+    """Parse stopline settings from a config dict with an optional fallback Y."""
+    stopline = config.get("stopline") or {}
+    enabled = bool(stopline.get("enabled", DEFAULTS["stopline"]["enabled"]))
+    raw_y = stopline.get("y")
+    y = float(default_y if raw_y is None else raw_y)
+    lane = str(stopline.get("lane") or DEFAULTS["stopline"]["lane"])
+    y_by_lane = {
+        str(lane_id): float(value)
+        for lane_id, value in (stopline.get("y_by_lane") or {}).items()
+    }
+    return StoplineConfig(enabled=enabled, y=y, lane=lane, y_by_lane=y_by_lane)
+
+
+def active_stoplines(
+    y_by_lane: dict[str, float] | None,
+    default_lane: str,
+    default_y: float,
+) -> dict[str, float]:
+    """Return configured per-lane stop lines or fall back to the single default line."""
+    return dict(y_by_lane) if y_by_lane else {default_lane: default_y}
+
+
+def stopline_y_to_pixels(value: float, height: int) -> float:
+    """Convert a normalized [0, 1] stop-line Y coordinate to pixels, or keep pixel values."""
+    coord = float(value)
+    return coord * height if 0 <= coord <= 1 else coord
 
 
 _HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
