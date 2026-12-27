@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -9,7 +10,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
 
 from werkzeug.serving import make_server
 
@@ -26,6 +26,16 @@ def test_health_and_readiness(client):
     assert ready.status_code == 200
     assert ready.json["database"] is True
     assert ready.json["detector"] is True
+
+
+def test_json_preserves_insertion_order(app, client):
+    assert app.json.sort_keys is False
+    assert "JSON_SORT_KEYS" not in app.config
+
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    keys = list(json.loads(ready.get_data(as_text=True)).keys())
+    assert keys == ["status", "detector", "worker", "database"]
 
 
 def test_unauthenticated_access_is_challenged(client):
@@ -349,6 +359,8 @@ def test_audit_limit_parameter(admin_client, app):
 
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
+    from contextlib import contextmanager
+
     db = app.extensions["traffic"]["system"].db
     original_connect = db._connect
     selects: list[str] = []
@@ -375,8 +387,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/stats?compact=1").status_code == 200
     compact_stats_queries = len(selects)
 
-    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries
-    # (db.summary() runs 4 SELECTs; compact /api/stats runs 1 SELECT via violation_count()).
+    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
     assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
