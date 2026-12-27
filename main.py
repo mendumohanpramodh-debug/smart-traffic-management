@@ -12,8 +12,11 @@ import copy
 import json
 import logging
 import os
+import shutil
+import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +32,60 @@ from detection.violations import ViolationDetector
 from signal_control.smart_signal import SmartSignalController
 
 logger = logging.getLogger("traffic.main")
+
+
+def _transcode_to_h264(output_path: Path, timeout: float = 300.0) -> tuple[bool, str]:
+    """Transcode an OpenCV mp4v file in-place to browser-playable H.264 with faststart.
+
+    Returns ``(playable_in_browser, video_codec)``. Temporary files are created inside
+    ``output_path.parent`` (the configured ``output_dir``) and always removed in ``finally``.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        logger.warning("ffmpeg not found; keeping original mp4v output at %s", output_path)
+        return False, "mp4v"
+
+    tmp_path = output_path.with_name(f".{output_path.stem}_h264_{uuid.uuid4().hex[:8]}.mp4")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(output_path),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-vf",
+        "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(tmp_path),
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+            os.replace(tmp_path, output_path)
+            return True, "h264"
+        stderr_tail = (proc.stderr or "").strip().splitlines()[-1:] or ["unknown ffmpeg error"]
+        logger.warning(
+            "ffmpeg H.264 transcoding failed (rc=%s) for %s: %s",
+            proc.returncode,
+            output_path,
+            stderr_tail[0],
+        )
+        return False, "mp4v"
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("ffmpeg H.264 transcoding error for %s: %s", output_path, exc)
+        return False, "mp4v"
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 class SmartTrafficManagementSystem:
@@ -343,6 +400,11 @@ class SmartTrafficManagementSystem:
             if writer:
                 writer.release()
 
+        playable_in_browser = False
+        video_codec: str | None = None
+        if output_path and Path(output_path).exists():
+            playable_in_browser, video_codec = _transcode_to_h264(Path(output_path))
+
         summary = {
             "frames_total": frame_total,
             "frames_processed": processed,
@@ -350,15 +412,18 @@ class SmartTrafficManagementSystem:
             "violations_total": violations,
             "peak_lane_counts": peak,
             "output_path": output_path,
+            "playable_in_browser": playable_in_browser,
+            "video_codec": video_codec,
             "detector": worker.density_detector.model_info(),
             "last_results": last_results or {},
         }
         logger.info(
-            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, output=%s",
+            "process_video_file: %s frames, %s processed, %s vehicle detections, %s violations, codec=%s, output=%s",
             frame_total,
             processed,
             detections,
             violations,
+            video_codec,
             output_path,
         )
         return summary
