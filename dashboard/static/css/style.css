@@ -246,7 +246,7 @@ h2 { font-size: 1.02rem; }
 .dropzone input:focus-visible { outline: none; box-shadow: none; }
 .drop-icon { font-size: 1.6rem; color: var(--accent); }
 .upload-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
-.progress { height: 8px; background: #0a1424; border-radius: 999px; overflow: hidden; margin-top: 14px; }
+.progress { height: 10px; background: #0a1424; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin-top: 14px; }
 .progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
 .panel > p:first-child { margin-top: 0; }
 .result { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
