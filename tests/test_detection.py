@@ -281,6 +281,102 @@ def test_per_lane_stop_lines(tmp_path):
     assert detector._line_y(100) == pytest.approx(60.0)
 
 
+@pytest.mark.parametrize(
+    ("value", "height", "expected"),
+    [
+        (0, 720, 0.0),
+        (0.6, 720, 432.0),
+        (1, 720, 720.0),
+        (450, 720, 450.0),
+        (450.5, 720, 450.5),
+    ],
+)
+def test_stopline_y_to_pixels_normalized_and_pixel_values(value, height, expected):
+    from core.config import stopline_y_to_pixels
+
+    result = stopline_y_to_pixels(value, height)
+    assert isinstance(result, float)
+    assert result == pytest.approx(expected)
+
+
+def test_parse_stopline_config_defaults_and_overrides():
+    from core.config import parse_stopline_config
+
+    # Canonical default (0.6) when stopline section is absent or None.
+    for raw in ({}, {"stopline": None}, {"stopline": {"y_by_lane": None}}):
+        enabled, y, lane, y_by_lane = parse_stopline_config(raw)
+        assert enabled is True
+        assert y == pytest.approx(0.6)
+        assert lane == "south"
+        assert y_by_lane == {}
+
+    # Explicit default_y override (used by ViolationDetector for raw configs).
+    enabled, y, lane, y_by_lane = parse_stopline_config({}, default_y=0.72)
+    assert enabled is True
+    assert y == pytest.approx(0.72)
+    assert lane == "south"
+    assert y_by_lane == {}
+
+    # Configured values take precedence over default_y, including y=0.
+    cfg = {
+        "stopline": {
+            "enabled": False,
+            "y": 0,
+            "lane": "west",
+            "y_by_lane": {"north": "0.45", "east": 500},
+        }
+    }
+    parsed = parse_stopline_config(cfg, default_y=0.72)
+    assert parsed.enabled is False
+    assert parsed.y == pytest.approx(0.0)
+    assert parsed.lane == "west"
+    assert parsed.y_by_lane == {"north": pytest.approx(0.45), "east": pytest.approx(500.0)}
+
+
+def test_active_stoplines_handles_empty_none_and_populated_maps():
+    from core.config import active_stoplines
+
+    assert active_stoplines(None, "south", 0.6) == {"south": 0.6}
+    assert active_stoplines({}, "south", 0.72) == {"south": 0.72}
+
+    per_lane = {"north": 0.4, "east": 420.0}
+    selected = active_stoplines(per_lane, "south", 0.6)
+    assert selected == {"north": 0.4, "east": 420.0}
+    assert selected is not per_lane
+
+
+def test_violation_detector_stopline_defaults_and_unlisted_lane_fallback(tmp_path):
+    # Raw config without stopline preserves ViolationDetector's 0.72 fallback.
+    raw_detector = ViolationDetector({}, snapshot_dir=tmp_path)
+    assert raw_detector.stopline_enabled is True
+    assert raw_detector.stopline_y == pytest.approx(0.72)
+    assert raw_detector.stopline_lane == "south"
+    assert raw_detector.stopline_by_lane == {}
+    assert raw_detector._line_y(100) == pytest.approx(72.0)
+
+    # Explicit y_by_lane=None does not raise and falls back to stopline.y.
+    none_map_detector = ViolationDetector(
+        {"stopline": {"enabled": True, "y": 480, "lane": "east", "y_by_lane": None}},
+        snapshot_dir=tmp_path,
+    )
+    assert none_map_detector.stopline_by_lane == {}
+    assert none_map_detector._line_y(720, "north") == pytest.approx(480.0)
+
+    # Unlisted lane falls back to stopline.y while listed lane uses y_by_lane.
+    per_lane_detector = ViolationDetector(
+        {"stopline": {"enabled": True, "y": 0.6, "lane": "south", "y_by_lane": {"north": 0.4}}},
+        snapshot_dir=tmp_path,
+    )
+    assert per_lane_detector._line_y(200, "north") == pytest.approx(80.0)
+    assert per_lane_detector._line_y(200, "west") == pytest.approx(120.0)
+
+    # draw_violations renders active stoplines at integer pixel Y coordinates.
+    frame = np.zeros((200, 300, 3), dtype=np.uint8)
+    per_lane_detector.draw_violations(frame, {})
+    assert tuple(frame[80, 150]) == (0, 200, 255)
+    assert tuple(frame[120, 150]) == (0, 0, 0)
+
+
 def test_footpath_region_violation(tmp_path):
     config = detector_config()
     config["footpath_regions"] = {"sidewalk": [[0, 0], [1, 0], [1, 1], [0, 1]]}
