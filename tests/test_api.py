@@ -402,8 +402,8 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    # Default /api/violations runs 1 session + 2 query_violations (COUNT + rows) + 4 cold summary SELECTs.
-    assert default_violations_queries == 7
+    # Default /api/violations runs 1 session + 1 query_violations COUNT (short-circuited at total == 0) + 4 cold summary SELECTs.
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 

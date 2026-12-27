@@ -143,10 +143,11 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert "active" in (by_text["Live"]["class"] or "").split()
     assert by_text["Analyse video"]["aria-current"] is None
     assert "active" not in (by_text["Analyse video"]["class"] or "").split()
+    assert by_text["Alerts"]["href"] == "/#alerts"
     assert by_text["Audit"]["href"] == "/#audit"
 
-    assert len(parsed.tables) == 2
-    expected_cols = [9, 5]
+    assert len(parsed.tables) == 3
+    expected_cols = [9, 5, 5]
     for table, col_count in zip(parsed.tables, expected_cols):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
