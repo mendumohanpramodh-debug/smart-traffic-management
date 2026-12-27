@@ -14,10 +14,12 @@
   --orange: #fb923c;
   --radius: 14px;
   --shadow: 0 18px 40px rgba(0, 0, 0, .28);
+  --topbar-offset: 76px;
 }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
+html { scroll-padding-top: var(--topbar-offset); }
 body {
   background: radial-gradient(1200px 600px at 20% -10%, #16304d 0%, transparent 60%), var(--bg);
   color: var(--text);
@@ -445,6 +447,7 @@ h2 { font-size: 1.02rem; }
   .account-form { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
+  :root { --topbar-offset: 144px; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
   .layout { padding: 14px; }
   .kpis, .signal-grid, .review-meta-grid { grid-template-columns: 1fr; }
