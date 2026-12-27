@@ -12,8 +12,9 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import Callable, Iterable
 from functools import wraps
 
@@ -35,6 +36,9 @@ def verify_password(password_hash: str, password: str) -> bool:
         return check_password_hash(password_hash, password)
     except (ValueError, TypeError):
         return False
+
+
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
 
 
 def role_allows(actual: str | None, required: str | None) -> bool:
@@ -60,9 +64,10 @@ class UserStore:
 
     def authenticate(self, username: str, password: str) -> dict | None:
         user = self.db.get_user(username)
-        if not user or not user.get("active"):
-            return None
-        if not verify_password(user["password_hash"], password):
+        is_active_user = bool(user and user.get("active") and user.get("password_hash"))
+        target_hash = user["password_hash"] if is_active_user else _DUMMY_PASSWORD_HASH
+        ok = verify_password(target_hash, password)
+        if not is_active_user or not ok:
             return None
         return {"username": user["username"], "role": user["role"]}
 
@@ -90,21 +95,67 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
-    def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+    def __init__(self, *, sweep_interval: float = 60.0, max_entries: int = 10_000) -> None:
+        self._hits: dict[str, deque[float]] = {}
+        self._expires: dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._sweep_interval = float(sweep_interval)
+        self._max_entries = max(1, int(max_entries))
+        self._last_sweep: float | None = None
+
+    def _sweep_expired_locked(self, now: float) -> None:
+        expired = [k for k, expires_at in self._expires.items() if expires_at <= now]
+        for k in expired:
+            self._hits.pop(k, None)
+            self._expires.pop(k, None)
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
-        bucket = self._hits[key]
-        while bucket and bucket[0] <= now - window_seconds:
-            bucket.popleft()
-        if len(bucket) >= limit:
-            return False
-        bucket.append(now)
-        return True
+        with self._lock:
+            if self._last_sweep is None:
+                self._last_sweep = now
+            elif now - self._last_sweep >= self._sweep_interval:
+                self._sweep_expired_locked(now)
+                self._last_sweep = now
+
+            bucket = self._hits.get(key)
+            if bucket is not None:
+                cutoff = now - window_seconds
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                if not bucket:
+                    del self._hits[key]
+                    self._expires.pop(key, None)
+                    bucket = None
+
+            if bucket is not None and len(bucket) >= limit:
+                return False
+
+            if limit <= 0:
+                return False
+
+            if bucket is None:
+                if len(self._hits) >= self._max_entries:
+                    self._sweep_expired_locked(now)
+                    self._last_sweep = now
+                    while len(self._hits) >= self._max_entries and self._hits:
+                        oldest_key = next(iter(self._hits))
+                        del self._hits[oldest_key]
+                        self._expires.pop(oldest_key, None)
+                bucket = deque()
+                self._hits[key] = bucket
+            else:
+                del self._hits[key]
+                self._hits[key] = bucket
+
+            bucket.append(now)
+            self._expires[key] = now + window_seconds
+            return True
 
     def reset(self, key: str) -> None:
-        self._hits.pop(key, None)
+        with self._lock:
+            self._hits.pop(key, None)
+            self._expires.pop(key, None)
 
 
 def client_ip() -> str:
