@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import threading
 import time
 import uuid
@@ -39,8 +40,15 @@ class JobManager:
         with self._lock:
             return self._in_flight_locked() >= self.max_in_flight
 
-    def submit(self, name: str, func: Callable[[], dict], meta: dict | None = None) -> str:
-        job_id = uuid.uuid4().hex[:12]
+    def submit(
+        self,
+        name: str,
+        func: Callable[[], dict],
+        meta: dict | None = None,
+        *,
+        job_id: str | None = None,
+    ) -> str:
+        job_id = job_id or uuid.uuid4().hex[:12]
         job = {
             "id": job_id,
             "name": name,
@@ -48,9 +56,15 @@ class JobManager:
             "created": time.time(),
             "started": None,
             "finished": None,
+            "progress": {
+                "frames_done": 0,
+                "frames_total": None,
+                "frames_processed": 0,
+                "percent": 0,
+            },
             "result": None,
             "error": None,
-            "meta": meta or {},
+            "meta": copy.deepcopy(meta) if meta else {},
         }
         with self._lock:
             if self._in_flight_locked() >= self.max_in_flight:
@@ -69,6 +83,15 @@ class JobManager:
                 with self._lock:
                     job["status"] = "done"
                     job["result"] = result
+                    progress = job["progress"]
+                    if isinstance(result, dict):
+                        if result.get("frames_total") is not None:
+                            total = max(0, int(result["frames_total"]))
+                            progress["frames_total"] = total
+                            progress["frames_done"] = total
+                        if result.get("frames_processed") is not None:
+                            progress["frames_processed"] = max(0, int(result["frames_processed"]))
+                    progress["percent"] = 100
             except Exception as exc:  # pragma: no cover - user supplied video
                 with self._lock:
                     job["status"] = "error"
@@ -84,6 +107,28 @@ class JobManager:
                 self._jobs.pop(job_id, None)
             raise
         return job_id
+
+    def update_progress(
+        self,
+        job_id: str,
+        frames_done: int,
+        frames_total: int | None = None,
+        frames_processed: int = 0,
+    ) -> None:
+        done = max(0, int(frames_done))
+        total = int(frames_total) if frames_total is not None and int(frames_total) > 0 else None
+        processed = max(0, int(frames_processed))
+        percent = min(100, max(0, round((done / total) * 100))) if total else None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job["progress"] = {
+                "frames_done": done,
+                "frames_total": total,
+                "frames_processed": processed,
+                "percent": percent,
+            }
 
     def shutdown(self, wait: bool = False) -> None:
         self._executor.shutdown(wait=wait)
@@ -101,8 +146,11 @@ class JobManager:
     def get(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return dict(job) if job else None
+            return copy.deepcopy(job) if job else None
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [dict(j) for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)]
+            return [
+                copy.deepcopy(j)
+                for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)
+            ]
