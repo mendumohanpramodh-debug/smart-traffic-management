@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+VALID_VIOLATION_STATUSES = ("pending", "confirmed", "false_positive")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS violations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -30,7 +32,11 @@ CREATE TABLE IF NOT EXISTS violations (
     confidence REAL,
     bbox TEXT,
     details TEXT,
-    snapshot TEXT
+    snapshot TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    notes TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_violations_ts ON violations(ts);
 CREATE INDEX IF NOT EXISTS idx_violations_ts_type ON violations(ts, type);
@@ -99,6 +105,35 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS webhook_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    events TEXT NOT NULL,
+    secret TEXT NOT NULL DEFAULT '',
+    cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    rule_id INTEGER,
+    rule_name TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    status TEXT NOT NULL,
+    http_status INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    duration_ms INTEGER,
+    FOREIGN KEY (rule_id) REFERENCES webhook_rules(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_ts ON webhook_deliveries(ts);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_rule_id ON webhook_deliveries(rule_id);
 """
 
 
@@ -195,6 +230,22 @@ class Database:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            self._migrate_violations(conn)
+
+    def _migrate_violations(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add review workflow columns and indexes to existing databases."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(violations)").fetchall()}
+        migrations = (
+            ("status", "ALTER TABLE violations ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'"),
+            ("reviewed_by", "ALTER TABLE violations ADD COLUMN reviewed_by TEXT"),
+            ("reviewed_at", "ALTER TABLE violations ADD COLUMN reviewed_at TEXT"),
+            ("notes", "ALTER TABLE violations ADD COLUMN notes TEXT"),
+        )
+        for column, ddl in migrations:
+            if column not in existing:
+                conn.execute(ddl)
+        conn.execute("UPDATE violations SET status = 'pending' WHERE status IS NULL OR status = ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_violations_status_ts ON violations(status, ts)")
 
     def _invalidate_summary_cache(self) -> None:
         with self._cache_lock:
@@ -376,15 +427,332 @@ class Database:
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),))
             return cur.rowcount
 
+    # -- webhooks & alert deliveries ------------------------------------
+    @staticmethod
+    def _decode_webhook_rule(row: sqlite3.Row) -> dict:
+        item = dict(row)
+        try:
+            events = json.loads(item.get("events") or "[]")
+            if not isinstance(events, list):
+                events = []
+        except (TypeError, ValueError):
+            events = []
+        item["events"] = [str(e) for e in events]
+        item["enabled"] = bool(item.get("enabled", 1))
+        item["cooldown_seconds"] = int(item.get("cooldown_seconds", 60))
+        return item
+
+    def create_webhook_rule(
+        self,
+        name: str,
+        url: str,
+        events: list[str],
+        *,
+        secret: str = "",
+        cooldown_seconds: int = 60,
+        enabled: bool = True,
+    ) -> dict:
+        now = utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO webhook_rules (name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    name,
+                    url,
+                    json.dumps(list(events)),
+                    secret or "",
+                    max(0, int(cooldown_seconds)),
+                    1 if enabled else 0,
+                    now,
+                    now,
+                ),
+            )
+            rule_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (rule_id,),
+            ).fetchone()
+        return self._decode_webhook_rule(row)
+
+    def get_webhook_rule(self, rule_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (int(rule_id),),
+            ).fetchone()
+        return self._decode_webhook_rule(row) if row else None
+
+    def list_webhook_rules(self, *, enabled_only: bool = False) -> list[dict]:
+        sql = (
+            "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+            "FROM webhook_rules"
+        )
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY id DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [self._decode_webhook_rule(r) for r in rows]
+
+    def update_webhook_rule(
+        self,
+        rule_id: int,
+        *,
+        name: str | None = None,
+        url: str | None = None,
+        events: list[str] | None = None,
+        secret: str | None = None,
+        cooldown_seconds: int | None = None,
+        enabled: bool | None = None,
+    ) -> dict | None:
+        updates: list[str] = []
+        params: list[Any] = []
+        if name is not None:
+            updates.append("name = ?")
+            params.append(name)
+        if url is not None:
+            updates.append("url = ?")
+            params.append(url)
+        if events is not None:
+            updates.append("events = ?")
+            params.append(json.dumps(list(events)))
+        if secret is not None:
+            updates.append("secret = ?")
+            params.append(secret)
+        if cooldown_seconds is not None:
+            updates.append("cooldown_seconds = ?")
+            params.append(max(0, int(cooldown_seconds)))
+        if enabled is not None:
+            updates.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        if not updates:
+            return self.get_webhook_rule(rule_id)
+
+        updates.append("updated_at = ?")
+        params.append(utc_now())
+        params.append(int(rule_id))
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE webhook_rules SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
+                "FROM webhook_rules WHERE id = ?",
+                (int(rule_id),),
+            ).fetchone()
+        return self._decode_webhook_rule(row) if row else None
+
+    def delete_webhook_rule(self, rule_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM webhook_rules WHERE id = ?", (int(rule_id),))
+            return cur.rowcount > 0
+
+    def log_webhook_delivery(
+        self,
+        rule_id: int | None,
+        rule_name: str,
+        event_type: str,
+        target_url: str,
+        status: str,
+        *,
+        http_status: int | None = None,
+        attempts: int = 1,
+        error: str = "",
+        duration_ms: int | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO webhook_deliveries "
+                "(ts, rule_id, rule_name, event_type, target_url, status, http_status, attempts, error, duration_ms) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    utc_now(),
+                    int(rule_id) if rule_id is not None else None,
+                    rule_name,
+                    event_type,
+                    target_url,
+                    status,
+                    int(http_status) if http_status is not None else None,
+                    max(1, int(attempts)),
+                    (error or "")[:500] or None,
+                    int(duration_ms) if duration_ms is not None else None,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def recent_webhook_deliveries(self, limit: int = 50, *, rule_id: int | None = None) -> list[dict]:
+        sql = (
+            "SELECT id, ts, rule_id, rule_name, event_type, target_url, status, "
+            "http_status, attempts, error, duration_ms "
+            "FROM webhook_deliveries"
+        )
+        params: list[Any] = []
+        if rule_id is not None:
+            sql += " WHERE rule_id = ?"
+            params.append(int(rule_id))
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
     # -- reads ----------------------------------------------------------
+    def get_violation(self, violation_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "bbox, details, snapshot, status, reviewed_by, reviewed_at, notes "
+                "FROM violations WHERE id = ?",
+                (int(violation_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
     def recent_violations(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, ts, lane_id, type, vehicle_class, confidence, snapshot "
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "snapshot, status, reviewed_by, reviewed_at, notes "
                 "FROM violations ORDER BY id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def query_violations(
+        self,
+        *,
+        violation_type: str | None = None,
+        lane_id: str | None = None,
+        status: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        min_confidence: float | None = None,
+        limit: int | None = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict], int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if violation_type:
+            clauses.append("UPPER(type) = UPPER(?)")
+            params.append(violation_type)
+        if lane_id:
+            clauses.append("lane_id = ?")
+            params.append(lane_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if date_from:
+            clauses.append("ts >= ?")
+            params.append(date_from)
+        if date_to:
+            clauses.append("ts <= ?")
+            params.append(date_to)
+        if min_confidence is not None:
+            clauses.append("confidence >= ?")
+            params.append(float(min_confidence))
+
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        select_sql = (
+            "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+            "snapshot, status, reviewed_by, reviewed_at, notes "
+            f"FROM violations{where} ORDER BY id DESC"
+        )
+        select_params = list(params)
+        if limit is not None:
+            select_sql += " LIMIT ? OFFSET ?"
+            select_params.extend([int(limit), max(0, int(offset))])
+
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
+            total = int(total_row[0]) if total_row else 0
+            if total == 0 or (limit is not None and max(0, int(offset)) >= total):
+                return [], total
+            rows = conn.execute(select_sql, select_params).fetchall()
+        return [dict(r) for r in rows], total
+
+    def review_violation(
+        self,
+        violation_id: int,
+        *,
+        status: str,
+        reviewed_by: str,
+        notes: str | None = None,
+    ) -> dict | None:
+        if status not in VALID_VIOLATION_STATUSES:
+            raise ValueError(f"invalid violation status: {status!r}")
+        now = utc_now()
+        with self._connect() as conn:
+            if notes is None:
+                cur = conn.execute(
+                    "UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+                    (status, reviewed_by, now, int(violation_id)),
+                )
+            else:
+                cleaned_notes = notes.strip() or None
+                cur = conn.execute(
+                    "UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ?, notes = ? WHERE id = ?",
+                    (status, reviewed_by, now, cleaned_notes, int(violation_id)),
+                )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
+                "snapshot, status, reviewed_by, reviewed_at, notes "
+                "FROM violations WHERE id = ?",
+                (int(violation_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def bulk_review_violations(
+        self,
+        violation_ids: list[int],
+        *,
+        status: str,
+        reviewed_by: str,
+        notes: str | None = None,
+    ) -> list[int]:
+        if status not in VALID_VIOLATION_STATUSES:
+            raise ValueError(f"invalid violation status: {status!r}")
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for raw_id in violation_ids:
+            vid = int(raw_id)
+            if vid > 0 and vid not in seen:
+                seen.add(vid)
+                unique_ids.append(vid)
+        if not unique_ids:
+            return []
+        placeholders = ",".join("?" for _ in unique_ids)
+        now = utc_now()
+        with self._connect() as conn:
+            existing_rows = conn.execute(
+                f"SELECT id FROM violations WHERE id IN ({placeholders}) ORDER BY id",
+                unique_ids,
+            ).fetchall()
+            matched_ids = [int(r["id"]) for r in existing_rows]
+            if not matched_ids:
+                return []
+            matched_placeholders = ",".join("?" for _ in matched_ids)
+            if notes is None:
+                conn.execute(
+                    f"UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ? "
+                    f"WHERE id IN ({matched_placeholders})",
+                    [status, reviewed_by, now, *matched_ids],
+                )
+            else:
+                cleaned_notes = notes.strip() or None
+                conn.execute(
+                    f"UPDATE violations SET status = ?, reviewed_by = ?, reviewed_at = ?, notes = ? "
+                    f"WHERE id IN ({matched_placeholders})",
+                    [status, reviewed_by, now, cleaned_notes, *matched_ids],
+                )
+        return matched_ids
 
     def recent_signals(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
@@ -460,11 +828,24 @@ class Database:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         now = utc_now()
         removed = 0
+        snapshot_paths: list[str] = []
         with self._connect() as conn:
-            for table in ("violations", "signal_events", "lane_metrics", "audit_log"):
+            snap_rows = conn.execute(
+                "SELECT snapshot FROM violations WHERE ts < ? AND snapshot IS NOT NULL AND snapshot != ''",
+                (cutoff,),
+            ).fetchall()
+            snapshot_paths = [str(r["snapshot"]) for r in snap_rows if r["snapshot"]]
+            for table in ("violations", "signal_events", "lane_metrics", "audit_log", "uploads", "webhook_deliveries"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             removed += cur.rowcount
+        for raw_path in snapshot_paths:
+            try:
+                snap_file = Path(raw_path)
+                if snap_file.is_file():
+                    snap_file.unlink(missing_ok=True)
+            except OSError:
+                pass
         self._invalidate_summary_cache()
         return removed

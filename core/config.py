@@ -16,7 +16,7 @@ import copy
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -82,8 +82,28 @@ DEFAULTS: dict[str, Any] = {
     },
     "database": {"path": "data/traffic.db"},
     "logging": {"level": "INFO", "dir": "logs"},
-    "uploads": {"dir": "uploads", "output_dir": "output", "max_mb": 200, "detection_interval": 2},
+    "uploads": {
+        "dir": "uploads",
+        "output_dir": "output",
+        "max_mb": 200,
+        "detection_interval": 2,
+        "max_workers": 1,
+        "max_queue_size": 4,
+        "max_frames": 900,
+        "max_duration_seconds": 60,
+        "output_retention_hours": 24,
+        "max_output_files": 50,
+        "max_output_mb": 500,
+    },
     "retention": {"days": 90, "purge_on_start": False},
+    "alerts": {
+        "queue_size": 256,
+        "timeout_seconds": 5.0,
+        "max_retries": 3,
+        "backoff_seconds": 0.5,
+        "allow_private_urls": False,
+        "signing_secret": "",
+    },
     "security": {
         "host": "127.0.0.1",
         "port": 5000,
@@ -214,6 +234,47 @@ def resolve_model_path(config: dict) -> Path | None:
     return None
 
 
+class StoplineConfig(NamedTuple):
+    """Parsed stopline configuration values."""
+
+    enabled: bool
+    y: float
+    lane: str
+    y_by_lane: dict[str, float]
+
+
+def parse_stopline_config(
+    config: dict,
+    default_y: float = DEFAULTS["stopline"]["y"],
+) -> StoplineConfig:
+    """Parse stopline settings from a config dict with an optional fallback Y."""
+    stopline = config.get("stopline") or {}
+    enabled = bool(stopline.get("enabled", DEFAULTS["stopline"]["enabled"]))
+    raw_y = stopline.get("y")
+    y = float(default_y if raw_y is None else raw_y)
+    lane = str(stopline.get("lane") or DEFAULTS["stopline"]["lane"])
+    y_by_lane = {
+        str(lane_id): float(value)
+        for lane_id, value in (stopline.get("y_by_lane") or {}).items()
+    }
+    return StoplineConfig(enabled=enabled, y=y, lane=lane, y_by_lane=y_by_lane)
+
+
+def active_stoplines(
+    y_by_lane: dict[str, float] | None,
+    default_lane: str,
+    default_y: float,
+) -> dict[str, float]:
+    """Return configured per-lane stop lines or fall back to the single default line."""
+    return dict(y_by_lane) if y_by_lane else {default_lane: default_y}
+
+
+def stopline_y_to_pixels(value: float, height: int) -> float:
+    """Convert a normalized [0, 1] stop-line Y coordinate to pixels, or keep pixel values."""
+    coord = float(value)
+    return coord * height if 0 <= coord <= 1 else coord
+
+
 def _mask_userinfo(userinfo: str) -> str:
     """Mask embedded credentials in URL userinfo."""
     if ":" in userinfo:
@@ -265,4 +326,14 @@ def redact(config: dict) -> dict:
     for key in ("secret_key", "api_key"):
         if security.get(key):
             security[key] = "***"
+    alerts = safe.get("alerts")
+    if isinstance(alerts, dict):
+        for key in ("signing_secret", "webhook_secret", "secret"):
+            if alerts.get(key):
+                alerts[key] = "***"
+        rules = alerts.get("rules")
+        if isinstance(rules, list):
+            for rule in rules:
+                if isinstance(rule, dict) and rule.get("secret"):
+                    rule["secret"] = "***"
     return safe
