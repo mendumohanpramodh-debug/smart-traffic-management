@@ -6,17 +6,14 @@ import html
 import json
 import re
 import shutil
-import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
 
 from core.security import hash_password
-from tests.conftest import ROOT, login
-
-APP_JS = ROOT / "dashboard" / "static" / "js" / "app.js"
-DASHBOARD_JS = ROOT / "dashboard" / "static" / "js" / "dashboard.js"
+from tests._node_dom_harness import run_dashboard_harness
+from tests.conftest import login
 
 
 class _ButtonParser(HTMLParser):
@@ -51,129 +48,25 @@ def _render_signal_grid(role: str, lanes: list[str]) -> tuple[list[dict[str, obj
     node = shutil.which("node")
     assert node, "node is required to execute dashboard.js in unit tests"
 
-    harness = r"""
-const fs = require("fs");
-const vm = require("vm");
-
-const [appPath, dashboardPath, role, lanesJson] = process.argv.slice(1);
-const fetchCalls = [];
-const cards = [];
-let attachedOverrideButtons = [];
-
-function makeNode(initial = {}) {
-  return Object.assign(
-    {
-      innerHTML: "",
-      textContent: "",
-      className: "",
-      dataset: {},
-      classList: { toggle() {} },
-      children: [],
-      listeners: {},
-      appendChild(child) {
-        this.children.push(child);
-        return child;
-      },
-      addEventListener(type, fn) {
-        this.listeners[type] = this.listeners[type] || [];
-        this.listeners[type].push(fn);
-      },
-      querySelector() {
-        return makeNode();
-      },
-      querySelectorAll(selector) {
-        if (selector !== ".override") return [];
-        const buttons = [];
-        for (const card of this.children) {
-          const re = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
-          let match;
-          while ((match = re.exec(card.innerHTML)) !== null) {
-            const attrs = match[1];
-            if (!attrs.includes("override")) continue;
-            const laneMatch = attrs.match(/data-lane="([^"]*)"/);
-            const btn = makeNode({
-              dataset: {
-                lane: laneMatch
-                  ? laneMatch[1]
-                      .replace(/&quot;/g, '"')
-                      .replace(/&#39;/g, "'")
-                      .replace(/&lt;/g, "<")
-                      .replace(/&gt;/g, ">")
-                      .replace(/&amp;/g, "&")
-                  : "",
-              },
-            });
-            buttons.push(btn);
-          }
-        }
-        attachedOverrideButtons = buttons;
-        return buttons;
-      },
-    },
-    initial
-  );
-}
-
-const signalGrid = makeNode({ dataset: { lanes: lanesJson } });
-const elements = { "signal-grid": signalGrid };
-
-const sandbox = {
-  window: { location: { pathname: "/", href: "/" } },
-  document: {
-    body: { dataset: { role } },
-    querySelector(sel) {
-      if (sel === 'meta[name="csrf-token"]') return { content: "test-csrf" };
-      return null;
-    },
-    getElementById(id) {
-      return elements[id] || null;
-    },
-    createElement() {
-      const card = makeNode();
-      cards.push(card);
-      return card;
-    },
-  },
-  fetch(url, opts) {
-    fetchCalls.push({ url, method: (opts && opts.method) || "GET", body: opts && opts.body });
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
-  },
-  setInterval() {
-    return 0;
-  },
-  encodeURIComponent,
-  JSON,
-  Math,
-  Number,
-  Object,
-  String,
-  Date,
-  isNaN,
-};
-sandbox.globalThis = sandbox;
-
-vm.runInNewContext(fs.readFileSync(appPath, "utf8"), sandbox, { filename: appPath });
-vm.runInNewContext(fs.readFileSync(dashboardPath, "utf8"), sandbox, { filename: dashboardPath });
-
-if (attachedOverrideButtons.length > 0 && attachedOverrideButtons[0].listeners.click) {
-  attachedOverrideButtons[0].listeners.click[0]();
-}
-
-process.stdout.write(
-  JSON.stringify({
-    cardsHtml: signalGrid.children.map((c) => c.innerHTML),
-    overrideCalls: fetchCalls.filter((c) => c.url === "/api/override"),
-  })
-);
-"""
-
-    proc = subprocess.run(
-        [node, "-e", harness, str(APP_JS), str(DASHBOARD_JS), role, json.dumps(lanes)],
-        check=True,
-        capture_output=True,
-        text=True,
+    elements_js = (
+        f'{{ "signal-grid": makeElement("signal-grid", {{ dataset: {{ lanes: {json.dumps(json.dumps(lanes))} }} }}) }}'
     )
-    payload = json.loads(proc.stdout)
+    script = """
+    if (attachedOverrideButtons.length > 0 && attachedOverrideButtons[0].listeners.click) {
+      attachedOverrideButtons[0].dispatch("click");
+      await flushMicrotasks();
+    }
+    return {
+      cardsHtml: elements["signal-grid"].children.map((c) => c.innerHTML),
+      overrideCalls: fetchCalls.filter((c) => c.url === "/api/override"),
+    };
+    """
+    payload = run_dashboard_harness(
+        script,
+        role=role,
+        elements_js=elements_js,
+        node=node,
+    )
     parser = _ButtonParser()
     for card_html in payload["cardsHtml"]:
         parser.feed(card_html)
