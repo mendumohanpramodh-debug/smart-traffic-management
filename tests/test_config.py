@@ -4,7 +4,13 @@ import json
 
 import pytest
 
-from core.config import ConfigError, load_config, redact, redact_source, resolve_model_path
+from core.config import (
+    ConfigError,
+    load_config,
+    redact,
+    redact_source,
+    resolve_model_path,
+)
 
 
 def test_default_config_is_valid_and_complete():
