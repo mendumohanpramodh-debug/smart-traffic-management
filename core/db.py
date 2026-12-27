@@ -564,13 +564,20 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def recent_uploads(self, limit: int = 20) -> list[dict]:
+    def recent_uploads(self, limit: int = 20, username: str | None = None) -> list[dict]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
-                "FROM uploads ORDER BY id DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
+            if username is not None:
+                rows = conn.execute(
+                    "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                    "FROM uploads WHERE username = ? ORDER BY id DESC LIMIT ?",
+                    (username, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                    "FROM uploads ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
         return [dict(r) for r in rows]
 
     def get_upload_by_output_name(self, name: str) -> dict | None:
