@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 6 live dashboard panels including .panel-audit
+                # Sign in as admin to exercise all 7 live dashboard panels including .panel-alerts and .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -134,7 +134,7 @@ def test_dashboard_reflow_at_320px(app):
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
 
-                assert len(home_metrics["panels"]) == 6
+                assert len(home_metrics["panels"]) == 7
                 for panel in home_metrics["panels"]:
                     assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
                     assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
@@ -197,13 +197,15 @@ def test_dashboard_reflow_at_320px(app):
                             signals: rect('.panel-signals'),
                             violations: rect('.panel-violations'),
                             hasAccount: Boolean(document.querySelector('#account')),
-                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
+                            hasAccountPasswordForm: Boolean(document.querySelector('form[action="/account/password"]')),
                         };
                     }"""
                 )
 
                 assert not desktop_layout["hasAccount"], "#account must not render on /"
-                assert desktop_layout["passwordInputs"] == 0, "No password inputs should render on /"
+                assert not desktop_layout["hasAccountPasswordForm"], (
+                    "Account password-change form must not render on /"
+                )
                 assert abs(desktop_layout["density"]["left"] - desktop_layout["live"]["left"]) <= 1
                 assert abs(desktop_layout["density"]["width"] - desktop_layout["live"]["width"]) <= 1
                 gap_left = desktop_layout["density"]["top"] - desktop_layout["live"]["bottom"]

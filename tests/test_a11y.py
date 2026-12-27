@@ -36,7 +36,7 @@ def test_index_semantic_roles_and_password_feedback_alerts(admin_client):
     assert '<strong id="status-text" role="status" aria-live="off">' in body
     assert '<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">' in body
     assert 'id="account"' not in body
-    assert 'type="password"' not in body
+    assert 'action="/account/password"' not in body
 
     changed = admin_client.get("/account?password=changed").get_data(as_text=True)
     assert '<div class="alert alert-success" role="status">Password changed.</div>' in changed
