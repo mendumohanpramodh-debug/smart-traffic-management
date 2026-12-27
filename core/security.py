@@ -38,6 +38,9 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
 def role_allows(actual: str | None, required: str | None) -> bool:
     if required is None:
         return bool(actual)
@@ -61,9 +64,10 @@ class UserStore:
 
     def authenticate(self, username: str, password: str) -> dict | None:
         user = self.db.get_user(username)
-        if not user or not user.get("active"):
-            return None
-        if not verify_password(user["password_hash"], password):
+        is_active_user = bool(user and user.get("active") and user.get("password_hash"))
+        target_hash = user["password_hash"] if is_active_user else _DUMMY_PASSWORD_HASH
+        ok = verify_password(target_hash, password)
+        if not is_active_user or not ok:
             return None
         return {"username": user["username"], "role": user["role"]}
 
@@ -91,29 +95,42 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
-    def __init__(self, max_keys: int = 10_000, sweep_interval: float = 60.0) -> None:
-        if max_keys <= 0:
+    def __init__(
+        self,
+        max_keys: int | None = None,
+        sweep_interval: float = 60.0,
+        *,
+        max_entries: int | None = None,
+    ) -> None:
+        if max_keys is not None and max_entries is not None and max_keys != max_entries:
+            raise ValueError("Specify either max_keys or max_entries, not both")
+        raw_cap = (
+            max_keys
+            if max_keys is not None
+            else (max_entries if max_entries is not None else 10_000)
+        )
+        if raw_cap <= 0:
             raise ValueError("max_keys must be positive")
-        self._max_keys = max_keys
+        self._max_keys = int(raw_cap)
+        self._max_entries = self._max_keys
         self._sweep_interval = max(0.0, float(sweep_interval))
         self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = {}
-        self._windows: dict[str, int] = {}
-        self._last_sweep = time.monotonic()
+        self._expires: dict[str, float] = {}
+        self._last_sweep: float | None = None
 
     def _sweep_locked(self, now: float) -> None:
-        expired_keys: list[str] = []
-        for key, bucket in self._hits.items():
-            window = self._windows.get(key, 0)
-            cutoff = now - window
-            while bucket and bucket[0] <= cutoff:
-                bucket.popleft()
-            if not bucket:
-                expired_keys.append(key)
-        for key in expired_keys:
-            self._hits.pop(key, None)
-            self._windows.pop(key, None)
+        expired = [k for k, expires_at in self._expires.items() if expires_at <= now]
+        for k in expired:
+            self._hits.pop(k, None)
+            self._expires.pop(k, None)
         self._last_sweep = now
+
+    def _maybe_sweep_locked(self, now: float) -> None:
+        if self._last_sweep is None:
+            self._last_sweep = now
+        elif now - self._last_sweep >= self._sweep_interval:
+            self._sweep_locked(now)
 
     def sweep(self) -> None:
         with self._lock:
@@ -128,7 +145,7 @@ class RateLimiter:
             bucket.popleft()
         if not bucket:
             self._hits.pop(key, None)
-            self._windows.pop(key, None)
+            self._expires.pop(key, None)
             return None
         return bucket
 
@@ -136,10 +153,10 @@ class RateLimiter:
         if bucket is None:
             if len(self._hits) >= self._max_keys:
                 self._sweep_locked(now)
-            while len(self._hits) >= self._max_keys:
+            while len(self._hits) >= self._max_keys and self._hits:
                 oldest_key = next(iter(self._hits))
                 self._hits.pop(oldest_key, None)
-                self._windows.pop(oldest_key, None)
+                self._expires.pop(oldest_key, None)
             bucket = deque()
             self._hits[key] = bucket
         else:
@@ -159,37 +176,34 @@ class RateLimiter:
     def record(self, key: str, window_seconds: int) -> int:
         with self._lock:
             now = time.monotonic()
-            if now - self._last_sweep >= self._sweep_interval:
-                self._sweep_locked(now)
+            self._maybe_sweep_locked(now)
             bucket = self._prune_bucket_locked(key, now, window_seconds)
             bucket = self._ensure_bucket_locked(key, now, bucket)
             bucket.append(now)
-            self._windows[key] = window_seconds
+            self._expires[key] = now + window_seconds
             return len(bucket)
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         with self._lock:
             now = time.monotonic()
-            if now - self._last_sweep >= self._sweep_interval:
-                self._sweep_locked(now)
+            self._maybe_sweep_locked(now)
 
             bucket = self._prune_bucket_locked(key, now, window_seconds)
             if limit <= 0:
                 return False
 
             if bucket is not None and len(bucket) >= limit:
-                self._windows[key] = window_seconds
                 return False
 
             bucket = self._ensure_bucket_locked(key, now, bucket)
             bucket.append(now)
-            self._windows[key] = window_seconds
+            self._expires[key] = now + window_seconds
             return True
 
     def reset(self, key: str) -> None:
         with self._lock:
             self._hits.pop(key, None)
-            self._windows.pop(key, None)
+            self._expires.pop(key, None)
 
 
 def client_ip() -> str:
