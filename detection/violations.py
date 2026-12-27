@@ -42,10 +42,20 @@ class ViolationDetector:
         value = self.stopline_by_lane.get(lane, self.stopline_y) if lane else self.stopline_y
         return self._to_pixels(value, height)
 
+    def _prune_expired(self, now: float) -> None:
+        while self._last_seen:
+            oldest_key, oldest_ts = next(iter(self._last_seen.items()))
+            if now - oldest_ts < self.cooldown:
+                break
+            del self._last_seen[oldest_key]
+
     def _cooldown_ok(self, key: str, now: float) -> bool:
-        last = self._last_seen.get(key, 0.0)
-        if now - last < self.cooldown:
+        self._prune_expired(now)
+        last = self._last_seen.get(key)
+        if last is not None and now - last < self.cooldown:
             return False
+        if key in self._last_seen:
+            del self._last_seen[key]
         self._last_seen[key] = now
         return True
 
@@ -73,6 +83,8 @@ class ViolationDetector:
         now: float | None = None,
     ) -> dict:
         now = time.monotonic() if now is None else now
+        if self._last_seen:
+            self._prune_expired(now)
         height, width = frame.shape[:2]
         signal_states = signal_states or {}
         red_light: list[dict] = []

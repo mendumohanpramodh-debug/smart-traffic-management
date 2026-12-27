@@ -612,3 +612,88 @@ def test_detection_payloads_emit_utc_now_iso_timestamps(tmp_path, monkeypatch):
     assert violations.analyze(frame, [], {"south": "GREEN"}, now=101.0)["timestamp"] == sentinel
     assert emergency.analyze_emergency_situation(frame)["timestamp"] == sentinel
 
+
+def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retaining_ids(config_dict, monkeypatch):
+    from detection.tracker import Track
+    from main import SmartTrafficManagementSystem
+
+    system = SmartTrafficManagementSystem(config=config_dict, setup_logs=False, persist=False)
+    assert not hasattr(system, "_unique_tracks")
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    scripted_detections = [
+        [det([10, 10, 40, 40]), det([60, 10, 90, 40])],  # 2 new tracks (ids 1, 2)
+        [det([12, 12, 42, 42]), det([60, 60, 90, 90])],  # 1 re-matched (id 1) + 1 new (id 3)
+        [det([14, 14, 44, 44]), det([62, 62, 92, 92])],  # 2 re-matched (ids 1, 3)
+        [],  # empty frame
+    ]
+    idx = 0
+
+    def fake_detect(_frame):
+        nonlocal idx
+        batch = scripted_detections[idx]
+        idx += 1
+        return batch
+
+    monkeypatch.setattr(system.density_detector, "detect", fake_detect)
+
+    r1 = system.process_frame(frame, now=100.0, persist=False)
+    assert r1["stats"]["unique_vehicles"] == 2
+    r2 = system.process_frame(frame, now=101.0, persist=False)
+    assert r2["stats"]["unique_vehicles"] == 3
+    r3 = system.process_frame(frame, now=102.0, persist=False)
+    assert r3["stats"]["unique_vehicles"] == 3
+    r4 = system.process_frame(frame, now=103.0, persist=False)
+    assert r4["stats"]["unique_vehicles"] == 3
+
+    # After tracker.reset(), SimpleTracker continues issuing monotonic IDs; count stays accurate.
+    system.tracker.reset()
+    scripted_detections.append([det([10, 10, 40, 40]), det([60, 10, 90, 40])])
+    r5 = system.process_frame(frame, now=104.0, persist=False)
+    assert r5["stats"]["unique_vehicles"] == 5
+
+    # Multiple new tracks returned out of ID order in one frame must all be counted.
+    unordered_tracks = [
+        Track(track_id=12, bbox=[10, 10, 30, 30], name="car", confidence=0.9, centroid=(20.0, 20.0), first_seen=1, last_seen=1),
+        Track(track_id=10, bbox=[40, 10, 60, 30], name="car", confidence=0.9, centroid=(50.0, 20.0), first_seen=1, last_seen=1),
+        Track(track_id=4, bbox=[70, 10, 90, 30], name="car", confidence=0.9, centroid=(80.0, 20.0), first_seen=1, last_seen=1),
+    ]
+    scripted_detections.append([])
+    monkeypatch.setattr(system.tracker, "update", lambda _dets: unordered_tracks)
+    r6 = system.process_frame(frame, now=105.0, persist=False)
+    assert r6["stats"]["unique_vehicles"] == 7
+    assert system._highest_track_id == 12
+
+
+def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_now(tmp_path):
+    config = detector_config()
+    config["violations"]["cooldown_seconds"] = 8
+    detector = ViolationDetector(config, snapshot_dir=tmp_path)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    assert detector._cooldown_ok("red:1", 100.0) is True
+    assert detector._cooldown_ok("red:1", 107.9) is False
+    assert detector._cooldown_ok("red:2", 105.0) is True
+
+    # Synthetic non-monotonic timestamp must not evict unexpired keys.
+    assert detector._cooldown_ok("red:3", 102.0) is True
+    assert "red:1" in detector._last_seen
+    assert "red:2" in detector._last_seen
+    assert "red:3" in detector._last_seen
+
+    # Once red:1 reaches cooldown (108.0 - 100.0 >= 8.0), it is pruned while red:2 stays.
+    assert detector._cooldown_ok("red:4", 108.0) is True
+    assert "red:1" not in detector._last_seen
+    assert "red:2" in detector._last_seen
+    assert "red:4" in detector._last_seen
+
+    # Quiet period: analyze() with no tracks prunes all expired cooldown keys.
+    detector.analyze(frame, [], {"south": "GREEN"}, now=120.0)
+    assert detector._last_seen == {}
+
+    # Re-triggering the same key after expiry succeeds and keeps insertion order monotonic.
+    assert detector._cooldown_ok("red:1", 120.0) is True
+    assert detector._cooldown_ok("red:2", 124.0) is True
+    assert detector._cooldown_ok("red:1", 128.0) is True
+    assert list(detector._last_seen.keys()) == ["red:2", "red:1"]
+
