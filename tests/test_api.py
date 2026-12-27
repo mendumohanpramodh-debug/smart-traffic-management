@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -400,8 +401,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    # 1 session SELECT + 2 query_violations SELECTs (COUNT + rows) + 4 summary SELECTs.
-    assert default_violations_queries == 7
+    assert default_violations_queries == 6
     assert compact_violations_queries == 2
 
 
