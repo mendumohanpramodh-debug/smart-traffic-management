@@ -143,7 +143,6 @@ const sandbox = {
   setInterval() {
     return 0;
   },
-  clearInterval() {},
   setTimeout() {
     return 0;
   },
