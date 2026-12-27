@@ -9,6 +9,7 @@ from __future__ import annotations
 from flask import Blueprint, Flask
 
 from dashboard.routes.admin import bp as admin_bp
+from dashboard.routes.alerts import bp as alerts_bp
 from dashboard.routes.auth import bp as auth_bp
 from dashboard.routes.errors import register_error_handlers
 from dashboard.routes.ops import bp as ops_bp
@@ -23,6 +24,7 @@ BLUEPRINTS: tuple[Blueprint, ...] = (
     ops_bp,
     signals_bp,
     violations_bp,
+    alerts_bp,
     admin_bp,
     uploads_bp,
 )

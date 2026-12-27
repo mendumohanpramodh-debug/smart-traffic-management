@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from flask import current_app, jsonify, request
 
-from core.security import api_auth, client_ip, current_user, login_required, require_csrf
+from core.security import (
+    api_auth,
+    client_ip,
+    current_user,
+    login_required,
+    require_csrf,
+)
 from dashboard import VERSION
 from dashboard.routes._blueprint import UnprefixedBlueprint
 
@@ -87,7 +93,9 @@ def api_signals():
 @login_required("operator")
 @require_csrf
 def api_override():
-    system = current_app.extensions["traffic"]["system"]
+    ext = current_app.extensions["traffic"]
+    system = ext["system"]
+    alerts = ext["alerts"]
     payload = request.get_json(silent=True) or request.form
     lane = payload.get("lane")
     try:
@@ -97,13 +105,25 @@ def api_override():
     if lane not in system.signal_controller.lanes:
         return jsonify({"error": f"unknown lane {lane!r}", "lanes": system.signal_controller.lanes}), 400
     duration = max(5.0, min(duration, 300.0))
-    system.signal_controller.force_green(lane, duration, reason=f"operator override ({current_user()['username']})")
+    user = current_user()
+    reason = str(payload.get("reason") or "").strip()
+    system.signal_controller.force_green(lane, duration, reason=f"operator override ({user['username']})")
     system.db.audit(
-        current_user()["username"],
-        current_user()["role"],
+        user["username"],
+        user["role"],
         "signal_override",
-        f"{lane}:{duration:.0f}s {payload.get('reason', '')}".strip(),
+        f"{lane}:{duration:.0f}s {reason}".strip(),
         client_ip(),
+    )
+    alerts.emit(
+        "manual_override",
+        {
+            "action": "force_green",
+            "lane_id": lane,
+            "duration": duration,
+            "operator": user["username"],
+            "reason": reason,
+        },
     )
     return jsonify({"status": "ok", "lane": lane, "duration": duration, "signals": system.signal_controller.get_signal_status()})
 
@@ -112,7 +132,18 @@ def api_override():
 @login_required("operator")
 @require_csrf
 def api_override_clear():
-    system = current_app.extensions["traffic"]["system"]
+    ext = current_app.extensions["traffic"]
+    system = ext["system"]
+    alerts = ext["alerts"]
+    user = current_user()
     system.signal_controller.clear_emergency()
-    system.db.audit(current_user()["username"], current_user()["role"], "signal_override_clear", "", client_ip())
+    system.db.audit(user["username"], user["role"], "signal_override_clear", "", client_ip())
+    alerts.emit(
+        "manual_override",
+        {
+            "action": "clear",
+            "operator": user["username"],
+        },
+        dedup_key="manual_override:clear",
+    )
     return jsonify({"status": "ok", "signals": system.signal_controller.get_signal_status()})

@@ -28,6 +28,7 @@ if __package__ in (None, ""):
 
 from flask import Flask
 
+from core.alerts import AlertDispatcher
 from core.config import load_config, project_path
 from core.logging_setup import setup_logging
 from core.security import RateLimiter, UserStore
@@ -36,7 +37,12 @@ from dashboard.jobs import JobManager
 from dashboard.middleware import register_middleware
 from dashboard.routes import register_error_handlers, register_routes
 from dashboard.routes.auth import _safe_next
-from dashboard.routes.uploads import ALLOWED_VIDEO, _cleanup_output_dir, _cleanup_stale_files, _ext
+from dashboard.routes.uploads import (
+    ALLOWED_VIDEO,
+    _cleanup_output_dir,
+    _cleanup_stale_files,
+    _ext,
+)
 from dashboard.worker import LiveWorker
 from main import SmartTrafficManagementSystem
 
@@ -99,10 +105,17 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         except Exception as exc:  # pragma: no cover - startup must not fail
             logger.warning("expired session purge failed: %s", exc)
 
+    alerts = getattr(system, "alert_dispatcher", None)
+    if alerts is None:
+        alerts = AlertDispatcher(system.db, config=config)
+        system.alert_dispatcher = alerts
+    alerts.start()
+
     worker = LiveWorker(
         system,
         max_process_fps=float(config.get("processing", {}).get("max_fps", 3.0)),
         stream_fps=float(config.get("processing", {}).get("stream_fps", 15.0)),
+        alert_dispatcher=alerts,
     )
     jobs = JobManager(
         max_workers=int(uploads_cfg.get("max_workers", 1)),
@@ -132,6 +145,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         "system": system,
         "worker": worker,
         "worker_enabled": worker_enabled,
+        "alerts": alerts,
         "jobs": jobs,
         "users": users,
         "limiter": limiter,
