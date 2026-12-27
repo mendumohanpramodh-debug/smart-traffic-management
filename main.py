@@ -11,9 +11,11 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -96,7 +98,8 @@ class SmartTrafficManagementSystem:
         self._frame_seq: int = 0
         self._last_metrics = 0.0
         self._signal_changes = 0
-        self._unique_tracks: set[int] = set()
+        self._highest_track_id = 0
+        self._unique_vehicle_count = 0
         self.system_stats: dict[str, Any] = {
             "start_time": datetime.now(UTC).isoformat(timespec="seconds"),
             "frames_processed": 0,
@@ -159,9 +162,15 @@ class SmartTrafficManagementSystem:
 
             detections = self.density_detector.detect(frame)
             tracks = self.tracker.update(detections)
+            prev_highest = self._highest_track_id
+            highest = prev_highest
             for track in tracks:
-                self._unique_tracks.add(track.track_id)
-            unique_vehicles = len(self._unique_tracks)
+                if track.track_id > prev_highest:
+                    self._unique_vehicle_count += 1
+                    if track.track_id > highest:
+                        highest = track.track_id
+            self._highest_track_id = highest
+            unique_vehicles = self._unique_vehicle_count
 
             density = self.density_detector.process_frame(frame, detections)
             emergency = self.emergency_detector.analyze_emergency_situation(frame)
@@ -356,6 +365,7 @@ class SmartTrafficManagementSystem:
         *,
         max_frames: int | None = None,
         detection_interval: int | None = None,
+        progress_callback: Callable[[int, int | None, int], None] | None = None,
     ) -> dict:
         """Process a video offline with a fresh pipeline (does not disturb live state)."""
         cap = cv2.VideoCapture(video_path)
@@ -380,13 +390,6 @@ class SmartTrafficManagementSystem:
         )
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config["resolution"][0]
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config["resolution"][1]
-        writer = None
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            writer = cv2.VideoWriter(
-                str(output_path), cv2.VideoWriter.fourcc(*"mp4v"), fps, (width, height)
-            )
-
         if max_frames is None:
             configured_max = self.config.get("uploads", {}).get("max_frames")
             effective_max_frames = (
@@ -396,6 +399,22 @@ class SmartTrafficManagementSystem:
             )
         else:
             effective_max_frames = int(max_frames) if int(max_frames) > 0 else None
+
+        raw_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        expected_total: int | None = None
+        if raw_count is not None and math.isfinite(raw_count) and int(raw_count) > 0:
+            expected_total = int(raw_count)
+            if effective_max_frames:
+                expected_total = min(expected_total, effective_max_frames)
+        elif max_frames and int(max_frames) > 0:
+            expected_total = int(max_frames)
+
+        writer = None
+        if output_path:
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            writer = cv2.VideoWriter(
+                str(output_path), cv2.VideoWriter.fourcc(*"mp4v"), fps, (width, height)
+            )
 
         frame_total = 0
         processed = 0
@@ -410,6 +429,10 @@ class SmartTrafficManagementSystem:
             ),
         )
         last_results = None
+        last_reported = -1
+        if progress_callback:
+            progress_callback(0, expected_total, 0)
+            last_reported = 0
         try:
             while True:
                 ok, frame = cap.read()
@@ -432,8 +455,13 @@ class SmartTrafficManagementSystem:
                     frame = annotated
                 if writer:
                     writer.write(frame)
+                if progress_callback and frame_total % interval == 0:
+                    progress_callback(frame_total, expected_total, processed)
+                    last_reported = frame_total
                 if effective_max_frames and frame_total >= effective_max_frames:
                     break
+            if progress_callback and frame_total != last_reported:
+                progress_callback(frame_total, expected_total, processed)
         finally:
             cap.release()
             if writer:
