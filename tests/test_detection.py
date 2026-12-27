@@ -574,3 +574,151 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert hd_pts is not None
         assert hd_pts is not first_pts
         assert not np.array_equal(hd_pts, first_pts)
+
+
+def test_violation_detector_save_snapshots_false_writes_no_files(tmp_path):
+    config = detector_config()
+    config["stopline"] = {"enabled": True, "y": 0.5, "lane": "south"}
+    config["footpath_regions"] = {"sidewalk": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+    snap_dir = tmp_path / "violations"
+    detector = ViolationDetector(config, snapshot_dir=snap_dir, create_snapshot_dir=False)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    result = detector.analyze(
+        frame,
+        _crossing_tracker(),
+        {"south": "RED"},
+        lane_for_point=lambda point: "south",
+        now=100.0,
+        save_snapshots=False,
+    )
+    assert result["counts"]["red_light"] == 1
+    assert result["counts"]["footpath"] == 1
+    assert result["red_light_violations"][0]["snapshot"] is None
+    assert result["footpath_violations"][0]["snapshot"] is None
+    assert not snap_dir.exists()
+
+
+def test_violation_detector_does_not_call_mkdir_per_violation(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    config = detector_config()
+    config["stopline"] = {"enabled": True, "y": 0.5, "lane": "south"}
+    snap_dir = tmp_path / "snaps"
+    detector = ViolationDetector(config, snapshot_dir=snap_dir)
+    assert snap_dir.exists()
+
+    mkdir_calls = 0
+    orig_mkdir = Path.mkdir
+
+    def counting_mkdir(self, *args, **kwargs):
+        nonlocal mkdir_calls
+        mkdir_calls += 1
+        return orig_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", counting_mkdir)
+
+    tracker = SimpleTracker(iou_threshold=0.3, max_age=5)
+    tracker.update([det([10, 20, 30, 60]), det([50, 20, 70, 60])])
+    tracks = tracker.update([det([10, 40, 30, 80]), det([50, 40, 70, 80])])
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    result = detector.analyze(
+        frame,
+        tracks,
+        {"south": "RED"},
+        lane_for_point=lambda point: "south",
+        now=100.0,
+    )
+    assert result["total_violations"] == 2
+    assert mkdir_calls == 0
+
+
+def test_snapshot_writer_async_single_copy_and_unannotated_capture(tmp_path):
+    import cv2
+    from detection.violations import SnapshotWriter
+
+    config = detector_config()
+    config["stopline"] = {"enabled": True, "y": 0.5, "lane": "south"}
+    snap_dir = tmp_path / "async_snaps"
+    writer = SnapshotWriter(snap_dir, max_queue_size=8)
+    detector = ViolationDetector(config, snapshot_dir=snap_dir, create_snapshot_dir=False)
+
+    copy_calls = 0
+
+    class CountingFrame(np.ndarray):
+        def copy(self, order="C"):
+            nonlocal copy_calls
+            copy_calls += 1
+            return np.ndarray.copy(self, order=order)
+
+    # Solid blue frame (BGR = 200, 10, 10)
+    raw = np.full((100, 100, 3), (200, 10, 10), dtype=np.uint8).view(CountingFrame)
+
+    tracker = SimpleTracker(iou_threshold=0.3, max_age=5)
+    tracker.update([det([10, 20, 30, 60]), det([50, 20, 70, 60])])
+    tracks = tracker.update([det([10, 40, 30, 80]), det([50, 40, 70, 80])])
+
+    try:
+        result = detector.analyze(
+            raw,
+            tracks,
+            {"south": "RED"},
+            lane_for_point=lambda point: "south",
+            now=100.0,
+            save_snapshots=True,
+            snapshot_writer=writer,
+        )
+        # Immediately mutate the original frame (simulating draw_complete_analysis).
+        raw[:] = (0, 255, 0)
+
+        assert result["total_violations"] == 2
+        # Frame was copied at most once despite two violations.
+        assert copy_calls == 1
+        assert writer.flush(timeout=5.0)
+
+        for item in result["red_light_violations"]:
+            snap_path = item["snapshot"]
+            assert snap_path is not None
+            saved = cv2.imread(snap_path)
+            assert saved is not None
+            # Saved snapshot must match the unannotated blue frame, not mutated green.
+            assert saved[50, 50, 0] > 150
+            assert saved[50, 50, 1] < 50
+    finally:
+        writer.close(timeout=5.0)
+
+
+def test_snapshot_writer_bounded_queue_drops_with_warning_when_full(tmp_path, caplog, monkeypatch):
+    import logging
+    import threading
+    from detection.violations import SnapshotWriter
+
+    block = threading.Event()
+    started = threading.Event()
+
+    writer = SnapshotWriter(tmp_path / "bounded", max_queue_size=1)
+    orig_write = writer._write_item
+
+    def slow_write(item):
+        started.set()
+        block.wait(timeout=2.0)
+        return orig_write(item)
+
+    monkeypatch.setattr(writer, "_write_item", slow_write)
+    frame = np.zeros((40, 40, 3), dtype=np.uint8)
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="traffic.violations"):
+            # Item 1 is dequeued by worker and blocks in slow_write.
+            assert writer.enqueue(frame, [tmp_path / "bounded" / "v1.jpg"]) is True
+            assert started.wait(timeout=2.0)
+            # Item 2 fills the bounded queue (maxsize=1).
+            assert writer.enqueue(frame, [tmp_path / "bounded" / "v2.jpg"]) is True
+            # Item 3 must be dropped without blocking and log a warning.
+            assert writer.enqueue(frame, [tmp_path / "bounded" / "v3.jpg"]) is False
+            assert writer.dropped_count == 1
+            assert any("snapshot queue full" in rec.message for rec in caplog.records)
+    finally:
+        block.set()
+        writer.close(timeout=5.0)

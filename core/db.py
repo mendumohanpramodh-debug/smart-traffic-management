@@ -160,6 +160,8 @@ class Database:
         conn = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         managed = _ManagedConnection(conn)
         self._local.managed = managed
         with self._conn_lock:
@@ -194,6 +196,7 @@ class Database:
     def _init(self) -> None:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(SCHEMA)
 
     def _invalidate_summary_cache(self) -> None:
@@ -269,6 +272,63 @@ class Database:
                 "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
                 rows,
             )
+        self._invalidate_summary_cache()
+
+    def log_frame_batch(
+        self,
+        *,
+        signal_events: list[tuple[str, str | None, str, str, float | None]] | None = None,
+        violations: list[dict[str, Any]] | None = None,
+        lane_counts: dict[str, int] | None = None,
+        density_levels: dict[str, str] | None = None,
+        camera_id: str = "cam-1",
+    ) -> None:
+        """Persist all per-frame signal events, violations, and lane metrics in one transaction."""
+        ts = utc_now()
+        signal_rows = [
+            (ts, lane_id, previous_state, new_state, reason, duration)
+            for lane_id, previous_state, new_state, reason, duration in (signal_events or ())
+        ]
+        violation_rows = [
+            (
+                ts,
+                item.get("camera_id", camera_id),
+                item.get("lane_id"),
+                item["type"],
+                item.get("vehicle_class"),
+                item.get("confidence"),
+                json.dumps(item["bbox"]) if item.get("bbox") is not None else None,
+                json.dumps(item.get("details") or {}),
+                item.get("snapshot"),
+            )
+            for item in (violations or ())
+        ]
+        levels = density_levels or {}
+        metric_rows = [
+            (ts, lane, int(count), levels.get(lane, ""))
+            for lane, count in (lane_counts or {}).items()
+        ]
+        if not (signal_rows or violation_rows or metric_rows):
+            return
+
+        with self._connect() as conn:
+            if signal_rows:
+                conn.executemany(
+                    "INSERT INTO signal_events (ts, lane_id, previous_state, new_state, reason, duration) "
+                    "VALUES (?,?,?,?,?,?)",
+                    signal_rows,
+                )
+            if violation_rows:
+                conn.executemany(
+                    "INSERT INTO violations (ts, camera_id, lane_id, type, vehicle_class, "
+                    "confidence, bbox, details, snapshot) VALUES (?,?,?,?,?,?,?,?,?)",
+                    violation_rows,
+                )
+            if metric_rows:
+                conn.executemany(
+                    "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
+                    metric_rows,
+                )
         self._invalidate_summary_cache()
 
     def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:

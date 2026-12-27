@@ -25,7 +25,7 @@ from core.logging_setup import setup_logging
 from detection.emergency import EmergencyAccidentDetector
 from detection.tracker import SimpleTracker
 from detection.traffic_density import TrafficDensityDetector
-from detection.violations import ViolationDetector
+from detection.violations import SnapshotWriter, ViolationDetector
 from signal_control.smart_signal import SmartSignalController
 
 logger = logging.getLogger("traffic.main")
@@ -67,7 +67,16 @@ class SmartTrafficManagementSystem:
             lock=self._lock,
         )
         self.density_detector = density_detector if density_detector is not None else TrafficDensityDetector(self.config)
-        self.violation_detector = ViolationDetector(self.config, snapshot_dir=project_path("data/violations"))
+        snapshot_dir = project_path("data/violations")
+        self.violation_detector = ViolationDetector(
+            self.config,
+            snapshot_dir=snapshot_dir,
+            create_snapshot_dir=self.persist,
+        )
+        snapshot_queue_size = int(self.config.get("violations", {}).get("snapshot_queue_size", 32))
+        self._snapshot_writer: SnapshotWriter | None = (
+            SnapshotWriter(snapshot_dir, max_queue_size=snapshot_queue_size) if self.persist else None
+        )
         self.emergency_detector = (
             emergency_detector if emergency_detector is not None else EmergencyAccidentDetector(self.config)
         )
@@ -126,6 +135,11 @@ class SmartTrafficManagementSystem:
         """Run the full pipeline on one frame and return structured results."""
         if frame is None:
             return {}
+        should_persist_frame = self.persist and persist
+        pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
+        lane_counts_to_persist: dict[str, int] | None = None
+        density_levels_to_persist: dict[str, str] | None = None
+
         with self._pipeline_lock:
             started = time.perf_counter()
 
@@ -146,6 +160,8 @@ class SmartTrafficManagementSystem:
                 signal_states,
                 lane_for_point=lambda point: self._lane_for_point(frame, point),
                 now=now,
+                save_snapshots=should_persist_frame,
+                snapshot_writer=self._snapshot_writer if should_persist_frame else None,
             )
 
             emergency_vehicles = emergency.get("emergency_vehicles")
@@ -162,7 +178,6 @@ class SmartTrafficManagementSystem:
             ]
             detector_info = self.density_detector.model_info()
 
-            pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
             with self._lock:
                 self._defer_signal_persistence = True
                 try:
@@ -208,45 +223,84 @@ class SmartTrafficManagementSystem:
                 }
                 self.latest_results = results
 
-            if pending_signal_events:
-                self._persist_signal_events(pending_signal_events)
-            if persist:
-                self._persist(results, now=now)
-            return results
+            if should_persist_frame:
+                current = time.monotonic() if now is None else now
+                if current - self._last_metrics >= 5.0:
+                    self._last_metrics = current
+                    lane_counts_to_persist = density.get("lane_counts", {})
+                    density_levels_to_persist = {
+                        lane: info.get("level", "")
+                        for lane, info in density.get("density_levels", {}).items()
+                    }
 
-    def _persist(self, results: dict, now: float | None = None) -> None:
+        if self.persist:
+            self._persist_frame(
+                results,
+                signal_events=pending_signal_events,
+                include_frame_data=persist,
+                lane_counts=lane_counts_to_persist,
+                density_levels=density_levels_to_persist,
+            )
+        return results
+
+    def _persist_frame(
+        self,
+        results: dict,
+        *,
+        signal_events: list[tuple[str, str, str, str, float | None]] | None = None,
+        include_frame_data: bool = True,
+        lane_counts: dict[str, int] | None = None,
+        density_levels: dict[str, str] | None = None,
+    ) -> None:
         if not self.persist:
             return
         try:
-            density = results.get("density", {})
-            violations = results.get("violations", {})
-            for item in violations.get("red_light_violations", []):
-                self.db.log_violation(
-                    "RED_LIGHT",
-                    lane_id=item.get("lane_id"),
-                    vehicle_class=item.get("vehicle_class"),
-                    confidence=item.get("confidence"),
-                    bbox=item.get("bbox"),
-                    details={"track_id": item.get("track_id")},
-                    snapshot=item.get("snapshot"),
-                )
-            for item in violations.get("footpath_violations", []):
-                self.db.log_violation(
-                    "FOOTPATH",
-                    lane_id=item.get("lane_id"),
-                    vehicle_class=item.get("vehicle_class"),
-                    confidence=item.get("confidence"),
-                    bbox=item.get("bbox"),
-                    details={"track_id": item.get("track_id")},
-                    snapshot=item.get("snapshot"),
-                )
-            current = time.monotonic() if now is None else now
-            if current - self._last_metrics >= 5.0:
-                self._last_metrics = current
-                levels = {lane: info.get("level", "") for lane, info in density.get("density_levels", {}).items()}
-                self.db.log_lane_metrics(density.get("lane_counts", {}), levels)
+            violation_records: list[dict] = []
+            if include_frame_data:
+                violations = results.get("violations", {})
+                for item in violations.get("red_light_violations", []):
+                    violation_records.append(
+                        {
+                            "type": "RED_LIGHT",
+                            "lane_id": item.get("lane_id"),
+                            "vehicle_class": item.get("vehicle_class"),
+                            "confidence": item.get("confidence"),
+                            "bbox": item.get("bbox"),
+                            "details": {"track_id": item.get("track_id")},
+                            "snapshot": item.get("snapshot"),
+                        }
+                    )
+                for item in violations.get("footpath_violations", []):
+                    violation_records.append(
+                        {
+                            "type": "FOOTPATH",
+                            "lane_id": item.get("lane_id"),
+                            "vehicle_class": item.get("vehicle_class"),
+                            "confidence": item.get("confidence"),
+                            "bbox": item.get("bbox"),
+                            "details": {"track_id": item.get("track_id")},
+                            "snapshot": item.get("snapshot"),
+                        }
+                    )
+            self.db.log_frame_batch(
+                signal_events=signal_events,
+                violations=violation_records,
+                lane_counts=lane_counts if include_frame_data else None,
+                density_levels=density_levels if include_frame_data else None,
+            )
         except Exception as exc:  # pragma: no cover - never break the pipeline
             logger.warning("persistence failed: %s", exc)
+
+    def flush_snapshots(self, timeout: float | None = 5.0) -> bool:
+        """Wait for all queued background violation snapshots to finish writing."""
+        if self._snapshot_writer is None:
+            return True
+        return self._snapshot_writer.flush(timeout=timeout)
+
+    def close(self, timeout: float = 5.0) -> None:
+        """Flush pending snapshots and stop background snapshot writer cleanly."""
+        if self._snapshot_writer is not None:
+            self._snapshot_writer.close(timeout=timeout)
 
     # ------------------------------------------------------------------
     def draw_complete_analysis(self, frame, results: dict):
@@ -342,6 +396,7 @@ class SmartTrafficManagementSystem:
             cap.release()
             if writer:
                 writer.release()
+            worker.close()
 
         summary = {
             "frames_total": frame_total,
@@ -443,6 +498,7 @@ class SmartTrafficManagementSystem:
             if show:
                 cv2.destroyAllWindows()
             self.save_final_statistics()
+            self.close()
 
     def save_final_statistics(self) -> None:
         stats = self.stats()
