@@ -71,29 +71,6 @@ def api_stats():
     )
 
 
-@bp.route("/api/violations")
-@api_auth
-def api_violations():
-    system = current_app.extensions["traffic"]["system"]
-    if _is_compact():
-        return jsonify({"recent": system.db.recent_violations(25)})
-    results = system.snapshot()
-    violations = results.get("violations", {})
-    emergencies = results.get("emergencies", {})
-    return jsonify(
-        {
-            "helmet": len(violations.get("helmet_violations", [])),
-            "red_light": len(violations.get("red_light_violations", [])),
-            "footpath": len(violations.get("footpath_violations", [])),
-            "emergency": 1 if emergencies.get("emergency_vehicles") else 0,
-            "emergency_status": emergencies.get("_status", "active"),
-            "current": violations,
-            "recent": system.db.recent_violations(25),
-            "totals": system.db.summary(),
-        }
-    )
-
-
 @bp.route("/api/signals")
 @api_auth
 def api_signals():

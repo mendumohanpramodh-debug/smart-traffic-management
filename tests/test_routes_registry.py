@@ -9,7 +9,6 @@ from flask import Blueprint, Flask, jsonify, url_for
 import dashboard.routes as routes_registry
 from dashboard.app import create_app
 
-
 EXPECTED_ROUTES: dict[str, tuple[str, set[str]]] = {
     "login": ("/login", {"GET", "POST"}),
     "account_password": ("/account/password", {"POST"}),
@@ -24,6 +23,11 @@ EXPECTED_ROUTES: dict[str, tuple[str, set[str]]] = {
     "api_status": ("/api/status", {"GET"}),
     "api_stats": ("/api/stats", {"GET"}),
     "api_violations": ("/api/violations", {"GET"}),
+    "api_violation_snapshot": ("/api/violations/<int:violation_id>/snapshot", {"GET"}),
+    "api_violation_review": ("/api/violations/<int:violation_id>/review", {"PATCH"}),
+    "api_violations_bulk_review": ("/api/violations/bulk-review", {"POST"}),
+    "api_violations_export_csv": ("/api/violations/export.csv", {"GET"}),
+    "api_violations_export_json": ("/api/violations/export.json", {"GET"}),
     "api_signals": ("/api/signals", {"GET"}),
     "api_override": ("/api/override", {"POST"}),
     "api_override_clear": ("/api/override/clear", {"POST"}),
