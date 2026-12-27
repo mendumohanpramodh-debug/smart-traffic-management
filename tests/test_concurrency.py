@@ -31,6 +31,7 @@ def test_readers_do_not_stall_during_slow_detection(system, monkeypatch):
         return []
 
     monkeypatch.setattr(system.density_detector, "detect", slow_detect)
+    monkeypatch.setattr(system.db, "log_signal_event", lambda *args, **kwargs: None)
 
     worker_error: list[BaseException] = []
 
@@ -257,7 +258,7 @@ def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monk
     def inference_loop():
         while not stop_event.is_set():
             try:
-                system.process_frame(_blank_frame())
+                system.process_frame(_blank_frame(), now=None)
             except BaseException as exc:  # pragma: no cover
                 errors.append(exc)
                 break
