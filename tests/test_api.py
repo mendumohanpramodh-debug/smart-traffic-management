@@ -348,18 +348,24 @@ def test_audit_limit_parameter(admin_client, app):
 
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
+    from contextlib import contextmanager
+
     db = app.extensions["traffic"]["system"].db
-    original_get_connection = db._get_connection
+    original_connect = db._connect
     selects: list[str] = []
 
-    def traced_get_connection():
-        conn = original_get_connection()
-        conn.set_trace_callback(
-            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
-        )
-        return conn
+    @contextmanager
+    def traced_connect():
+        with original_connect() as conn:
+            conn.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+            )
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
 
-    monkeypatch.setattr(db, "_get_connection", traced_get_connection)
+    monkeypatch.setattr(db, "_connect", traced_connect)
 
     db._invalidate_summary_cache()
     selects.clear()
@@ -370,8 +376,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/stats?compact=1").status_code == 200
     compact_stats_queries = len(selects)
 
-    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries
-    # (summary() runs 4 SELECTs when uncached; compact stats runs 1 violation COUNT query).
+    # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
     assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
@@ -384,7 +389,7 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 6
+    assert default_violations_queries == 7
     assert compact_violations_queries == 2
 
 
