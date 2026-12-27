@@ -87,17 +87,101 @@
     <div id="density-bars" class="density-bars"></div>
   </article>
 
-  <article class="panel panel-violations">
-    <header class="panel-head">
-      <h2>Recent violations</h2>
-      <span id="violation-count" class="badge">0</span>
+  <article class="panel panel-violations" id="violations">
+    <header class="panel-head violations-head">
+      <div class="violations-title-group">
+        <h2>Violation review queue</h2>
+        <span id="violation-count" class="badge">0</span>
+      </div>
+      <div class="violations-exports">
+        <a id="export-csv" class="btn btn-small btn-ghost" href="{{ url_for('api_violations_export_csv') }}">Export CSV</a>
+        <a id="export-json" class="btn btn-small btn-ghost" href="{{ url_for('api_violations_export_json') }}">Export JSON</a>
+      </div>
     </header>
+
+    <div class="violations-filters" role="search" aria-label="Filter violations">
+      <label class="filter-field">
+        <span>Status</span>
+        <select id="filter-status">
+          <option value="">All statuses</option>
+          <option value="pending">Pending</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="false_positive">False positive</option>
+        </select>
+      </label>
+      <label class="filter-field">
+        <span>Lane</span>
+        <select id="filter-lane">
+          <option value="">All lanes</option>
+          {% for lane in lanes %}
+          <option value="{{ lane }}">{{ lane }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="filter-field">
+        <span>Type</span>
+        <select id="filter-type">
+          <option value="">All types</option>
+          <option value="RED_LIGHT">Red light</option>
+          <option value="FOOTPATH">Footpath</option>
+        </select>
+      </label>
+      <label class="filter-field">
+        <span>Min confidence</span>
+        <input id="filter-confidence" type="number" min="0" max="1" step="0.05" placeholder="0.00">
+      </label>
+      <label class="filter-field">
+        <span>From</span>
+        <input id="filter-from" type="date">
+      </label>
+      <label class="filter-field">
+        <span>To</span>
+        <input id="filter-to" type="date">
+      </label>
+      <div class="filter-actions">
+        <button id="filter-reset" class="btn btn-small btn-ghost" type="button">Reset</button>
+      </div>
+    </div>
+
+    {% if user and user.role in ('operator', 'admin') %}
+    <div id="bulk-review-bar" class="bulk-bar hidden" aria-label="Bulk violation review">
+      <span id="bulk-selected-count" class="muted small">0 selected</span>
+      <input id="bulk-notes" class="bulk-notes-input" type="text" maxlength="500" placeholder="Optional note for selected rows…" aria-label="Bulk review note">
+      <div class="bulk-bar-actions">
+        <button id="bulk-confirm" class="btn btn-small btn-confirm" type="button">Confirm selected</button>
+        <button id="bulk-false-positive" class="btn btn-small btn-dismiss" type="button">Mark false positive</button>
+      </div>
+    </div>
+    {% endif %}
+
     <div class="table-wrap">
       <table class="data-table">
-        <caption class="sr-only">Recent traffic violations</caption>
-        <thead><tr><th scope="col">Time</th><th scope="col">Lane</th><th scope="col">Type</th><th scope="col">Vehicle</th><th scope="col">Confidence</th></tr></thead>
-        <tbody id="violations-body"><tr><td colspan="5" class="muted">No violations recorded yet.</td></tr></tbody>
+        <caption class="sr-only">Traffic violations review queue</caption>
+        <thead>
+          <tr>
+            {% if user and user.role in ('operator', 'admin') %}
+            <th scope="col" class="col-check"><input type="checkbox" id="violations-select-all" aria-label="Select all visible violations"></th>
+            {% endif %}
+            <th scope="col">Snapshot</th>
+            <th scope="col">Date &amp; Time</th>
+            <th scope="col">Lane</th>
+            <th scope="col">Type</th>
+            <th scope="col">Vehicle</th>
+            <th scope="col">Confidence</th>
+            <th scope="col">Status</th>
+            <th scope="col">Action</th>
+          </tr>
+        </thead>
+        <tbody id="violations-body"><tr><td colspan="{% if user and user.role in ('operator', 'admin') %}9{% else %}8{% endif %}" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
+    </div>
+
+    <div class="pagination-bar" aria-label="Violations pagination">
+      <span id="violations-page-info" class="muted small">Showing 0 violations</span>
+      <div class="pagination-actions">
+        <button id="violations-prev" class="btn btn-small btn-ghost" type="button" disabled>Previous</button>
+        <button id="violations-next" class="btn btn-small btn-ghost" type="button" disabled>Next</button>
+      </div>
     </div>
   </article>
 
@@ -125,5 +209,41 @@
   </article>
   {% endif %}
 </section>
+
+<div id="review-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="review-drawer-title">
+  <div class="review-drawer">
+    <header class="review-drawer-head">
+      <h2 id="review-drawer-title">Violation review</h2>
+      <button id="review-close" class="btn btn-small btn-ghost" type="button" aria-label="Close review drawer">Close</button>
+    </header>
+    <div id="review-snapshot-box" class="review-snapshot-box">
+      <img id="review-snapshot-img" class="hidden" alt="Violation evidence snapshot">
+      <div id="review-snapshot-empty" class="review-snapshot-empty">No snapshot image available for this violation.</div>
+    </div>
+    <dl class="review-meta-grid">
+      <div><dt>Violation ID</dt><dd id="review-meta-id">—</dd></div>
+      <div><dt>Status</dt><dd id="review-meta-status">—</dd></div>
+      <div><dt>Date &amp; Time</dt><dd id="review-meta-time">—</dd></div>
+      <div><dt>Lane</dt><dd id="review-meta-lane">—</dd></div>
+      <div><dt>Type</dt><dd id="review-meta-type">—</dd></div>
+      <div><dt>Vehicle</dt><dd id="review-meta-vehicle">—</dd></div>
+      <div><dt>Confidence</dt><dd id="review-meta-confidence">—</dd></div>
+      <div><dt>Reviewed by</dt><dd id="review-meta-reviewer">—</dd></div>
+    </dl>
+    {% if user and user.role in ('operator', 'admin') %}
+    <div id="review-controls" class="review-controls">
+      <label class="filter-field">
+        <span>Reviewer notes</span>
+        <textarea id="review-notes" maxlength="1000" placeholder="Optional review note…"></textarea>
+      </label>
+      <div class="review-action-row">
+        <button id="review-confirm" class="btn btn-confirm" type="button">Confirm</button>
+        <button id="review-false-positive" class="btn btn-dismiss" type="button">False positive</button>
+        <button id="review-pending" class="btn btn-ghost" type="button">Mark pending</button>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}
