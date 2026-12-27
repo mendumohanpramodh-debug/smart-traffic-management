@@ -122,6 +122,7 @@ const sandbox = {
   document: {
     hidden: false,
     body: { dataset: { role } },
+    addEventListener() {},
     querySelector(sel) {
       if (sel === 'meta[name="csrf-token"]') return { content: "test-csrf" };
       return null;
@@ -134,27 +135,24 @@ const sandbox = {
       cards.push(card);
       return card;
     },
-    addEventListener() {},
   },
   fetch(url, opts) {
     fetchCalls.push({ url, method: (opts && opts.method) || "GET", body: opts && opts.body });
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
   },
+  setInterval() {
+    return 0;
+  },
   setTimeout() {
     return 0;
   },
   clearTimeout() {},
-  setInterval() {
-    return 0;
-  },
-  clearInterval() {},
   encodeURIComponent,
   JSON,
   Math,
   Number,
   Object,
   String,
-  Boolean,
   Date,
   isNaN,
 };
