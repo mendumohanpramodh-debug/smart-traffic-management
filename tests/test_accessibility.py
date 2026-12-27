@@ -146,11 +146,12 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert by_text["Audit"]["href"] == "/#audit"
 
     assert len(parsed.tables) == 2
-    for table in parsed.tables:
+    expected_cols = [9, 5]
+    for table, col_count in zip(parsed.tables, expected_cols):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
         ths = table["ths"]
-        assert len(ths) == 5
+        assert len(ths) == col_count
         assert all(th.get("scope") == "col" for th in ths)
 
 
