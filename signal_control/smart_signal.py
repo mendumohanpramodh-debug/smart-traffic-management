@@ -204,6 +204,7 @@ class SmartSignalController:
                 raise ValueError(f"unknown lane {lane!r}")
             now = time.monotonic() if now is None else now
             try:
+                self._initialized = True
                 self._emergency_lane = lane
                 self._emergency_until = now + max(1.0, float(duration))
                 self._start_phase(lane, now, reason)

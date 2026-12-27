@@ -218,6 +218,7 @@ const elements = {
   "upload-error": makeNode("upload-error", { classes: ["hidden"] }),
   "result-panel": makeNode("result-panel", { classes: ["hidden"] }),
   "result-heading": makeNode("result-heading", { textContent: "Analysis complete" }),
+  "result-name": makeNode("result-name", { classes: ["hidden"] }),
   "result-detector": makeNode("result-detector", { classes: ["hidden"] }),
   "result-detector-dot": makeNode("result-detector-dot"),
   "result-detector-text": makeNode("result-detector-text"),
@@ -225,6 +226,7 @@ const elements = {
   "result-video-wrap": makeNode("result-video-wrap"),
   "result-video": makeNode("result-video"),
   "result-playback-note": makeNode("result-playback-note", { classes: ["hidden"] }),
+  "result-unavailable": makeNode("result-unavailable", { classes: ["hidden"] }),
   "result-download": makeNode("result-download"),
   "result-link": makeNode("result-link"),
   "result-lanes-section": makeNode("result-lanes-section", { classes: ["hidden"] }),
@@ -237,11 +239,36 @@ const elements = {
   "live-region-assertive": makeNode("live-region-assertive"),
 };
 
-let intervalFn = null;
+let pendingTimers = [];
+let nextTimerId = 1;
 
 class FakeFormData {
   constructor() { this.entries = []; }
   append(k, v) { this.entries.push([k, v]); }
+}
+
+class FakeXMLHttpRequest {
+  constructor() {
+    this.listeners = {};
+    this.upload = {
+      addEventListener() {},
+    };
+    this.status = 0;
+    this.responseText = "";
+  }
+  open(method, url) {
+    this.method = method;
+    this.url = url;
+  }
+  setRequestHeader() {}
+  addEventListener(type, fn) {
+    (this.listeners[type] = this.listeners[type] || []).push(fn);
+  }
+  send() {
+    this.status = 202;
+    this.responseText = JSON.stringify({ job_id: "job-1" });
+    (this.listeners["load"] || []).forEach((fn) => fn());
+  }
 }
 
 const sandbox = {
@@ -255,19 +282,29 @@ const sandbox = {
     createElement(tag) { return makeNode(tag); },
   },
   FormData: FakeFormData,
+  XMLHttpRequest: FakeXMLHttpRequest,
   fetch: async (url) => {
+    if (url === "/api/jobs") {
+      return { ok: true, status: 200, json: async () => ({ jobs: [] }) };
+    }
     if (url === "/upload") {
       return { ok: true, status: 202, json: async () => ({ job_id: "job-1" }) };
     }
     if (url === "/api/jobs/job-1") {
-      return { ok: true, status: 200, json: async () => ({ status: "done", result: jobResult }) };
+      return { ok: true, status: 200, json: async () => ({ id: "job-1", name: "sample.mp4", status: "done", result: jobResult }) };
     }
     throw new Error("unexpected fetch: " + url);
   },
-  setInterval(fn) { intervalFn = fn; return 1; },
-  clearInterval() { intervalFn = null; },
-  setTimeout(fn) { fn(); return 1; },
-  clearTimeout() {},
+  setInterval() { return 1; },
+  clearInterval() {},
+  setTimeout(fn) {
+    const id = nextTimerId++;
+    pendingTimers.push({ id, fn });
+    return id;
+  },
+  clearTimeout(id) {
+    pendingTimers = pendingTimers.filter((t) => t.id !== id);
+  },
   console,
   encodeURIComponent,
 };
@@ -290,8 +327,11 @@ vm.runInContext(fs.readFileSync(uploadPath, "utf8"), sandbox, { filename: upload
   for (const fn of submitHandlers) {
     await fn({ preventDefault() {} });
   }
-  if (intervalFn) {
-    await intervalFn();
+  while (pendingTimers.length > 0) {
+    const batch = pendingTimers.splice(0, pendingTimers.length);
+    for (const timer of batch) {
+      await timer.fn();
+    }
   }
   const peakRows = elements["res-peak-lanes"].children.map((row) => ({
     html: row.innerHTML,
