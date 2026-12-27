@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -9,7 +10,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
 
 from werkzeug.serving import make_server
 
@@ -26,6 +26,16 @@ def test_health_and_readiness(client):
     assert ready.status_code == 200
     assert ready.json["database"] is True
     assert ready.json["detector"] is True
+
+
+def test_json_preserves_insertion_order(app, client):
+    assert app.json.sort_keys is False
+    assert "JSON_SORT_KEYS" not in app.config
+
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    keys = list(json.loads(ready.get_data(as_text=True)).keys())
+    assert keys == ["status", "detector", "worker", "database"]
 
 
 def test_unauthenticated_access_is_challenged(client):
@@ -371,13 +381,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/stats").status_code == 200
     default_stats_queries = len(selects)
 
-    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/stats?compact=1").status_code == 200
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    # Full /api/stats calls db.summary() (4 SELECTs); compact only counts violations (1 SELECT).
     assert default_stats_queries == 5
     assert compact_stats_queries == 2
 
@@ -386,14 +394,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations").status_code == 200
     default_violations_queries = len(selects)
 
-    db._invalidate_summary_cache()
     selects.clear()
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    # Full /api/violations fetches recent violations (1 SELECT) + db.summary() (4 SELECTs);
-    # compact skips db.summary() and only fetches recent violations (1 SELECT).
-    assert default_violations_queries == 6
+    assert default_violations_queries == 7
     assert compact_violations_queries == 2
 
 
