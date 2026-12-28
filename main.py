@@ -103,12 +103,14 @@ class SmartTrafficManagementSystem:
         density_detector: TrafficDensityDetector | None = None,
         emergency_detector: EmergencyAccidentDetector | None = None,
         db: Database | None = None,
+        alert_dispatcher=None,
     ):
         self.config = config if config is not None else load_config(config_file)
         if setup_logs:
             setup_logging(self.config.get("logging", {}).get("level", "INFO"), self.config.get("logging", {}).get("dir", "logs"))
 
         self.persist = persist
+        self.alert_dispatcher = alert_dispatcher
         if db is not None:
             self.db = db
         else:
@@ -229,6 +231,7 @@ class SmartTrafficManagementSystem:
             detector_info = self.density_detector.model_info()
 
             pending_signal_events: list[tuple[str, str, str, str, float | None]] = []
+            emitted_emergency: dict | None = None
             with self._lock:
                 self._defer_signal_persistence = True
                 try:
@@ -236,6 +239,12 @@ class SmartTrafficManagementSystem:
                         lane = emergency_lane or self.signal_controller.green_lane or self.signal_controller.lanes[0]
                         self.signal_controller.handle_emergency_vehicle(lane, emergency_type)
                         self.system_stats["emergency_events"] += 1
+                        emitted_emergency = {
+                            "lane_id": lane,
+                            "vehicle_type": emergency_type,
+                            "count": len(emergency_vehicles),
+                            "frame_number": self.frame_count + 1,
+                        }
                     else:
                         self.signal_controller.update(density, now=now)
                 finally:
@@ -253,12 +262,16 @@ class SmartTrafficManagementSystem:
                 self.system_stats["current_vehicles"] = density.get("total_vehicles", 0)
                 self.system_stats["total_violations"] += violations.get("total_violations", 0)
                 self.system_stats["signal_changes"] = self._signal_changes
-                elapsed = time.perf_counter() - started
-                self._fps_window.append(elapsed)
-                if len(self._fps_window) > 30:
-                    self._fps_window.pop(0)
-                avg = sum(self._fps_window) / len(self._fps_window)
-                self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+                if self.density_detector.available:
+                    elapsed = time.perf_counter() - started
+                    self._fps_window.append(elapsed)
+                    if len(self._fps_window) > 30:
+                        self._fps_window.pop(0)
+                    avg = sum(self._fps_window) / len(self._fps_window)
+                    self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+                else:
+                    self._fps_window.clear()
+                    self.system_stats["fps"] = 0.0
 
                 results = {
                     "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -276,6 +289,8 @@ class SmartTrafficManagementSystem:
 
             if pending_signal_events:
                 self._persist_signal_events(pending_signal_events)
+            if emitted_emergency and persist and self.persist and self.alert_dispatcher is not None:
+                self.alert_dispatcher.emit("emergency_preemption", emitted_emergency)
             if persist:
                 self._persist(results, now=now)
             return results
@@ -287,7 +302,7 @@ class SmartTrafficManagementSystem:
             density = results.get("density", {})
             violations = results.get("violations", {})
             for item in violations.get("red_light_violations", []):
-                self.db.log_violation(
+                violation_id = self.db.log_violation(
                     "RED_LIGHT",
                     lane_id=item.get("lane_id"),
                     vehicle_class=item.get("vehicle_class"),
@@ -296,8 +311,20 @@ class SmartTrafficManagementSystem:
                     details={"track_id": item.get("track_id")},
                     snapshot=item.get("snapshot"),
                 )
+                if self.alert_dispatcher is not None:
+                    self.alert_dispatcher.emit(
+                        "red_light_violation",
+                        {
+                            "violation_id": violation_id,
+                            "lane_id": item.get("lane_id"),
+                            "vehicle_class": item.get("vehicle_class"),
+                            "confidence": item.get("confidence"),
+                            "track_id": item.get("track_id"),
+                            "snapshot": item.get("snapshot"),
+                        },
+                    )
             for item in violations.get("footpath_violations", []):
-                self.db.log_violation(
+                violation_id = self.db.log_violation(
                     "FOOTPATH",
                     lane_id=item.get("lane_id"),
                     vehicle_class=item.get("vehicle_class"),
@@ -306,6 +333,18 @@ class SmartTrafficManagementSystem:
                     details={"track_id": item.get("track_id")},
                     snapshot=item.get("snapshot"),
                 )
+                if self.alert_dispatcher is not None:
+                    self.alert_dispatcher.emit(
+                        "footpath_violation",
+                        {
+                            "violation_id": violation_id,
+                            "lane_id": item.get("lane_id"),
+                            "vehicle_class": item.get("vehicle_class"),
+                            "confidence": item.get("confidence"),
+                            "track_id": item.get("track_id"),
+                            "snapshot": item.get("snapshot"),
+                        },
+                    )
             current = time.monotonic() if now is None else now
             if current - self._last_metrics >= 5.0:
                 self._last_metrics = current
@@ -315,13 +354,16 @@ class SmartTrafficManagementSystem:
             logger.warning("persistence failed: %s", exc)
 
     # ------------------------------------------------------------------
-    def draw_complete_analysis(self, frame, results: dict):
+    def draw_complete_analysis(self, frame, results: dict, include_hud: bool = True):
         if not results:
             return frame
         frame = self.density_detector.draw_detections(frame, results.get("density", {}), results.get("detections"))
         frame = self.violation_detector.draw_violations(frame, results.get("violations", {}))
         frame = self.emergency_detector.draw_emergency_analysis(frame, results.get("emergencies", {}))
         frame = self.signal_controller.draw_signal_status(frame)
+
+        if not include_hud:
+            return frame
 
         stats = results.get("stats", {})
         lines = [
@@ -364,6 +406,7 @@ class SmartTrafficManagementSystem:
             density_detector=self.density_detector,
             emergency_detector=self.emergency_detector,
             db=self.db,
+            alert_dispatcher=None,
         )
         raw_fps = cap.get(cv2.CAP_PROP_FPS)
         fps = float(raw_fps) if raw_fps and raw_fps > 0 else float(self.config.get("fps", 25))
