@@ -108,6 +108,10 @@ class TestInitSchemaAndPing:
                 "bbox",
                 "details",
                 "snapshot",
+                "status",
+                "reviewed_by",
+                "reviewed_at",
+                "notes",
             },
             "signal_events": {"id", "ts", "lane_id", "previous_state", "new_state", "reason", "duration"},
             "lane_metrics": {"id", "ts", "lane_id", "vehicle_count", "density_level"},
@@ -137,6 +141,7 @@ class TestInitSchemaAndPing:
         bad_dir = tmp_path / "directory_not_a_file"
         bad_dir.mkdir()
         db.path = bad_dir
+        db.close()
 
         assert db.ping() is False
 
@@ -507,8 +512,8 @@ class TestDomainTablesAndQueries:
         db.audit("alice", "viewer", "old_action")
         db.audit("alice", "viewer", "new_action")
 
-        # Uploads are intentionally not purged by purge_older_than
         u_old = db.log_upload(filename="old.mp4", original_name="old.mp4")
+        db.log_upload(filename="new.mp4", original_name="new.mp4")
 
         # 1 expired session + 1 active session
         db.create_session("alice", ttl=-15)
@@ -522,8 +527,8 @@ class TestDomainTablesAndQueries:
             conn.execute("UPDATE uploads SET ts=? WHERE id=?", (old_ts, u_old))
 
         removed = db.purge_older_than(days=90)
-        # 1 violation + 1 signal_event + 1 lane_metric + 1 audit_log + 1 expired session = 5
-        assert removed == 5
+        # 1 violation + 1 signal_event + 1 lane_metric + 1 audit_log + 1 upload + 1 expired session = 6
+        assert removed == 6
 
         assert len(db.recent_violations()) == 1
         assert db.recent_violations()[0]["type"] == "HELMET"
@@ -532,6 +537,7 @@ class TestDomainTablesAndQueries:
         assert len(db.recent_audit()) == 1
         assert db.recent_audit()[0]["action"] == "new_action"
         assert len(db.recent_uploads()) == 1
+        assert db.recent_uploads()[0]["filename"] == "new.mp4"
         assert db.get_active_session(active_sid) is not None
         with db._connect() as conn:
             assert conn.execute("SELECT COUNT(*) FROM lane_metrics").fetchone()[0] == 1
@@ -618,6 +624,8 @@ class TestSummaryAndViolationCount:
                     (ts_100h, "north", 100, "HIGH"),  # excluded from 72h
                 ],
             )
+
+        db.rebuild_rollups()
 
         # 1-hour window
         s1 = db.summary(hours=1)
