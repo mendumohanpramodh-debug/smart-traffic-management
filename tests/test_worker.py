@@ -38,10 +38,10 @@ def test_live_worker_gates_rendering_on_active_viewers(system, tiny_video, monke
     orig_draw = system.draw_complete_analysis
     orig_imencode = cv2.imencode
 
-    def counted_draw(frame, results):
+    def counted_draw(frame, results, *args, **kwargs):
         nonlocal draw_calls
         draw_calls += 1
-        return orig_draw(frame, results)
+        return orig_draw(frame, results, *args, **kwargs)
 
     def counted_imencode(*args, **kwargs):
         nonlocal encode_calls
@@ -164,10 +164,10 @@ def test_run_system_skips_render_when_headless(system, tiny_video, monkeypatch):
         process_calls += 1
         return orig_process(frame, *args, **kwargs)
 
-    def counted_draw(frame, results):
+    def counted_draw(frame, results, *args, **kwargs):
         nonlocal draw_calls
         draw_calls += 1
-        return orig_draw(frame, results)
+        return orig_draw(frame, results, *args, **kwargs)
 
     monkeypatch.setattr(system, "process_frame", counted_process)
     monkeypatch.setattr(system, "draw_complete_analysis", counted_draw)
