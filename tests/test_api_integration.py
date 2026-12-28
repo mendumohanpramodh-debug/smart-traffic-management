@@ -19,7 +19,6 @@ from core.security import hash_password
 from dashboard.app import create_app
 from tests.conftest import base_config, login, page_csrf
 
-
 # ---------------------------------------------------------------------------
 # Helpers & isolated fixtures
 # ---------------------------------------------------------------------------
@@ -515,11 +514,31 @@ def test_api_violations_schema_and_headers(authed_viewer, integration_app):
         "emergency_status",
         "current",
         "recent",
+        "total",
+        "limit",
+        "offset",
         "totals",
     }
+    assert data["total"] == 1
+    assert data["offset"] == 0
+    assert isinstance(data["limit"], int) and data["limit"] >= 1
     assert isinstance(data["recent"], list) and len(data["recent"]) == 1
     entry = data["recent"][0]
-    assert set(entry.keys()) == {"id", "ts", "lane_id", "type", "vehicle_class", "confidence", "snapshot"}
+    assert set(entry.keys()) == {
+        "id",
+        "ts",
+        "camera_id",
+        "lane_id",
+        "type",
+        "vehicle_class",
+        "confidence",
+        "snapshot",
+        "snapshot_url",
+        "status",
+        "reviewed_by",
+        "reviewed_at",
+        "notes",
+    }
     assert entry["type"] == "FOOTPATH"
     assert entry["lane_id"] == "east"
     assert entry["vehicle_class"] == "motorcycle"
