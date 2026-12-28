@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% from "_alerts.html" import alert %}
 {% block title %}Analyse video · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Analyse a recorded video</h1>
+</div>
+{% endblock %}
 {% block content %}
 <section class="grid grid-single">
   <article class="panel">
-    <header class="panel-head"><h2>Analyse a recorded video</h2></header>
     <p class="muted">Upload a traffic clip (MP4, AVI, MOV, MKV or WEBM, up to {{ max_mb }} MB). The clip is processed with the same detector and signal logic as the live feed, and an annotated MP4 is produced.</p>
     <form id="upload-form" class="upload-form" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -12,7 +16,7 @@
         <span class="drop-icon" aria-hidden="true">⬆</span>
         <strong>Choose a video or drop it here</strong>
         <span id="file-name" class="muted">No file selected</span>
-        <input id="video-input" type="file" name="video" accept=".mp4,.avi,.mov,.mkv,.webm" required>
+        <input id="video-input" class="sr-only" type="file" name="video" accept=".mp4,.avi,.mov,.mkv,.webm" required>
       </label>
       <div class="upload-actions">
         <button id="upload-button" class="btn btn-primary" type="submit">Start analysis</button>
@@ -22,7 +26,8 @@
     </form>
 
     <div id="result-panel" class="result hidden" role="status" aria-live="off">
-      <h3>Analysis complete</h3>
+      <h2>Analysis complete</h2>
+      <p id="result-name" class="muted small hidden"></p>
       <div class="kpis kpis-small">
         <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
         <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
@@ -30,9 +35,33 @@
         <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations">0</strong></div>
       </div>
       <a id="result-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Open annotated video</a>
+      <p id="result-unavailable" class="muted small hidden">Annotated video file is no longer available on disk.</p>
     </div>
 
     {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
+  </article>
+
+  <article class="panel" id="recent-jobs-panel">
+    <header class="panel-head">
+      <h2>Recent analyses</h2>
+      <span id="recent-jobs-count" class="badge">0</span>
+    </header>
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Recent video analyses</caption>
+        <thead>
+          <tr>
+            <th scope="col">Clip</th>
+            <th scope="col">Status</th>
+            <th scope="col">Violations</th>
+            <th scope="col">Output</th>
+          </tr>
+        </thead>
+        <tbody id="recent-jobs-body">
+          <tr><td colspan="4" class="muted">No video analyses yet. Upload a clip above to get started.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </article>
 </section>
 {% endblock %}
