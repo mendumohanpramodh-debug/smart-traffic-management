@@ -172,7 +172,11 @@ class LiveWorker:
                 if now - last_encode >= stream_interval:
                     raw_ok, raw_buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                     raw_bytes = raw_buffer.tobytes() if raw_ok else None
-                    annotated = self.system.draw_complete_analysis(frame.copy(), last_results) if last_results else frame
+                    annotated = (
+                        self.system.draw_complete_analysis(frame.copy(), last_results, include_hud=False)
+                        if last_results
+                        else frame
+                    )
                     ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                     if ok:
                         self.system.set_latest_jpeg(buffer.tobytes(), raw_jpeg=raw_bytes)
