@@ -34,11 +34,13 @@ class LiveWorker:
         max_process_fps: float = 3.0,
         stream_fps: float = 15.0,
         register_atexit: bool = True,
+        alert_dispatcher=None,
     ):
         self.system = system
         self.source = source if source is not None else system.config.get("camera_source", 0)
         self.max_process_fps = max(0.2, float(max_process_fps))
         self.stream_fps = max(1.0, float(stream_fps))
+        self.alert_dispatcher = alert_dispatcher
         self._stop = threading.Event()
         self._lifecycle_lock = threading.Lock()
         self._cap_lock = threading.Lock()
@@ -53,6 +55,19 @@ class LiveWorker:
         self.frames_processed = 0
         self.started_at = 0.0
         self.source_label = str(redact_source(self.source))
+        self._stream_degraded = False
+
+    def _emit_stream_alert(self, state: str, error: str = "") -> None:
+        dispatcher = self.alert_dispatcher or getattr(self.system, "alert_dispatcher", None)
+        if dispatcher is None:
+            return
+        dedup_key = f"camera_disconnect:{state}" if state == "recovered" else "camera_disconnect"
+        dispatcher.emit(
+            "camera_disconnect",
+            {"state": state, "source": self.source_label, "error": error},
+            source=self.source_label,
+            dedup_key=dedup_key,
+        )
 
     @property
     def is_stopping(self) -> bool:
@@ -160,6 +175,8 @@ class LiveWorker:
                 pass
             self.last_error = f"could not open video source: {self.source_label}"
             logger.error(self.last_error)
+            self._stream_degraded = True
+            self._emit_stream_alert("open_failed", self.last_error)
             return None
         width, height = self.system.config.get("resolution", [1280, 720])
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -223,8 +240,16 @@ class LiveWorker:
                         next_frame_at = time.monotonic()
                         continue
                     self.last_error = "end of stream"
+                    if not self._stream_degraded:
+                        self._stream_degraded = True
+                        self._emit_stream_alert("end_of_stream", self.last_error)
                     self._stop.wait(0.2)
                     continue
+
+                if self._stream_degraded:
+                    self._stream_degraded = False
+                    self.last_error = ""
+                    self._emit_stream_alert("recovered")
 
                 self.frames_read += 1
                 now = time.monotonic()
@@ -244,6 +269,8 @@ class LiveWorker:
                     last_encode = now
         except Exception as exc:  # pragma: no cover - defensive
             self.last_error = str(exc)
+            self._stream_degraded = True
+            self._emit_stream_alert("worker_crashed", self.last_error)
             logger.exception("live worker crashed: %s", exc)
         finally:
             self._release_capture()
