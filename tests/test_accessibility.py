@@ -159,10 +159,11 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
     assert "active" in (by_text["Live"]["class"] or "").split()
     assert by_text["Analyse video"]["aria-current"] is None
     assert "active" not in (by_text["Analyse video"]["class"] or "").split()
+    assert by_text["Alerts"]["href"] == "/#alerts"
     assert by_text["Audit"]["href"] == "/#audit"
 
-    assert len(parsed.tables) == 2
-    expected_cols = [9, 5]
+    assert len(parsed.tables) == 3
+    expected_cols = [9, 5, 5]
     for table, col_count in zip(parsed.tables, expected_cols):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
@@ -178,7 +179,17 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
 
     _assert_shared_shell(parsed)
     _assert_sequential_headings(parsed.headings)
-    assert parsed.headings == [(1, "Analyse a recorded video"), (2, "Analysis complete")]
+    assert parsed.headings == [
+        (1, "Analyse a recorded video"),
+        (2, "Analysis complete"),
+        (2, "Recent analyses"),
+    ]
+
+    assert len(parsed.tables) == 1
+    assert parsed.tables[0]["caption"] == "Recent video analyses"
+    assert "sr-only" in (parsed.tables[0]["caption_class"] or "").split()
+    assert len(parsed.tables[0]["ths"]) == 4
+    assert all(th.get("scope") == "col" for th in parsed.tables[0]["ths"])
 
     by_text = {link["text"]: link for link in parsed.nav_links}
     assert by_text["Live"]["aria-current"] is None
@@ -213,9 +224,10 @@ def test_scrollable_table_wrappers_are_focusable_named_regions_for_admin(admin_c
     assert response.status_code == 200
     parsed = _parse(response.get_data(as_text=True))
 
-    assert len(parsed.table_wraps) == 2
+    assert len(parsed.table_wraps) == 3
     expected = [
         ("violations-heading", "Violation review queue"),
+        ("deliveries-heading", "Recent deliveries"),
         ("audit-heading", "Audit trail"),
     ]
     for wrap, (expected_id, expected_heading) in zip(parsed.table_wraps, expected):
@@ -243,6 +255,7 @@ def test_scrollable_table_wrapper_is_focusable_named_region_for_viewer(app):
     assert wrap.get("role") == "region"
     assert wrap.get("aria-labelledby") == "violations-heading"
     assert parsed.heading_ids.get("violations-heading") == "Violation review queue"
+    assert "deliveries-heading" not in parsed.heading_ids
     assert "audit-heading" not in parsed.heading_ids
 
 
