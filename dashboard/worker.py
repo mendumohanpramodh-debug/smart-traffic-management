@@ -186,7 +186,9 @@ class LiveWorker:
 
                 if now - last_encode >= stream_interval:
                     annotated = (
-                        self.system.draw_complete_analysis(frame, last_results)
+                        self.system.draw_complete_analysis(
+                            frame, last_results, include_hud=False
+                        )
                         if last_results
                         else frame
                     )

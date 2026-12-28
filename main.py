@@ -250,12 +250,16 @@ class SmartTrafficManagementSystem:
                     "total_violations", 0
                 )
                 self.system_stats["signal_changes"] = self._signal_changes
-                elapsed = time.perf_counter() - started
-                self._fps_window.append(elapsed)
-                if len(self._fps_window) > 30:
-                    self._fps_window.pop(0)
-                avg = sum(self._fps_window) / len(self._fps_window)
-                self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+                if self.density_detector.available:
+                    elapsed = time.perf_counter() - started
+                    self._fps_window.append(elapsed)
+                    if len(self._fps_window) > 30:
+                        self._fps_window.pop(0)
+                    avg = sum(self._fps_window) / len(self._fps_window)
+                    self.system_stats["fps"] = round(1.0 / avg, 1) if avg > 0 else 0.0
+                else:
+                    self._fps_window.clear()
+                    self.system_stats["fps"] = 0.0
 
                 results = {
                     "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -346,7 +350,7 @@ class SmartTrafficManagementSystem:
             logger.warning("persistence failed: %s", exc)
 
     # ------------------------------------------------------------------
-    def draw_complete_analysis(self, frame, results: dict):
+    def draw_complete_analysis(self, frame, results: dict, include_hud: bool = True):
         if not results:
             return frame
         frame = self.density_detector.draw_detections(
@@ -359,6 +363,9 @@ class SmartTrafficManagementSystem:
             frame, results.get("emergencies", {})
         )
         frame = self.signal_controller.draw_signal_status(frame)
+
+        if not include_hud:
+            return frame
 
         stats = results.get("stats", {})
         lines = [

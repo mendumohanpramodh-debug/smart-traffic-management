@@ -415,10 +415,12 @@ def test_audit_limit_parameter(admin_client, app):
 
 
 def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monkeypatch):
-
     db = app.extensions["traffic"]["system"].db
     original_connect = db._connect
     selects: list[str] = []
+
+    monkeypatch.setattr(db, "_summary_cache_ttl", 0.0)
+    db._invalidate_summary_cache()
 
     @contextmanager
     def traced_connect():
@@ -447,8 +449,10 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     compact_stats_queries = len(selects)
 
     # Each session-authenticated request runs 1 SELECT against sessions in addition to endpoint queries.
-    assert default_stats_queries == 5
+    # db.summary() runs 4 rollup SELECTs (plus 4 boundary SELECTs when not on an exact hour boundary).
+    assert default_stats_queries in (5, 9)
     assert compact_stats_queries == 2
+    assert compact_stats_queries < default_stats_queries
 
     db._invalidate_summary_cache()
     selects.clear()
@@ -459,8 +463,11 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
     assert admin_client.get("/api/violations?compact=1").status_code == 200
     compact_violations_queries = len(selects)
 
-    assert default_violations_queries == 6
+    # 1 session SELECT + 1 query_violations COUNT SELECT (short-circuited when total == 0)
+    # + 4 (or 8 with partial hour) db.summary() SELECTs.
+    assert default_violations_queries in (6, 10)
     assert compact_violations_queries == 2
+    assert compact_violations_queries < default_violations_queries
 
 
 def test_stream_yields_once_per_unique_frame_and_skips_none(admin_client, app):
