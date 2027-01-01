@@ -756,3 +756,242 @@ def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_n
     assert detector._cooldown_ok("red:1", 128.0) is True
     assert list(detector._last_seen.keys()) == ["red:2", "red:1"]
 
+
+class _FakeTensor:
+    def __init__(self, data):
+        self._arr = np.asarray(data)
+        self.detach_calls = 0
+        self.cpu_calls = 0
+        self.numpy_calls = 0
+
+    def detach(self):
+        self.detach_calls += 1
+        return self
+
+    def cpu(self):
+        self.cpu_calls += 1
+        return self
+
+    def numpy(self):
+        self.numpy_calls += 1
+        return self._arr
+
+
+class _BatchedBoxes:
+    """Mock Ultralytics Boxes supporting batch tensor access while forbidding per-box iteration."""
+
+    def __init__(self, xyxy, cls, conf):
+        self.xyxy = _FakeTensor(xyxy)
+        self.cls = _FakeTensor(cls)
+        self.conf = _FakeTensor(conf)
+        self._len = len(xyxy)
+
+    def __len__(self):
+        return self._len
+
+    def __iter__(self):
+        raise AssertionError("Per-box iteration should not be used when batched tensors are present")
+
+
+class _PlainBox:
+    """Legacy per-box mock without batched container attributes."""
+
+    def __init__(self, xyxy, cls_id, conf):
+        self.xyxy = [np.asarray(xyxy, dtype=float)]
+        self.cls = [np.asarray(cls_id, dtype=float)]
+        self.conf = [np.asarray(conf, dtype=float)]
+
+
+class _FakeResult:
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+
+class _FakeModel:
+    def __init__(self, names, results_factory):
+        self.names = names
+        self._results_factory = results_factory
+        self.calls: list[dict] = []
+
+    def predict(self, **kwargs):
+        self.calls.append(kwargs)
+        return self._results_factory(kwargs)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        {0: "person", 2: "car", 3: "motorcycle", 7: "truck"},
+        ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"],
+        ("person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"),
+    ],
+)
+def test_base_detector_caches_device_filters_classes_and_batches_boxes(monkeypatch, names):
+    from detection.base_detector import BaseDetector
+
+    resolve_calls = 0
+
+    def fake_resolve(self):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return "cpu"
+
+    monkeypatch.setattr(BaseDetector, "_resolve_device", fake_resolve)
+
+    cfg = detector_config()
+    cfg["models"]["device"] = "auto"
+    cfg["models"]["vehicle_classes"] = ["truck", "car", "motorcycle"]
+    detector = BaseDetector(cfg)
+
+    assert resolve_calls == 1
+    assert detector.model_info()["device"] == "auto"
+
+    boxes_obj = _BatchedBoxes(
+        xyxy=[
+            [-5.2, -2.0, 40.9, 50.1],  # car -> clamped to [0, 0, 40, 50]
+            [10.0, 10.0, 120.0, 130.0],  # truck -> clamped to [10, 10, 99, 99]
+            [15.0, 15.0, 45.0, 45.0],  # person -> filtered out by fallback vehicle_classes check
+            [50.0, 50.0, 50.0, 80.0],  # degenerate zero-width box -> skipped
+            [99.0, 20.0, 110.0, 40.0],  # clamped to x1=99, x2=99 -> skipped
+        ],
+        cls=[2.0, 7.0, 0.0, 3.0, 2.0],
+        conf=[0.87654, 0.65432, 0.99, 0.91, 0.85],
+    )
+    fake_model = _FakeModel(names=names, results_factory=lambda _kw: [_FakeResult(boxes_obj)])
+    detector.model = fake_model
+
+    detector.warmup()
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    first = detector.detect(frame)
+    second = detector.detect(frame)
+
+    # Device is resolved once in __init__, never again in warmup() or detect().
+    assert resolve_calls == 1
+    assert fake_model.calls[0]["device"] == "cpu"
+    assert "classes" not in fake_model.calls[0]  # warmup call
+
+    # Both detect calls pass sorted allowed class IDs and cached device.
+    for call in fake_model.calls[1:]:
+        assert call["device"] == "cpu"
+        assert call["classes"] == [2, 3, 7]
+
+    # Batched tensors converted once per detect() call (2 detect calls -> 2 conversions).
+    assert boxes_obj.xyxy.detach_calls == 2
+    assert boxes_obj.cls.cpu_calls == 2
+    assert boxes_obj.conf.numpy_calls == 2
+
+    expected = [
+        {"bbox": [0, 0, 40, 50], "class_id": 2, "name": "car", "confidence": 0.8765},
+        {"bbox": [10, 10, 99, 99], "class_id": 7, "name": "truck", "confidence": 0.6543},
+    ]
+    assert first == expected
+    assert second == expected
+
+
+def test_base_detector_class_filter_edge_cases_and_fallback_boxes():
+    from detection.base_detector import BaseDetector
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    # 1. Empty vehicle_classes omits `classes` and keeps all detections.
+    cfg_empty = detector_config()
+    cfg_empty["models"]["vehicle_classes"] = []
+    det_empty = BaseDetector(cfg_empty)
+    model_empty = _FakeModel(
+        names={0: "person", 2: "car"},
+        results_factory=lambda _kw: [
+            _FakeResult([_PlainBox([5, 5, 25, 25], 0, 0.8), _PlainBox([30, 30, 60, 60], 2, 0.9)])
+        ],
+    )
+    det_empty.model = model_empty
+    out_empty = det_empty.detect(frame)
+    assert "classes" not in model_empty.calls[0]
+    assert out_empty == [
+        {"bbox": [5, 5, 25, 25], "class_id": 0, "name": "person", "confidence": 0.8},
+        {"bbox": [30, 30, 60, 60], "class_id": 2, "name": "car", "confidence": 0.9},
+    ]
+
+    # 2. Empty model.names omits `classes`.
+    cfg_nonempty = detector_config()
+    cfg_nonempty["models"]["vehicle_classes"] = ["car"]
+    det_nonempty = BaseDetector(cfg_nonempty)
+    model_no_names = _FakeModel(
+        names={},
+        results_factory=lambda _kw: [_FakeResult(_BatchedBoxes([[10, 10, 30, 30]], [2], [0.7]))],
+    )
+    det_nonempty.model = model_no_names
+    assert det_nonempty.detect(frame) == []  # name "2" not in {"car"}
+    assert "classes" not in model_no_names.calls[0]
+
+    # 3. Non-matching vehicle_classes with non-empty model.names returns [] without invoking predict.
+    model_unmatched = _FakeModel(
+        names={0: "person", 1: "dog"},
+        results_factory=lambda _kw: (_ for _ in ()).throw(AssertionError("predict should not be called")),
+    )
+    det_nonempty.model = model_unmatched
+    assert det_nonempty.detect(frame) == []
+    assert model_unmatched.calls == []
+
+    # 4. Replacing self.model again lazily recomputes _allowed_class_ids.
+    model_matched = _FakeModel(
+        names=["person", "car"],
+        results_factory=lambda _kw: [_FakeResult([_PlainBox([10, 10, 40, 40], 1, 0.75)])],
+    )
+    det_nonempty.model = model_matched
+    assert det_nonempty.detect(frame) == [
+        {"bbox": [10, 10, 40, 40], "class_id": 1, "name": "car", "confidence": 0.75}
+    ]
+    assert model_matched.calls[0]["classes"] == [1]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        {0: "ambulance", 1: "fire_truck"},
+        ["ambulance", "fire_truck"],
+    ],
+)
+def test_emergency_detector_batches_boxes_and_preserves_schema(names):
+    from detection.emergency import EmergencyAccidentDetector
+
+    detector = EmergencyAccidentDetector({"models": {"emergency": None}})
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    # Batched tensor boxes
+    boxes = _BatchedBoxes(
+        xyxy=[[10.8, 20.2, 50.9, 80.7], [60.0, 10.0, 90.0, 40.0]],
+        cls=[0.0, 1.0],
+        conf=[0.91234, 0.77777],
+    )
+    detector.model = _FakeModel(names=names, results_factory=lambda _kw: [_FakeResult(boxes)])
+    analysis = detector.analyze_emergency_situation(frame)
+    assert analysis["available"] is True
+    assert analysis["_status"] == "active"
+    assert analysis["accidents"] == []
+    assert analysis["emergency_vehicles"] == [
+        {"type": "AMBULANCE", "bbox": [10, 20, 50, 80], "center": (30, 50), "confidence": 0.9123},
+        {"type": "FIRE_TRUCK", "bbox": [60, 10, 90, 40], "center": (75, 25), "confidence": 0.7778},
+    ]
+    assert boxes.xyxy.detach_calls == 1
+
+    # Fallback plain per-box list
+    detector.model = _FakeModel(
+        names=names,
+        results_factory=lambda _kw: [_FakeResult([_PlainBox([4, 8, 24, 28], 0, 0.85)])],
+    )
+    fallback = detector.analyze_emergency_situation(frame)
+    assert fallback["emergency_vehicles"] == [
+        {"type": "AMBULANCE", "bbox": [4, 8, 24, 28], "center": (14, 18), "confidence": 0.85}
+    ]
+
+    # Empty results / empty boxes guards
+    detector.model = _FakeModel(names=names, results_factory=lambda _kw: [])
+    assert detector.analyze_emergency_situation(frame)["emergency_vehicles"] == []
+
+    detector.model = _FakeModel(names=names, results_factory=lambda _kw: [_FakeResult(None)])
+    assert detector.analyze_emergency_situation(frame)["emergency_vehicles"] == []
+
+    detector.model = _FakeModel(names=names, results_factory=lambda _kw: [_FakeResult([])])
+    assert detector.analyze_emergency_situation(frame)["emergency_vehicles"] == []
+
+
