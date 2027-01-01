@@ -55,8 +55,8 @@ from core.alerts import (
     serialize_webhook_rule,
     validate_webhook_url,
 )
-from core.config import load_config, project_path, redact
-from core.db import VALID_VIOLATION_STATUSES, Database, utc_now
+from core.config import load_config, project_path
+from core.db import VALID_VIOLATION_STATUSES, utc_now
 from core.logging_setup import setup_logging
 from core.security import (
     RateLimiter,
@@ -537,7 +537,6 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def index():
         return render_template(
             "index.html",
-            config=redact(config),
             lanes=list(system.signal_controller.lanes),
             worker=worker.status(),
         )
