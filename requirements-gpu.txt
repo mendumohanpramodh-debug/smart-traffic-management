@@ -5,3 +5,4 @@
 torch>=2.2,<3
 torchvision>=0.17,<1
 pytest>=8,<10
+PyYAML>=6.0,<7
