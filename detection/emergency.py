@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 
 from core.config import project_path
+from core.db import utc_now
 
 logger = logging.getLogger("traffic.emergency")
 
@@ -73,7 +73,7 @@ class EmergencyAccidentDetector:
                 logger.error("emergency inference failed: %s", exc)
 
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": utc_now(),
             "emergency_vehicles": emergencies,
             "accidents": [],
             "available": self.available,

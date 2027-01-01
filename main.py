@@ -15,14 +15,14 @@ import math
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 import cv2
 
 from core.config import load_config, project_path, redact_source
-from core.db import Database
+from core.db import Database, utc_now
 from core.logging_setup import setup_logging
 from detection.emergency import EmergencyAccidentDetector
 from detection.tracker import SimpleTracker
@@ -89,7 +89,7 @@ class SmartTrafficManagementSystem:
         self._highest_track_id = 0
         self._unique_vehicle_count = 0
         self.system_stats = {
-            "start_time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "start_time": utc_now(),
             "frames_processed": 0,
             "total_vehicles_detected": 0,
             "unique_vehicles": 0,
@@ -217,7 +217,7 @@ class SmartTrafficManagementSystem:
                     self.system_stats["fps"] = 0.0
 
                 results = {
-                    "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "timestamp": utc_now(),
                     "frame_number": self.frame_count,
                     "detections": detections,
                     "tracks": tracks_payload,
@@ -517,7 +517,7 @@ class SmartTrafficManagementSystem:
 
     def save_final_statistics(self) -> None:
         stats = self.stats()
-        stats["end_time"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        stats["end_time"] = utc_now()
         out = project_path("output") / f"system_stats_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(stats, indent=2, default=str), encoding="utf-8")

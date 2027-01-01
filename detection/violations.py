@@ -11,6 +11,7 @@ from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
 from core.config import active_stoplines, parse_stopline_config, stopline_y_to_pixels
+from core.db import utc_now
 
 logger = logging.getLogger("traffic.violations")
 
@@ -143,7 +144,7 @@ class ViolationDetector:
                             )
 
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": utc_now(),
             "total_violations": len(red_light) + len(footpath),
             "red_light_violations": red_light,
             "footpath_violations": footpath,
