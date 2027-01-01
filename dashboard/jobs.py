@@ -7,7 +7,7 @@ import copy
 import threading
 import time
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
 TERMINAL = ("done", "error")
 
