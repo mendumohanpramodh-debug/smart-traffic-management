@@ -1482,7 +1482,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         target = (output_dir / name).resolve()
         if output_dir.resolve() not in target.parents or not target.exists():
             abort(404)
-        return send_file(target, as_attachment=False)
+        download = request.args.get("download", "").lower() in ("1", "true", "yes")
+        if download:
+            return send_file(
+                target,
+                mimetype="video/mp4",
+                as_attachment=True,
+                download_name=target.name,
+                conditional=True,
+            )
+        return send_file(target, mimetype="video/mp4", as_attachment=False, conditional=True)
 
     # ------------------------------------------------------------------
     @app.route("/api/purge", methods=["POST"])

@@ -12,9 +12,20 @@
   const progressBar = document.getElementById("progress-bar");
   const errorBox = document.getElementById("upload-error");
   const resultPanel = document.getElementById("result-panel");
+  const resultHeading = document.getElementById("result-heading");
   const resultName = document.getElementById("result-name");
-  const resultLink = document.getElementById("result-link");
+  const detectorPill = document.getElementById("result-detector");
+  const detectorDot = document.getElementById("result-detector-dot");
+  const detectorText = document.getElementById("result-detector-text");
+  const detectorWarning = document.getElementById("result-detector-warning");
+  const videoWrap = document.getElementById("result-video-wrap");
+  const videoEl = document.getElementById("result-video");
+  const playbackNote = document.getElementById("result-playback-note");
   const resultUnavailable = document.getElementById("result-unavailable");
+  const downloadLink = document.getElementById("result-download");
+  const openLink = document.getElementById("result-link");
+  const lanesSection = document.getElementById("result-lanes-section");
+  const peakLanesEl = document.getElementById("res-peak-lanes");
   const recentJobsBody = document.getElementById("recent-jobs-body");
   const recentJobsCount = document.getElementById("recent-jobs-count");
 
@@ -43,16 +54,36 @@
 
   function hideResult() {
     resultPanel.classList.add("hidden");
+    if (videoEl) {
+      if (typeof videoEl.pause === "function") {
+        videoEl.pause();
+      }
+      videoEl.removeAttribute("src");
+      if (typeof videoEl.load === "function") {
+        videoEl.load();
+      }
+    }
     if (resultName) {
       resultName.textContent = "";
       resultName.classList.add("hidden");
     }
-    if (resultLink) {
-      resultLink.href = "#";
-      resultLink.classList.remove("hidden");
+    if (downloadLink) {
+      downloadLink.href = "#";
+      downloadLink.classList.remove("hidden");
+    }
+    if (openLink) {
+      openLink.href = "#";
+      openLink.classList.remove("hidden");
     }
     if (resultUnavailable) {
       resultUnavailable.classList.add("hidden");
+    }
+    if (playbackNote) {
+      playbackNote.classList.add("hidden");
+    }
+    if (detectorWarning) {
+      detectorWarning.classList.add("hidden");
+      detectorWarning.textContent = "";
     }
   }
 
@@ -133,17 +164,18 @@
     document.getElementById("res-detections").textContent = String(detections);
     document.getElementById("res-violations").textContent = String(violations);
 
-    if (result.output_url) {
-      resultLink.href = result.output_url;
-      resultLink.classList.remove("hidden");
-      if (resultUnavailable) resultUnavailable.classList.add("hidden");
-    } else {
-      resultLink.href = "#";
-      resultLink.classList.add("hidden");
-      if (resultUnavailable) resultUnavailable.classList.remove("hidden");
-    }
+    renderMedia(result);
+    renderPeakLanes(result.peak_lane_counts);
+    const detectorState = renderDetector(result.detector);
+
     resultPanel.classList.remove("hidden");
-    if (announceText) {
+    if (detectorState.isOffline) {
+      T.announce(
+        "Analysis completed without vehicle detection. " + detectorState.errorMsg,
+        "assertive",
+        { force: true }
+      );
+    } else if (announceText) {
       T.announce(announceText, "polite");
     }
   }
@@ -256,6 +288,137 @@
   function setFile(file) {
     if (!file) return;
     fileName.textContent = file.name + " · " + (file.size / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function buildDownloadUrl(outputUrl) {
+    if (!outputUrl) return "#";
+    return outputUrl + (outputUrl.indexOf("?") === -1 ? "?download=1" : "&download=1");
+  }
+
+  function peakFillClass(count, maxPeak) {
+    if (!count || maxPeak <= 0) return "CLEAR";
+    const ratio = count / maxPeak;
+    if (ratio >= 0.85) return "HEAVY";
+    if (ratio >= 0.6) return "MODERATE";
+    if (ratio >= 0.3) return "LIGHT";
+    return "CLEAR";
+  }
+
+  function renderPeakLanes(peakCounts) {
+    if (!peakLanesEl) return;
+    peakLanesEl.innerHTML = "";
+    const entries = peakCounts && typeof peakCounts === "object" ? Object.entries(peakCounts) : [];
+    if (!entries.length) {
+      if (lanesSection) lanesSection.classList.add("hidden");
+      return;
+    }
+    if (lanesSection) lanesSection.classList.remove("hidden");
+    const values = entries.map(function (entry) { return Number(entry[1]) || 0; });
+    const maxPeak = Math.max(1, ...values);
+
+    entries.forEach(function (entry) {
+      const lane = entry[0];
+      const count = Number(entry[1]) || 0;
+      const fillClass = peakFillClass(count, maxPeak);
+      const countLabel = count + (count === 1 ? " vehicle" : " vehicles");
+      const row = document.createElement("div");
+      row.className = "density-row";
+      row.innerHTML =
+        '<span>' + T.esc(lane) + '</span>' +
+        '<div class="density-track" role="meter" aria-label="' + T.esc(lane) + ' peak vehicles" aria-valuemin="0" aria-valuemax="' + maxPeak + '" aria-valuenow="' + count + '" aria-valuetext="' + T.esc(countLabel) + '">' +
+          '<div class="density-fill ' + fillClass + '" style="width:0%"></div>' +
+        '</div>' +
+        '<span class="density-value">' + T.esc(countLabel) + '</span>';
+      peakLanesEl.appendChild(row);
+      const track = row.querySelector(".density-track");
+      const fill = row.querySelector(".density-fill");
+      T.setMeterValue(track, fill, count, maxPeak, countLabel);
+    });
+  }
+
+  function renderDetector(detector) {
+    const info = detector && typeof detector === "object" ? detector : null;
+    const isOffline = Boolean(info && info.available === false);
+
+    if (detectorPill && detectorText) {
+      if (info && (info.name || info.device || isOffline)) {
+        const parts = [];
+        if (info.name) parts.push(info.name);
+        if (info.device) parts.push(info.device);
+        parts.push(isOffline ? "Offline" : "Active");
+        detectorText.textContent = "Detector: " + parts.join(" · ");
+        if (detectorDot) {
+          detectorDot.className = isOffline ? "dot down" : "dot live";
+        }
+        detectorPill.classList.remove("hidden");
+      } else {
+        detectorPill.classList.add("hidden");
+      }
+    }
+
+    if (isOffline) {
+      const errorMsg = (info && info.error) || "Vehicle detector is unavailable; counts may be incomplete.";
+      if (resultHeading) {
+        resultHeading.textContent = "Analysis completed without vehicle detection";
+      }
+      if (detectorWarning) {
+        detectorWarning.textContent = "Detector offline: " + errorMsg;
+        detectorWarning.classList.remove("hidden");
+      }
+      return { isOffline: true, errorMsg: errorMsg };
+    }
+
+    if (resultHeading) {
+      resultHeading.textContent = "Analysis complete";
+    }
+    if (detectorWarning) {
+      detectorWarning.classList.add("hidden");
+      detectorWarning.textContent = "";
+    }
+    return { isOffline: false, errorMsg: "" };
+  }
+
+  function renderMedia(result) {
+    const outputUrl = result.output_url || "";
+    const hasOutput = Boolean(outputUrl);
+    const playable = result.playable_in_browser !== false && hasOutput;
+
+    if (downloadLink) {
+      downloadLink.href = buildDownloadUrl(outputUrl);
+      downloadLink.classList.toggle("hidden", !hasOutput);
+    }
+    if (openLink) {
+      openLink.href = outputUrl || "#";
+      openLink.classList.toggle("hidden", !hasOutput);
+    }
+    if (resultUnavailable) {
+      resultUnavailable.classList.toggle("hidden", hasOutput);
+    }
+
+    if (playable) {
+      if (videoWrap) videoWrap.classList.remove("hidden");
+      if (playbackNote) playbackNote.classList.add("hidden");
+      if (videoEl) {
+        videoEl.src = outputUrl;
+        if (typeof videoEl.load === "function") {
+          videoEl.load();
+        }
+      }
+    } else {
+      if (videoWrap) videoWrap.classList.add("hidden");
+      if (videoEl) {
+        if (typeof videoEl.pause === "function") {
+          videoEl.pause();
+        }
+        videoEl.removeAttribute("src");
+        if (typeof videoEl.load === "function") {
+          videoEl.load();
+        }
+      }
+      if (playbackNote) {
+        playbackNote.classList.toggle("hidden", !hasOutput);
+      }
+    }
   }
 
   input.addEventListener("change", function () { setFile(input.files[0]); });

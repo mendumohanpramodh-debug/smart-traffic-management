@@ -7,7 +7,7 @@
 </div>
 {% endblock %}
 {% block content %}
-<section class="grid grid-single">
+<section class="grid grid-single grid-upload">
   <article class="panel">
     <p class="muted">Upload a traffic clip (MP4, AVI, MOV, MKV or WEBM, up to {{ max_mb }} MB). The clip is processed with the same detector and signal logic as the live feed, and an annotated MP4 is produced.</p>
     <form id="upload-form" class="upload-form" enctype="multipart/form-data">
@@ -26,16 +26,47 @@
     </form>
 
     <div id="result-panel" class="result hidden" role="status" aria-live="off">
-      <h2>Analysis complete</h2>
-      <p id="result-name" class="muted small hidden"></p>
-      <div class="kpis kpis-small">
-        <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Vehicle detections</span><strong id="res-detections">0</strong></div>
-        <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations">0</strong></div>
+      <div class="result-head">
+        <h2 id="result-heading">Analysis complete</h2>
+        <div id="result-detector" class="result-detector hidden">
+          <span id="result-detector-dot" class="dot" aria-hidden="true"></span>
+          <span id="result-detector-text"></span>
+        </div>
       </div>
-      <a id="result-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Open annotated video</a>
-      <p id="result-unavailable" class="muted small hidden">Annotated video file is no longer available on disk.</p>
+      <p id="result-name" class="muted small hidden"></p>
+
+      <div id="result-detector-warning" class="alert alert-warning hidden" role="alert"></div>
+
+      <div class="result-grid">
+        <div class="result-media">
+          <div id="result-video-wrap" class="result-video-wrap">
+            <video id="result-video" class="result-video" controls preload="metadata"></video>
+          </div>
+          <div id="result-playback-note" class="alert alert-info hidden" role="status">
+            Inline browser playback is unavailable for this clip because H.264 transcoding was not available on the server. Use <strong>Download annotated MP4</strong> to view the file locally.
+          </div>
+          <p id="result-unavailable" class="muted small hidden">Annotated video file is no longer available on disk.</p>
+          <div class="result-actions">
+            <a id="result-download" class="btn btn-primary" href="#" download>Download annotated MP4</a>
+            <a id="result-link" class="btn btn-ghost" href="#" target="_blank" rel="noopener">Open in new tab</a>
+          </div>
+        </div>
+
+        <div class="result-summary">
+          <div class="kpis kpis-small">
+            <div class="kpi"><span class="kpi-label">Frames</span><strong id="res-frames">0</strong></div>
+            <div class="kpi"><span class="kpi-label">Processed</span><strong id="res-processed">0</strong></div>
+            <div class="kpi"><span class="kpi-label">Vehicle detections</span><strong id="res-detections">0</strong></div>
+            <div class="kpi"><span class="kpi-label">Violations</span><strong id="res-violations">0</strong></div>
+          </div>
+
+          <div id="result-lanes-section" class="result-lanes hidden">
+            <div class="divider"></div>
+            <div class="result-section-title">Peak lane counts</div>
+            <div id="res-peak-lanes" class="density-bars"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     {{ alert('', 'error', id='upload-error', hidden=True, live='off') }}
