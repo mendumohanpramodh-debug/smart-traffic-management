@@ -8,16 +8,21 @@ viewers are added.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import cv2
 
 from core.config import project_path, redact_source
+from core.shutdown import install_shutdown_handlers
 
 logger = logging.getLogger("traffic.worker")
+
+__all__ = ["LiveWorker", "install_shutdown_handlers"]
 
 
 class LiveWorker:
@@ -28,6 +33,7 @@ class LiveWorker:
         source: str | int | None = None,
         max_process_fps: float = 3.0,
         stream_fps: float = 15.0,
+        register_atexit: bool = True,
         alert_dispatcher=None,
     ):
         self.system = system
@@ -36,7 +42,12 @@ class LiveWorker:
         self.stream_fps = max(1.0, float(stream_fps))
         self.alert_dispatcher = alert_dispatcher
         self._stop = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._cap_lock = threading.Lock()
+        self._cap = None
         self._thread: threading.Thread | None = None
+        self._register_atexit = bool(register_atexit)
+        self._atexit_cb = None
         self.running = False
         self.last_error = ""
         self.last_frame_at = 0.0
@@ -58,18 +69,87 @@ class LiveWorker:
             dedup_key=dedup_key,
         )
 
+    @property
+    def is_stopping(self) -> bool:
+        return self._stop.is_set()
+
+    # ------------------------------------------------------------------
+    def _register_atexit_hook(self) -> None:
+        if not self._register_atexit or self._atexit_cb is not None:
+            return
+        worker_ref = weakref.ref(self)
+
+        def _on_exit() -> None:
+            worker = worker_ref()
+            if worker is not None:
+                try:
+                    worker.stop(timeout=3.0)
+                except Exception:  # pragma: no cover - interpreter shutdown
+                    pass
+
+        self._atexit_cb = _on_exit
+        atexit.register(_on_exit)
+
+    def _unregister_atexit_hook(self) -> None:
+        cb = self._atexit_cb
+        if cb is not None:
+            self._atexit_cb = None
+            try:
+                atexit.unregister(cb)
+            except Exception:  # pragma: no cover - interpreter shutdown
+                pass
+
+    def _release_capture(self) -> None:
+        with self._cap_lock:
+            cap = self._cap
+            self._cap = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to release video capture: %s", exc)
+
+    def _flush_system(self) -> None:
+        flush = getattr(self.system, "flush", None)
+        if callable(flush):
+            try:
+                flush()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to flush system state on worker stop: %s", exc)
+
     # ------------------------------------------------------------------
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="traffic-live-worker", daemon=True)
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._register_atexit_hook()
+            self._thread = threading.Thread(target=self._run, name="traffic-live-worker", daemon=True)
+            self._thread.start()
 
-    def stop(self, timeout: float = 5.0) -> None:
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Signal the worker loop to exit, join its thread, release capture, and flush state.
+
+        Safe and idempotent to call multiple times or before ``start()``.
+        Returns ``True`` if the worker thread has stopped cleanly within *timeout*,
+        or ``False`` if it is still alive after *timeout*.
+        """
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=timeout)
+        with self._lifecycle_lock:
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+            if thread.is_alive():
+                logger.warning("live worker did not stop within %.1fs", timeout)
+                return False
+        with self._lifecycle_lock:
+            if self._thread is thread and (thread is None or not thread.is_alive()):
+                self._thread = None
+            self._unregister_atexit_hook()
+        if thread is None or not thread.is_alive():
+            self._release_capture()
+            self._flush_system()
+        return True
 
     def status(self) -> dict:
         return {
@@ -89,6 +169,10 @@ class LiveWorker:
             source = str(project_path(source))
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
+            try:
+                cap.release()
+            except Exception:  # pragma: no cover - defensive
+                pass
             self.last_error = f"could not open video source: {self.source_label}"
             logger.error(self.last_error)
             self._stream_degraded = True
@@ -108,6 +192,9 @@ class LiveWorker:
         if cap is None:
             self.running = False
             return
+
+        with self._cap_lock:
+            self._cap = cap
 
         is_file = isinstance(self.source, str) and self.source not in ("0", "")
         loop = bool(self.system.config.get("loop_video", True))
@@ -129,7 +216,7 @@ class LiveWorker:
                 if is_file:
                     now = time.monotonic()
                     if now < next_frame_at:
-                        time.sleep(min(0.02, next_frame_at - now))
+                        self._stop.wait(min(0.02, next_frame_at - now))
                         continue
                     next_frame_at += frame_interval
                     # Inference takes longer than a video frame: drop frames with
@@ -143,6 +230,8 @@ class LiveWorker:
                         behind -= frame_interval
                     if time.monotonic() - next_frame_at > 5 * frame_interval:
                         next_frame_at = time.monotonic() + frame_interval
+                    if self._stop.is_set():
+                        break
 
                 ok, frame = cap.read()
                 if not ok:
@@ -154,7 +243,7 @@ class LiveWorker:
                     if not self._stream_degraded:
                         self._stream_degraded = True
                         self._emit_stream_alert("end_of_stream", self.last_error)
-                    time.sleep(0.2)
+                    self._stop.wait(0.2)
                     continue
 
                 if self._stream_degraded:
@@ -168,6 +257,8 @@ class LiveWorker:
                     last_results = self.system.process_frame(frame)
                     self.frames_processed += 1
                     last_process = now
+                    if self._stop.is_set():
+                        break
 
                 if now - last_encode >= stream_interval:
                     annotated = (
@@ -186,6 +277,7 @@ class LiveWorker:
             self._emit_stream_alert("worker_crashed", self.last_error)
             logger.exception("live worker crashed: %s", exc)
         finally:
-            cap.release()
+            self._release_capture()
             self.running = False
+            self._flush_system()
             logger.info("live worker stopped")
