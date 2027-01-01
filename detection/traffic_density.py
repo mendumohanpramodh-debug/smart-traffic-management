@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from shapely.geometry import Point, Polygon
-from shapely.prepared import prep
 
 from .base_detector import BaseDetector
+from .geometry import PreparedPolygonCache, is_normalized, scale_region
 
 if TYPE_CHECKING:
     import numpy as np
@@ -39,10 +39,6 @@ def categorize(count: int) -> str:
     return "CONGESTED"
 
 
-def _is_normalized(region: list) -> bool:
-    return all(0.0 <= float(v) <= 1.0 for point in region for v in point)
-
-
 class TrafficDensityDetector(BaseDetector):
     def __init__(self, config: dict):
         super().__init__(config)
@@ -50,11 +46,12 @@ class TrafficDensityDetector(BaseDetector):
         if isinstance(raw_lanes, list):
             raw_lanes = {name: {"region": []} for name in raw_lanes}
         self.lanes = raw_lanes or {}
-        self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
+        self.normalized = {lane: is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
         self.lane_polys = {}
-        self._poly_cache: dict[tuple[str, int, int], object | None] = {}
-        self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
         self._poly_lock = threading.Lock()
+        self._prepared_polys = PreparedPolygonCache(lock=self._poly_lock)
+        self._poly_cache = self._prepared_polys.entries
+        self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
         for lane, info in self.lanes.items():
             region = info.get("region", [])
             self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
@@ -62,23 +59,23 @@ class TrafficDensityDetector(BaseDetector):
     # ------------------------------------------------------------------
     def _pixel_region(self, lane: str, width: int, height: int) -> list[tuple[float, float]]:
         region = self.lanes[lane].get("region", [])
-        if self.normalized.get(lane):
-            return [(float(x) * width, float(y) * height) for x, y in region]
-        return [(float(x), float(y)) for x, y in region]
+        return scale_region(region, width, height, normalized=self.normalized.get(lane))
 
     def _lane_polygon(self, lane: str, width: int, height: int):
-        key = (lane, width, height)
-        with self._poly_lock:
-            if key in self._poly_cache:
-                return self._poly_cache[key]
-        region = self._pixel_region(lane, width, height)
-        if len(region) < 3:
-            polygon = None
-        else:
-            polygon = prep(Polygon(region))
-        with self._poly_lock:
-            self._poly_cache[key] = polygon
-        return polygon
+        region = self.lanes[lane].get("region", [])
+
+        def _build(_region, w: int, h: int):
+            points = self._pixel_region(lane, w, h)
+            return Polygon(points) if len(points) >= 3 else None
+
+        return self._prepared_polys.get(
+            lane,
+            region,
+            width,
+            height,
+            normalized=self.normalized.get(lane),
+            polygon_builder=_build,
+        )
 
     def _lane_pts(self, lane: str, width: int, height: int) -> np.ndarray | None:
         key = (lane, width, height)
