@@ -14,7 +14,6 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
 
 from core.config import project_path
 
@@ -28,10 +27,8 @@ except Exception:  # pragma: no cover
 
 class EmergencyAccidentDetector:
     def __init__(self, config: dict):
-        self.config = config
         raw = (config.get("models", {}) or {}).get("emergency")
         self.model = None
-        self.model_path: Path | None = None
         self.reason = "stock COCO classes do not include emergency vehicle types"
         self._predict_lock = threading.Lock()
         if raw and YOLO is not None:
@@ -39,7 +36,6 @@ class EmergencyAccidentDetector:
             if path.exists():
                 try:
                     self.model = YOLO(str(path))
-                    self.model_path = path
                     self.reason = ""
                     logger.info("loaded emergency detector %s", path)
                 except Exception as exc:
@@ -50,7 +46,7 @@ class EmergencyAccidentDetector:
     def available(self) -> bool:
         return self.model is not None
 
-    def analyze_emergency_situation(self, frame, detections: list[dict] | None = None) -> dict:
+    def analyze_emergency_situation(self, frame) -> dict:
         emergencies: list[dict] = []
         if self.model is not None and frame is not None:
             try:

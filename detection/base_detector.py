@@ -121,18 +121,6 @@ class BaseDetector:
         except Exception:
             return "cpu"
 
-    def warmup(self) -> None:
-        if not self.available:
-            return
-        import numpy as np
-
-        blank = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
-        try:
-            with self._predict_lock:
-                self.model.predict(source=blank, imgsz=self.imgsz, device=self._resolve_device(), verbose=False)
-        except Exception as exc:  # pragma: no cover - hardware dependent
-            logger.warning("warmup failed: %s", exc)
-
     # ------------------------------------------------------------------
     def detect(self, frame) -> list[dict]:
         if not self.available or frame is None:

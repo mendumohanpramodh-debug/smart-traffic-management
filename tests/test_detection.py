@@ -672,6 +672,45 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert not np.array_equal(hd_pts, first_pts)
 
 
+def test_traffic_density_init_does_not_allocate_polygons_eagerly(monkeypatch):
+    import detection.traffic_density as density_mod
+
+    polygon_calls = 0
+    orig_polygon = density_mod.Polygon
+
+    def counting_polygon(*args, **kwargs):
+        nonlocal polygon_calls
+        polygon_calls += 1
+        return orig_polygon(*args, **kwargs)
+
+    monkeypatch.setattr(density_mod, "Polygon", counting_polygon)
+
+    density = TrafficDensityDetector(detector_config())
+    assert polygon_calls == 0
+    assert not hasattr(density, "lane_polys")
+
+    # Polygons are constructed lazily on first frame processing.
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    density.process_frame(frame, [])
+    assert polygon_calls == len(QUADRANTS)
+
+
+def test_emergency_detector_analyze_emergency_situation_takes_single_frame_arg():
+    from detection.emergency import EmergencyAccidentDetector
+
+    detector = EmergencyAccidentDetector(detector_config())
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    result = detector.analyze_emergency_situation(frame)
+    assert result["emergency_vehicles"] == []
+    assert result["accidents"] == []
+    assert result["available"] is False
+    assert result["_status"] == "unavailable_v1"
+
+    with pytest.raises(TypeError):
+        detector.analyze_emergency_situation(frame, [])
+
+
 def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retaining_ids(config_dict, monkeypatch):
     from detection.tracker import Track
     from main import SmartTrafficManagementSystem
@@ -705,17 +744,18 @@ def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retainin
     r4 = system.process_frame(frame, now=103.0, persist=False)
     assert r4["stats"]["unique_vehicles"] == 3
 
-    # After tracker.reset(), SimpleTracker continues issuing monotonic IDs; count stays accurate.
-    system.tracker.reset()
+    # After active tracks are cleared, SimpleTracker continues issuing monotonic IDs; count stays accurate.
+    system.tracker.tracks.clear()
+    system.tracker.frame_index = 0
     scripted_detections.append([det([10, 10, 40, 40]), det([60, 10, 90, 40])])
     r5 = system.process_frame(frame, now=104.0, persist=False)
     assert r5["stats"]["unique_vehicles"] == 5
 
     # Multiple new tracks returned out of ID order in one frame must all be counted.
     unordered_tracks = [
-        Track(track_id=12, bbox=[10, 10, 30, 30], name="car", confidence=0.9, centroid=(20.0, 20.0), first_seen=1, last_seen=1),
-        Track(track_id=10, bbox=[40, 10, 60, 30], name="car", confidence=0.9, centroid=(50.0, 20.0), first_seen=1, last_seen=1),
-        Track(track_id=4, bbox=[70, 10, 90, 30], name="car", confidence=0.9, centroid=(80.0, 20.0), first_seen=1, last_seen=1),
+        Track(track_id=12, bbox=[10, 10, 30, 30], name="car", confidence=0.9, centroid=(20.0, 20.0), last_seen=1),
+        Track(track_id=10, bbox=[40, 10, 60, 30], name="car", confidence=0.9, centroid=(50.0, 20.0), last_seen=1),
+        Track(track_id=4, bbox=[70, 10, 90, 30], name="car", confidence=0.9, centroid=(80.0, 20.0), last_seen=1),
     ]
     scripted_detections.append([])
     monkeypatch.setattr(system.tracker, "update", lambda _dets: unordered_tracks)
@@ -755,4 +795,3 @@ def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_n
     assert detector._cooldown_ok("red:2", 124.0) is True
     assert detector._cooldown_ok("red:1", 128.0) is True
     assert list(detector._last_seen.keys()) == ["red:2", "red:1"]
-

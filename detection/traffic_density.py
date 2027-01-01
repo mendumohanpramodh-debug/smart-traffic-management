@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import threading
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -15,9 +14,6 @@ from .base_detector import BaseDetector
 if TYPE_CHECKING:
     import numpy as np
 
-logger = logging.getLogger("traffic.density")
-
-LEVELS = ("CLEAR", "LIGHT", "MODERATE", "HEAVY", "CONGESTED")
 DENSITY_COLORS = {
     "CLEAR": (80, 200, 120),
     "LIGHT": (80, 200, 220),
@@ -46,18 +42,11 @@ def _is_normalized(region: list) -> bool:
 class TrafficDensityDetector(BaseDetector):
     def __init__(self, config: dict):
         super().__init__(config)
-        raw_lanes = config.get("lanes", {})
-        if isinstance(raw_lanes, list):
-            raw_lanes = {name: {"region": []} for name in raw_lanes}
-        self.lanes = raw_lanes or {}
+        self.lanes = config.get("lanes") or {}
         self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
-        self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
         self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
         self._poly_lock = threading.Lock()
-        for lane, info in self.lanes.items():
-            region = info.get("region", [])
-            self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
 
     # ------------------------------------------------------------------
     def _pixel_region(self, lane: str, width: int, height: int) -> list[tuple[float, float]]:

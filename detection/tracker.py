@@ -63,7 +63,6 @@ class Track:
     name: str
     confidence: float
     centroid: tuple[float, float]
-    first_seen: int
     last_seen: int
     hits: int = 1
     history: deque = field(default_factory=lambda: deque(maxlen=30))
@@ -102,7 +101,6 @@ class SimpleTracker:
             name=det["name"],
             confidence=det["confidence"],
             centroid=Track._centroid(det["bbox"]),
-            first_seen=self.frame_index,
             last_seen=self.frame_index,
         )
         track.history.append((self.frame_index, track.centroid))
@@ -200,7 +198,3 @@ class SimpleTracker:
 
     def active(self) -> list[Track]:
         return [t for t in self.tracks.values() if self.frame_index - t.last_seen <= self.max_age]
-
-    def reset(self) -> None:
-        self.tracks.clear()
-        self.frame_index = 0
