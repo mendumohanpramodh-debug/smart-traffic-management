@@ -1,8 +1,8 @@
 services:
   traffic:
+    image: ghcr.io/mendumohanpramodh-debug/smart-traffic:${TRAFFIC_VERSION:-2.0.0}
     build:
       context: .
-    image: smart-traffic:2.0.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:5000:5000"
