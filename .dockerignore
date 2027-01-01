@@ -19,7 +19,8 @@ screenshots
 data/traffic.db
 data/traffic.db-*
 data/violations
-docs
+docs/*
+!docs/openapi.yaml
 *.log
 audit_report.json
 change_log.md
