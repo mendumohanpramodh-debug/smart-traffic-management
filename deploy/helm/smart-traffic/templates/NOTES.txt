@@ -1,0 +1,24 @@
+Smart Traffic Management has been deployed!
+
+1. Access the application:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else }}
+  export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "smart-traffic.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}")
+  kubectl --namespace {{ .Release.Namespace }} port-forward "$POD_NAME" 5000:{{ .Values.service.targetPort }}
+  echo "Dashboard available at http://127.0.0.1:5000"
+{{- end }}
+
+2. Verify health endpoints:
+  - Liveness:  /healthz
+  - Readiness: /readyz
+
+3. Security reminders:
+  - Always supply TRAFFIC_SECRET_KEY, TRAFFIC_API_KEY, and TRAFFIC_ADMIN_PASSWORD
+    via an external Secret (secrets.existingSecret) or --set flags at deploy time.
+  - Keep replicaCount=1 and strategy=Recreate unless the live capture worker and
+    SQLite database are externalized.
