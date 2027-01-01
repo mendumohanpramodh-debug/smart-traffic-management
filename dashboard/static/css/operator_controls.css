@@ -1,0 +1,288 @@
+/* Operator command toolbar, segmented time-window selector, export menu,
+ * and accessible keyboard-shortcuts dialog. Zero CDN dependencies.
+ */
+
+.operator-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-width: 0;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  background: var(--bg-soft, #111b2e);
+  border: 1px solid var(--line, #647ea6);
+  border-radius: var(--radius, 14px);
+  color: var(--text, #e6edf7);
+}
+
+.operator-toolbar__section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.operator-toolbar__label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #8ba0bf);
+}
+
+.operator-toolbar__status {
+  font-size: 0.78rem;
+  color: var(--muted, #8ba0bf);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Segmented time-window selector */
+.time-window-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  background: var(--bg, #0b1220);
+  border: 1px solid var(--line, #647ea6);
+  border-radius: 10px;
+}
+
+.time-window-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted, #8ba0bf);
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.time-window-btn:hover {
+  color: var(--text, #e6edf7);
+  background: rgba(100, 126, 166, 0.18);
+}
+
+.time-window-btn[aria-pressed="true"],
+.time-window-btn.is-active {
+  background: var(--accent, #2dd4bf);
+  color: #04211d;
+  border-color: transparent;
+}
+
+.time-window-btn:focus-visible,
+.operator-toolbar button:focus-visible,
+.export-menu__link:focus-visible,
+.operator-dialog button:focus-visible {
+  outline: 2px solid var(--accent, #2dd4bf);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg, #0b1220);
+}
+
+/* Export dropdown menu */
+.export-control {
+  position: relative;
+}
+
+.export-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 240px;
+  padding: 10px;
+  background: var(--panel, #131f35);
+  border: 1px solid var(--line, #647ea6);
+  border-radius: 12px;
+  box-shadow: var(--shadow, 0 18px 40px rgba(0, 0, 0, 0.28));
+}
+
+.export-menu[hidden] {
+  display: none;
+}
+
+.export-menu__heading {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #8ba0bf);
+}
+
+.export-menu__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-menu__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg, #0b1220);
+  border: 1px solid rgba(100, 126, 166, 0.35);
+}
+
+.export-menu__dataset {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text, #e6edf7);
+}
+
+.export-menu__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-menu__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #647ea6);
+  background: var(--panel-2, #17243d);
+  color: var(--accent-2, #38bdf8);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+
+.export-menu__link:hover {
+  background: var(--accent, #2dd4bf);
+  border-color: transparent;
+  color: #04211d;
+  text-decoration: none;
+}
+
+/* Keycap hints */
+.operator-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45em;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line, #647ea6);
+  background: var(--bg, #0b1220);
+  color: var(--text, #e6edf7);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: inset 0 -1px 0 rgba(100, 126, 166, 0.45);
+}
+
+/* Keyboard shortcuts <dialog> modal */
+dialog.operator-dialog {
+  width: min(92vw, 520px);
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--line, #647ea6);
+  border-radius: var(--radius, 14px);
+  background: linear-gradient(180deg, var(--panel, #131f35) 0%, var(--panel-2, #17243d) 100%);
+  color: var(--text, #e6edf7);
+  box-shadow: var(--shadow, 0 18px 40px rgba(0, 0, 0, 0.42));
+}
+
+dialog.operator-dialog::backdrop {
+  background: rgba(5, 10, 19, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.operator-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line, #647ea6);
+}
+
+.operator-dialog__title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 650;
+}
+
+.operator-dialog__body {
+  padding: 16px 18px 18px;
+}
+
+.operator-dialog__note {
+  margin: 0 0 14px;
+  font-size: 0.82rem;
+  color: var(--muted, #8ba0bf);
+}
+
+.shortcut-list {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg, #0b1220);
+  border: 1px solid rgba(100, 126, 166, 0.35);
+}
+
+.shortcut-list__keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shortcut-list__desc {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--text, #e6edf7);
+}
+
+@media (max-width: 640px) {
+  .operator-toolbar {
+    align-items: stretch;
+    padding: 10px 12px;
+  }
+
+  .operator-toolbar__section {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .export-menu {
+    left: 0;
+    right: auto;
+    min-width: min(260px, calc(100vw - 32px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .time-window-btn {
+    transition: none;
+  }
+}
