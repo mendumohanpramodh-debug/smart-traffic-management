@@ -1,0 +1,84 @@
+# Enterprise Traefik v3 TLS reverse-proxy overlay for Smart Traffic Management.
+# Usage:
+#   TRAFFIC_DOMAIN=traffic.example.com TRAFFIC_ACME_EMAIL=ops@example.com \
+#     docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d
+
+services:
+  traefik:
+    image: traefik:v3
+    restart: unless-stopped
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.file.filename=/etc/traefik/dynamic.yml"
+      - "--providers.file.watch=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.http.tls=true"
+      - "--entrypoints.websecure.http.tls.certresolver=letsencrypt"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      - "--certificatesresolvers.letsencrypt.acme.email=${TRAFFIC_ACME_EMAIL:-admin@example.com}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      - "--api.dashboard=false"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./deploy/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - traefik-letsencrypt:/letsencrypt
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    networks:
+      - proxy
+
+  # Overlay the base smart-traffic application service (`traffic` in docker-compose.yml):
+  # strip host-exposed ports and route all traffic through Traefik over the internal network.
+  traffic:
+    ports: !reset []
+    expose:
+      - "5000"
+    environment:
+      TRAFFIC_TRUST_PROXY: "1"
+      TRAFFIC_COOKIE_SECURE: "1"
+    networks:
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.smart-traffic.rule=Host(`${TRAFFIC_DOMAIN:-traffic.example.com}`)"
+      - "traefik.http.routers.smart-traffic.entrypoints=websecure"
+      - "traefik.http.routers.smart-traffic.tls=true"
+      - "traefik.http.routers.smart-traffic.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.smart-traffic.tls.options=default@file"
+      - "traefik.http.routers.smart-traffic.middlewares=security-headers@file,rate-limit@file"
+      - "traefik.http.routers.smart-traffic.service=smart-traffic"
+      - "traefik.http.services.smart-traffic.loadbalancer.server.port=5000"
+      # Dedicated /stream router backed by unbuffered MJPEG service in dynamic.yml.
+      - "traefik.http.routers.smart-traffic-stream.rule=Host(`${TRAFFIC_DOMAIN:-traffic.example.com}`) && PathPrefix(`/stream`)"
+      - "traefik.http.routers.smart-traffic-stream.entrypoints=websecure"
+      - "traefik.http.routers.smart-traffic-stream.tls=true"
+      - "traefik.http.routers.smart-traffic-stream.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.smart-traffic-stream.tls.options=default@file"
+      - "traefik.http.routers.smart-traffic-stream.middlewares=security-headers@file"
+      - "traefik.http.routers.smart-traffic-stream.service=smart-traffic-stream@file"
+      - "traefik.http.routers.smart-traffic-stream.priority=100"
+
+networks:
+  proxy:
+    driver: bridge
+
+volumes:
+  traefik-letsencrypt:
