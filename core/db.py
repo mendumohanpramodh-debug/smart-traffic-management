@@ -299,6 +299,8 @@ class Database:
         conn = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         managed = _ManagedConnection(conn)
         self._local.managed = managed
         with self._conn_lock:
@@ -333,6 +335,7 @@ class Database:
     def _init(self) -> None:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(SCHEMA)
             self._migrate_violations(conn)
             self._backfill_rollups(conn)
@@ -524,6 +527,93 @@ class Database:
                 rollup_rows,
             )
         self._invalidate_summary_cache()
+
+    def log_frame_batch(
+        self,
+        *,
+        signal_events: list[tuple[str, str | None, str, str, float | None]] | None = None,
+        violations: list[dict[str, Any]] | None = None,
+        lane_counts: dict[str, int] | None = None,
+        density_levels: dict[str, str] | None = None,
+        camera_id: str = "cam-1",
+    ) -> list[int]:
+        """Persist all per-frame signal events, violations, and lane metrics in one transaction.
+
+        Returns the list of inserted violation row IDs in the same order as ``violations``.
+        """
+        ts = utc_now()
+        signal_rows = [
+            (ts, lane_id, previous_state, new_state, reason, duration)
+            for lane_id, previous_state, new_state, reason, duration in (signal_events or ())
+        ]
+        violation_rows = [
+            (
+                ts,
+                item.get("camera_id", camera_id),
+                item.get("lane_id"),
+                item["type"],
+                item.get("vehicle_class"),
+                item.get("confidence"),
+                json.dumps(item["bbox"]) if item.get("bbox") is not None else None,
+                json.dumps(item.get("details") or {}),
+                item.get("snapshot"),
+            )
+            for item in (violations or ())
+        ]
+        levels = density_levels or {}
+        metric_rows = [
+            (ts, lane, int(count), levels.get(lane, ""))
+            for lane, count in (lane_counts or {}).items()
+        ]
+        violation_ids: list[int] = []
+        if not (signal_rows or violation_rows or metric_rows):
+            return violation_ids
+
+        hour_ts = _hour_bucket(ts)
+        with self._connect() as conn:
+            if signal_rows:
+                conn.executemany(
+                    "INSERT INTO signal_events (ts, lane_id, previous_state, new_state, reason, duration) "
+                    "VALUES (?,?,?,?,?,?)",
+                    signal_rows,
+                )
+                conn.execute(
+                    "INSERT INTO hourly_signal_events (hour_ts, event_count) VALUES (?, ?) "
+                    "ON CONFLICT(hour_ts) DO UPDATE SET event_count = event_count + excluded.event_count",
+                    (hour_ts, len(signal_rows)),
+                )
+            if violation_rows:
+                violation_type_counts: dict[str, int] = {}
+                for row in violation_rows:
+                    cur = conn.execute(
+                        "INSERT INTO violations (ts, camera_id, lane_id, type, vehicle_class, "
+                        "confidence, bbox, details, snapshot) VALUES (?,?,?,?,?,?,?,?,?)",
+                        row,
+                    )
+                    violation_ids.append(int(cur.lastrowid))
+                    vtype = row[3]
+                    violation_type_counts[vtype] = violation_type_counts.get(vtype, 0) + 1
+                conn.executemany(
+                    "INSERT INTO hourly_violations (hour_ts, type, violation_count) VALUES (?, ?, ?) "
+                    "ON CONFLICT(hour_ts, type) DO UPDATE SET "
+                    "violation_count = violation_count + excluded.violation_count",
+                    [(hour_ts, vtype, count) for vtype, count in violation_type_counts.items()],
+                )
+            if metric_rows:
+                conn.executemany(
+                    "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
+                    metric_rows,
+                )
+                conn.executemany(
+                    "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
+                    "VALUES (?, ?, ?, 1) "
+                    "ON CONFLICT(hour_ts, lane_id) DO UPDATE SET "
+                    "vehicle_count_sum = vehicle_count_sum + excluded.vehicle_count_sum, "
+                    "sample_count = sample_count + excluded.sample_count",
+                    [(hour_ts, lane, count) for _, lane, count, _ in metric_rows],
+                )
+        self._invalidate_summary_cache()
+        return violation_ids
 
     def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:
         with self._connect() as conn:

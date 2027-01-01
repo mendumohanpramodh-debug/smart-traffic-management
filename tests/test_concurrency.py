@@ -89,20 +89,20 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
     release_persist = threading.Event()
 
     orig_analyze = system.violation_detector.analyze
-    orig_log_signal = system.db.log_signal_event
+    orig_log_batch = system.db.log_frame_batch
 
     def slow_analyze(*args, **kwargs):
         analyze_entered.set()
         release_analyze.wait(timeout=2.0)
         return orig_analyze(*args, **kwargs)
 
-    def slow_log_signal(*args, **kwargs):
+    def slow_log_batch(*args, **kwargs):
         persist_entered.set()
         release_persist.wait(timeout=2.0)
-        return orig_log_signal(*args, **kwargs)
+        return orig_log_batch(*args, **kwargs)
 
     monkeypatch.setattr(system.violation_detector, "analyze", slow_analyze)
-    monkeypatch.setattr(system.db, "log_signal_event", slow_log_signal)
+    monkeypatch.setattr(system.db, "log_frame_batch", slow_log_batch)
 
     thread = threading.Thread(target=lambda: system.process_frame(_blank_frame(), now=10.0))
     thread.start()
@@ -115,7 +115,7 @@ def test_readers_do_not_stall_during_violation_io_or_db_persistence(system, monk
         assert analyze_wait_ms < 50.0, f"readers stalled during violation analyze: {analyze_wait_ms:.1f} ms"
         release_analyze.set()
 
-        assert persist_entered.wait(timeout=2.0), "db.log_signal_event() was not entered"
+        assert persist_entered.wait(timeout=2.0), "db.log_frame_batch() was not entered"
         t0 = time.perf_counter()
         system.snapshot()
         system.stats()
@@ -317,3 +317,84 @@ def test_concurrent_flask_endpoints_and_overrides_under_live_inference(app, monk
     worker.join(timeout=5.0)
 
     assert not errors, f"concurrent API errors: {errors}"
+
+
+def test_pipeline_lock_released_during_batched_db_persistence(system, monkeypatch):
+    """process_frame() must release _pipeline_lock before executing db.log_frame_batch()."""
+    monkeypatch.setattr(system.density_detector, "detect", lambda frame: [])
+    orig_batch = system.db.log_frame_batch
+    lock_was_free: list[bool] = []
+
+    def check_lock_batch(*args, **kwargs):
+        acquired = system._pipeline_lock.acquire(blocking=False)
+        if acquired:
+            system._pipeline_lock.release()
+        lock_was_free.append(acquired)
+        return orig_batch(*args, **kwargs)
+
+    monkeypatch.setattr(system.db, "log_frame_batch", check_lock_batch)
+    system.process_frame(_blank_frame(), now=10.0, persist=True)
+    assert lock_was_free == [True]
+
+
+def test_process_video_file_creates_zero_violation_snapshots(system, tiny_video, tmp_path, monkeypatch):
+    """Offline process_video_file() must not write database rows or orphaned JPEG files in data/violations/."""
+    from core.config import project_path
+
+    violations_dir = project_path("data/violations")
+    before_files = set(violations_dir.iterdir()) if violations_dir.exists() else set()
+
+    # Configure a footpath covering the entire frame and force a crossing detection so violations fire.
+    system.config["footpath_regions"] = {"sidewalk": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+    frame_idx = 0
+
+    def fake_detect(frame):
+        nonlocal frame_idx
+        frame_idx += 1
+        y1 = 80 + frame_idx * 25
+        return [{"bbox": [180, y1, 240, y1 + 40], "class_id": 2, "name": "car", "confidence": 0.92}]
+
+    monkeypatch.setattr(system.density_detector, "detect", fake_detect)
+
+    output = tmp_path / "offline_out.mp4"
+    summary = system.process_video_file(str(tiny_video), str(output), detection_interval=1)
+    assert summary["frames_processed"] == 8
+    assert summary["violations_total"] >= 1
+    assert system.db.recent_violations(10) == []
+
+    after_files = set(violations_dir.iterdir()) if violations_dir.exists() else set()
+    assert after_files == before_files, f"offline run created orphaned snapshot files: {after_files - before_files}"
+
+
+def test_live_process_frame_writes_snapshots_asynchronously_and_flushes(system, tmp_path, monkeypatch):
+    """Live process_frame(persist=True) enqueues violation snapshots asynchronously and flush_snapshots() drains them."""
+    from pathlib import Path
+
+    snap_dir = tmp_path / "live_snaps"
+    system.violation_detector.snapshot_dir = snap_dir
+    system.violation_detector._snapshot_dir_ready = False
+    system.config["footpath_regions"] = {"sidewalk": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+    monkeypatch.setattr(
+        system.density_detector,
+        "detect",
+        lambda frame: [{"bbox": [20, 20, 80, 80], "class_id": 2, "name": "car", "confidence": 0.95}],
+    )
+
+    try:
+        result = system.process_frame(_blank_frame(), now=10.0, persist=True)
+        assert result["violations"]["counts"]["footpath"] == 1
+        snap_path = result["violations"]["footpath_violations"][0]["snapshot"]
+        assert snap_path is not None
+
+        # Database row is already persisted synchronously.
+        rows = system.db.recent_violations(10)
+        assert len(rows) == 1
+        assert rows[0]["snapshot"] == snap_path
+
+        # Flushing snapshots guarantees the background writer has finished writing the JPEG.
+        assert system.flush_snapshots(timeout=5.0) is True
+        assert Path(snap_path).exists()
+        assert Path(snap_path).stat().st_size > 0
+    finally:
+        system.close(timeout=5.0)

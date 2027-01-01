@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,10 +17,140 @@ from core.config import active_stoplines, parse_stopline_config, stopline_y_to_p
 logger = logging.getLogger("traffic.violations")
 
 
+class SnapshotWriter:
+    """Bounded background writer that encodes and saves violation JPEG snapshots."""
+
+    def __init__(self, snapshot_dir: str | Path, *, max_queue_size: int = 32):
+        self.snapshot_dir = Path(snapshot_dir)
+        self._max_queue_size = max(1, int(max_queue_size))
+        self._queue: queue.Queue[tuple[object, list[Path]] | None] = queue.Queue(maxsize=self._max_queue_size)
+        self._state_lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._pending = 0
+        self._stop_event = threading.Event()
+        self._closed = False
+        self._thread: threading.Thread | None = None
+        self._created_dirs: set[Path] = set()
+        self.dropped_count = 0
+
+    def _ensure_started(self) -> bool:
+        with self._state_lock:
+            if self._closed:
+                return False
+            if self._thread is None:
+                self._ensure_dir(self.snapshot_dir)
+                self._thread = threading.Thread(
+                    target=self._run,
+                    name="traffic-snapshot-writer",
+                    daemon=True,
+                )
+                self._thread.start()
+            return True
+
+    def _ensure_dir(self, directory: Path) -> None:
+        if directory in self._created_dirs:
+            return
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            self._created_dirs.add(directory)
+        except Exception as exc:  # pragma: no cover - disk/permission issues
+            logger.warning("could not create snapshot directory %s: %s", directory, exc)
+
+    def enqueue(self, frame, paths: list[Path]) -> bool:
+        if not paths:
+            return True
+        if not self._ensure_started():
+            return False
+        with self._cond:
+            try:
+                self._queue.put_nowait((frame, list(paths)))
+            except queue.Full:
+                self.dropped_count += 1
+                logger.warning(
+                    "violation snapshot queue full (maxsize=%d); dropping %d snapshot(s)",
+                    self._max_queue_size,
+                    len(paths),
+                )
+                return False
+            self._pending += 1
+        return True
+
+    def _write_item(self, item: tuple[object, list[Path]]) -> None:
+        frame, paths = item
+        try:
+            import cv2
+
+            ok, buffer = cv2.imencode(".jpg", frame)
+            if not ok:
+                logger.warning("could not encode violation snapshot JPEG")
+                return
+            data = buffer.tobytes()
+        except Exception as exc:  # pragma: no cover - OpenCV encoding error
+            logger.warning("could not encode violation snapshot: %s", exc)
+            return
+
+        for path in paths:
+            try:
+                self._ensure_dir(path.parent)
+                path.write_bytes(data)
+            except Exception as exc:  # pragma: no cover - disk/permission issues
+                logger.warning("could not save violation snapshot %s: %s", path, exc)
+
+    def _run(self) -> None:
+        while True:
+            try:
+                item = self._queue.get(timeout=0.1)
+            except queue.Empty:
+                if self._stop_event.is_set():
+                    break
+                continue
+            if item is None:
+                self._queue.task_done()
+                break
+            try:
+                self._write_item(item)
+            finally:
+                self._queue.task_done()
+                with self._cond:
+                    self._pending -= 1
+                    if self._pending == 0:
+                        self._cond.notify_all()
+
+    def flush(self, timeout: float | None = 5.0) -> bool:
+        with self._cond:
+            if self._pending == 0:
+                return True
+            return self._cond.wait_for(lambda: self._pending == 0, timeout=timeout)
+
+    def close(self, timeout: float = 5.0) -> None:
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
+        if thread is None:
+            return
+        self._stop_event.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        thread.join(timeout=timeout)
+
+
 class ViolationDetector:
-    def __init__(self, config: dict, snapshot_dir: str | Path = "data/violations"):
+    def __init__(
+        self,
+        config: dict,
+        snapshot_dir: str | Path = "data/violations",
+        *,
+        create_snapshot_dir: bool = True,
+    ):
         self.config = config
         self.snapshot_dir = Path(snapshot_dir)
+        self._snapshot_dir_ready = False
+        if create_snapshot_dir:
+            self._ensure_snapshot_dir()
         (
             self.stopline_enabled,
             self.stopline_y,
@@ -32,6 +164,15 @@ class ViolationDetector:
         self.min_confidence = float(violations.get("min_confidence", 0.4))
         self._last_seen: dict[str, float] = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
+
+    def _ensure_snapshot_dir(self) -> None:
+        if self._snapshot_dir_ready:
+            return
+        try:
+            self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+            self._snapshot_dir_ready = True
+        except Exception as exc:  # pragma: no cover - disk/permission issues
+            logger.warning("could not create snapshot directory: %s", exc)
 
     def _to_pixels(self, value: float, height: int) -> float:
         return stopline_y_to_pixels(value, height)
@@ -57,13 +198,16 @@ class ViolationDetector:
         self._last_seen[key] = now
         return True
 
+    def _snapshot_path(self, track_id: int) -> Path:
+        name = f"violation_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{track_id}.jpg"
+        return self.snapshot_dir / name
+
     def _save_snapshot(self, frame, track_id: int) -> str | None:
         try:
             import cv2
 
-            self.snapshot_dir.mkdir(parents=True, exist_ok=True)
-            name = f"violation_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{track_id}.jpg"
-            path = self.snapshot_dir / name
+            self._ensure_snapshot_dir()
+            path = self._snapshot_path(track_id)
             cv2.imwrite(str(path), frame)
             return str(path)
         except Exception as exc:  # pragma: no cover - disk/permission issues
@@ -79,6 +223,8 @@ class ViolationDetector:
         *,
         lane_for_point=None,
         now: float | None = None,
+        save_snapshots: bool = True,
+        snapshot_writer: SnapshotWriter | None = None,
     ) -> dict:
         now = time.monotonic() if now is None else now
         if self._last_seen:
@@ -87,6 +233,7 @@ class ViolationDetector:
         signal_states = signal_states or {}
         red_light: list[dict] = []
         footpath: list[dict] = []
+        pending_snapshots: list[tuple[dict, Path]] = []
 
         footpath_polys: list[tuple[str, object]] = []
         if self.footpath_enabled:
@@ -111,17 +258,26 @@ class ViolationDetector:
                     key = f"red:{track.track_id}"
                     if key not in track.flagged and self._cooldown_ok(key, now):
                         track.flagged.add(key)
-                        red_light.append(
-                            {
-                                "track_id": track.track_id,
-                                "lane_id": lane,
-                                "type": "RED_LIGHT",
-                                "vehicle_class": track.name,
-                                "confidence": round(track.confidence, 4),
-                                "bbox": track.bbox,
-                                "snapshot": self._save_snapshot(frame, track.track_id),
-                            }
-                        )
+                        snapshot: str | None = None
+                        target_path: Path | None = None
+                        if save_snapshots:
+                            if snapshot_writer is not None:
+                                target_path = self._snapshot_path(track.track_id)
+                                snapshot = str(target_path)
+                            else:
+                                snapshot = self._save_snapshot(frame, track.track_id)
+                        record = {
+                            "track_id": track.track_id,
+                            "lane_id": lane,
+                            "type": "RED_LIGHT",
+                            "vehicle_class": track.name,
+                            "confidence": round(track.confidence, 4),
+                            "bbox": track.bbox,
+                            "snapshot": snapshot,
+                        }
+                        red_light.append(record)
+                        if target_path is not None:
+                            pending_snapshots.append((record, target_path))
 
             if footpath_polys:
                 point = Point(*current)
@@ -130,17 +286,33 @@ class ViolationDetector:
                         key = f"foot:{track.track_id}:{region_name}"
                         if key not in track.flagged and self._cooldown_ok(key, now):
                             track.flagged.add(key)
-                            footpath.append(
-                                {
-                                    "track_id": track.track_id,
-                                    "lane_id": region_name,
-                                    "type": "FOOTPATH",
-                                    "vehicle_class": track.name,
-                                    "confidence": round(track.confidence, 4),
-                                    "bbox": track.bbox,
-                                    "snapshot": self._save_snapshot(frame, track.track_id),
-                                }
-                            )
+                            snapshot = None
+                            target_path = None
+                            if save_snapshots:
+                                if snapshot_writer is not None:
+                                    target_path = self._snapshot_path(track.track_id)
+                                    snapshot = str(target_path)
+                                else:
+                                    snapshot = self._save_snapshot(frame, track.track_id)
+                            record = {
+                                "track_id": track.track_id,
+                                "lane_id": region_name,
+                                "type": "FOOTPATH",
+                                "vehicle_class": track.name,
+                                "confidence": round(track.confidence, 4),
+                                "bbox": track.bbox,
+                                "snapshot": snapshot,
+                            }
+                            footpath.append(record)
+                            if target_path is not None:
+                                pending_snapshots.append((record, target_path))
+
+        if pending_snapshots and snapshot_writer is not None:
+            frame_copy = frame.copy()
+            paths = [path for _, path in pending_snapshots]
+            if not snapshot_writer.enqueue(frame_copy, paths):
+                for record, _ in pending_snapshots:
+                    record["snapshot"] = None
 
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),

@@ -70,6 +70,10 @@ class LiveWorker:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=timeout)
+        if hasattr(self.system, "close"):
+            self.system.close(timeout=timeout)
+        elif hasattr(self.system, "flush_snapshots"):
+            self.system.flush_snapshots(timeout=timeout)
 
     def status(self) -> dict:
         return {

@@ -354,6 +354,112 @@ def test_session_lifecycle_revocation_and_purge(tmp_path):
     assert db.get_active_session(bob_sid) is not None
 
 
+def test_wal_and_synchronous_normal_pragmas(tmp_path):
+    db = Database(tmp_path / "traffic.db")
+    with db._connect() as conn:
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        synchronous = conn.execute("PRAGMA synchronous").fetchone()[0]
+    assert str(journal_mode).lower() == "wal"
+    # SQLite PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL, 3=EXTRA
+    assert int(synchronous) == 1
+
+    # New connections on other threads also get synchronous=NORMAL.
+    thread_results: list[tuple[str, int]] = []
+
+    def check_in_thread():
+        with db._connect() as conn:
+            jm = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            sync = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+            thread_results.append((jm, sync))
+
+    t = threading.Thread(target=check_in_thread)
+    t.start()
+    t.join(timeout=5.0)
+    assert thread_results == [("wal", 1)]
+    db.close()
+
+
+def test_log_frame_batch_single_transaction_and_single_cache_invalidation(tmp_path, monkeypatch):
+    db = Database(tmp_path / "traffic.db")
+    connect_calls = 0
+    invalidate_calls = 0
+
+    orig_connect = db._connect
+    orig_invalidate = db._invalidate_summary_cache
+
+    def counting_connect():
+        nonlocal connect_calls
+        connect_calls += 1
+        return orig_connect()
+
+    def counting_invalidate():
+        nonlocal invalidate_calls
+        invalidate_calls += 1
+        return orig_invalidate()
+
+    monkeypatch.setattr(db, "_connect", counting_connect)
+    monkeypatch.setattr(db, "_invalidate_summary_cache", counting_invalidate)
+
+    # Empty batch should be a no-op (zero transactions, zero cache invalidations).
+    db.log_frame_batch()
+    assert connect_calls == 0
+    assert invalidate_calls == 0
+
+    # Combined frame: 4 signal events, 3 violations, 4 lane metrics -> 1 transaction, 1 invalidation.
+    db.log_frame_batch(
+        signal_events=[
+            ("north", "GREEN", "YELLOW", "cycle", 3.0),
+            ("north", "YELLOW", "RED", "cycle", 2.0),
+            ("east", "RED", "GREEN", "cycle", 12.0),
+            ("south", "RED", "RED", "hold", None),
+        ],
+        violations=[
+            {
+                "type": "RED_LIGHT",
+                "lane_id": "north",
+                "vehicle_class": "car",
+                "confidence": 0.91,
+                "bbox": [1, 2, 3, 4],
+                "details": {"track_id": 1},
+                "snapshot": "/tmp/v1.jpg",
+            },
+            {
+                "type": "RED_LIGHT",
+                "lane_id": "south",
+                "vehicle_class": "truck",
+                "confidence": 0.87,
+                "bbox": [5, 6, 7, 8],
+                "details": {"track_id": 2},
+                "snapshot": "/tmp/v2.jpg",
+            },
+            {
+                "type": "FOOTPATH",
+                "lane_id": "sidewalk",
+                "vehicle_class": "motorcycle",
+                "confidence": 0.82,
+                "bbox": [9, 10, 11, 12],
+                "details": {"track_id": 3},
+                "snapshot": "/tmp/v3.jpg",
+            },
+        ],
+        lane_counts={"north": 4, "east": 6, "south": 2, "west": 8},
+        density_levels={"north": "LIGHT", "east": "LIGHT", "south": "CLEAR", "west": "LIGHT"},
+    )
+    assert connect_calls == 1
+    assert invalidate_calls == 1
+
+    # Restore helpers before reading back
+    monkeypatch.undo()
+    assert len(db.recent_signals(10)) == 4
+    assert len(db.recent_violations(10)) == 3
+    summary = db.summary(24)
+    assert summary["signal_changes"] == 4
+    assert summary["violations"] == 3
+    assert summary["violations_by_type"] == {"RED_LIGHT": 2, "FOOTPATH": 1}
+    assert summary["average_lane_counts"] == {"east": 6.0, "north": 4.0, "south": 2.0, "west": 8.0}
+    db.close()
+
+
 def _raw_summary(conn: sqlite3.Connection, since: str, hours: int) -> dict:
     signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
     uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
