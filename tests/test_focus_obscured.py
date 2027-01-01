@@ -145,7 +145,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     # Forward Tab from top of page through main-content controls
                     page.locator(".skip-link").focus()
                     forward_seen: set[str] = set()
-                    for _ in range(30):
+                    for _ in range(60):
                         page.keyboard.press("Tab")
                         info = _get_active_focus_metrics(page)
                         if info["inMain"]:
@@ -167,7 +167,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     seen_ids: set[str] = set()
                     seen_override_count = 0
 
-                    for _ in range(30):
+                    for _ in range(60):
                         page.keyboard.press("Shift+Tab")
                         info = _get_active_focus_metrics(page)
                         if not info["inMain"]:

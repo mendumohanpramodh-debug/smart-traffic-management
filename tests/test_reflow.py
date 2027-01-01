@@ -136,7 +136,7 @@ def test_dashboard_reflow_at_320px(app):
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
                 assert not home_metrics["hasAccountPanel"], "Expected no .panel-account inside .grid"
 
-                assert len(home_metrics["panels"]) == 7
+                assert len(home_metrics["panels"]) == 8
                 for panel in home_metrics["panels"]:
                     assert panel["width"] <= home_metrics["docCw"], f"Panel widened past viewport: {panel}"
                     assert panel["right"] <= home_metrics["docCw"] + 1, f"Panel overflows right edge: {panel}"
