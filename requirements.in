@@ -1,4 +1,4 @@
-# Core runtime dependencies (no torch pin: ultralytics pulls a compatible build).
+# Core runtime dependencies (no torch pin: CPU/GPU .in files select the PyTorch index).
 flask>=3.0,<4
 werkzeug>=3.0,<4
 itsdangerous>=2.1,<3
