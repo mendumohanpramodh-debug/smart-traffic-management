@@ -46,23 +46,46 @@ def _is_normalized(region: list) -> bool:
 class TrafficDensityDetector(BaseDetector):
     def __init__(self, config: dict):
         super().__init__(config)
-        raw_lanes = config.get("lanes", {})
-        if isinstance(raw_lanes, list):
-            raw_lanes = {name: {"region": []} for name in raw_lanes}
-        self.lanes = raw_lanes or {}
-        self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
-        self.lane_polys = {}
+        self.lanes: dict[str, dict] = {}
+        self.normalized: dict[str, bool] = {}
+        self.lane_polys: dict[str, Polygon | None] = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
         self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
         self._poly_lock = threading.Lock()
-        for lane, info in self.lanes.items():
+        self.reload_zones(config)
+
+    def reload_zones(self, config: dict) -> None:
+        """Refresh active lane polygons and clear geometry caches."""
+        raw_lanes = config.get("lanes", {})
+        if isinstance(raw_lanes, list):
+            raw_lanes = {name: {"region": []} for name in raw_lanes}
+        active_lanes = {
+            lane: dict(info)
+            for lane, info in (raw_lanes or {}).items()
+            if isinstance(info, dict) and info.get("enabled", True)
+        }
+        normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in active_lanes.items()}
+        lane_polys = {}
+        for lane, info in active_lanes.items():
             region = info.get("region", [])
-            self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
+            lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
+
+        with self._poly_lock:
+            self.lanes = active_lanes
+            self.normalized = normalized
+            self.lane_polys = lane_polys
+            self._poly_cache.clear()
+            self._pts_cache.clear()
 
     # ------------------------------------------------------------------
     def _pixel_region(self, lane: str, width: int, height: int) -> list[tuple[float, float]]:
-        region = self.lanes[lane].get("region", [])
-        if self.normalized.get(lane):
+        with self._poly_lock:
+            info = self.lanes.get(lane)
+            is_norm = self.normalized.get(lane, False)
+        if not info:
+            return []
+        region = info.get("region", [])
+        if is_norm:
             return [(float(x) * width, float(y) * height) for x, y in region]
         return [(float(x), float(y)) for x, y in region]
 
@@ -77,7 +100,8 @@ class TrafficDensityDetector(BaseDetector):
         else:
             polygon = prep(Polygon(region))
         with self._poly_lock:
-            self._poly_cache[key] = polygon
+            if lane in self.lanes:
+                self._poly_cache[key] = polygon
         return polygon
 
     def _lane_pts(self, lane: str, width: int, height: int) -> np.ndarray | None:
@@ -93,7 +117,8 @@ class TrafficDensityDetector(BaseDetector):
 
             pts = np.array(region, dtype=np.int32)
         with self._poly_lock:
-            self._pts_cache[key] = pts
+            if lane in self.lanes:
+                self._pts_cache[key] = pts
         return pts
 
     def _ground_point(self, bbox: list[int]) -> tuple[float, float]:
@@ -104,7 +129,9 @@ class TrafficDensityDetector(BaseDetector):
     def lane_for_point(self, point: tuple[float, float], width: int, height: int) -> str | None:
         """Return the first lane polygon containing ``point``."""
         p = Point(point)
-        for lane in self.lanes:
+        with self._poly_lock:
+            lane_names = list(self.lanes)
+        for lane in lane_names:
             poly = self._lane_polygon(lane, width, height)
             if poly is not None and poly.contains(p):
                 return lane
@@ -116,9 +143,11 @@ class TrafficDensityDetector(BaseDetector):
         if detections is None:
             detections = self.detect(frame)
 
-        polys = {lane: self._lane_polygon(lane, width, height) for lane in self.lanes}
-        lane_counts = {lane: 0 for lane in self.lanes}
-        lane_vehicles: dict[str, list[dict]] = {lane: [] for lane in self.lanes}
+        with self._poly_lock:
+            lane_names = list(self.lanes)
+        polys = {lane: self._lane_polygon(lane, width, height) for lane in lane_names}
+        lane_counts = {lane: 0 for lane in lane_names}
+        lane_vehicles: dict[str, list[dict]] = {lane: [] for lane in lane_names}
 
         for det in detections:
             px, py = self._ground_point(det["bbox"])
@@ -168,8 +197,10 @@ class TrafficDensityDetector(BaseDetector):
         density_levels = analysis.get("density_levels", {})
         lane_counts = analysis.get("lane_counts", {})
 
+        with self._poly_lock:
+            lane_names = list(self.lanes)
         drawable: list[tuple[str, np.ndarray, str, int, tuple[int, int, int]]] = []
-        for lane in self.lanes:
+        for lane in lane_names:
             pts = self._lane_pts(lane, width, height)
             if pts is None:
                 continue

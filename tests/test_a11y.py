@@ -103,12 +103,15 @@ def test_upload_semantic_roles_and_no_live_on_elapsed_status(admin_client):
 
 
 def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
+    expected_admin_links = {"Live", "Analyse video", "Calibration", "Alerts", "Audit"}
     index_links = _topnav_links(admin_client.get("/").get_data(as_text=True))
-    assert set(index_links) == {"Live", "Analyse video", "Alerts", "Audit"}
+    assert set(index_links) == expected_admin_links
     assert "active" in (index_links["Live"]["class"] or "").split()
     assert index_links["Live"]["aria-current"] == "page"
     assert "active" not in (index_links["Analyse video"]["class"] or "").split()
     assert index_links["Analyse video"]["aria-current"] is None
+    assert "active" not in (index_links["Calibration"]["class"] or "").split()
+    assert index_links["Calibration"]["aria-current"] is None
     assert index_links["Alerts"]["href"] == "/#alerts"
     assert "active" not in (index_links["Alerts"]["class"] or "").split()
     assert index_links["Alerts"]["aria-current"] is None
@@ -117,11 +120,13 @@ def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
     assert index_links["Audit"]["aria-current"] is None
 
     upload_links = _topnav_links(admin_client.get("/upload").get_data(as_text=True))
-    assert set(upload_links) == {"Live", "Analyse video", "Alerts", "Audit"}
+    assert set(upload_links) == expected_admin_links
     assert "active" not in (upload_links["Live"]["class"] or "").split()
     assert upload_links["Live"]["aria-current"] is None
     assert "active" in (upload_links["Analyse video"]["class"] or "").split()
     assert upload_links["Analyse video"]["aria-current"] == "page"
+    assert "active" not in (upload_links["Calibration"]["class"] or "").split()
+    assert upload_links["Calibration"]["aria-current"] is None
     assert upload_links["Alerts"]["href"] == "/#alerts"
     assert "active" not in (upload_links["Alerts"]["class"] or "").split()
     assert upload_links["Alerts"]["aria-current"] is None
@@ -129,10 +134,25 @@ def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
     assert "active" not in (upload_links["Audit"]["class"] or "").split()
     assert upload_links["Audit"]["aria-current"] is None
 
+    cal_links = _topnav_links(admin_client.get("/calibration").get_data(as_text=True))
+    assert set(cal_links) == expected_admin_links
+    assert "active" not in (cal_links["Live"]["class"] or "").split()
+    assert cal_links["Live"]["aria-current"] is None
+    assert "active" not in (cal_links["Analyse video"]["class"] or "").split()
+    assert cal_links["Analyse video"]["aria-current"] is None
+    assert "active" in (cal_links["Calibration"]["class"] or "").split()
+    assert cal_links["Calibration"]["aria-current"] == "page"
+    assert cal_links["Alerts"]["href"] == "/#alerts"
+    assert "active" not in (cal_links["Alerts"]["class"] or "").split()
+    assert cal_links["Alerts"]["aria-current"] is None
+    assert cal_links["Audit"]["href"] == "/#audit"
+    assert "active" not in (cal_links["Audit"]["class"] or "").split()
+    assert cal_links["Audit"]["aria-current"] is None
+
     not_found = admin_client.get("/does-not-exist")
     assert not_found.status_code == 404
     not_found_links = _topnav_links(not_found.get_data(as_text=True))
-    assert set(not_found_links) == {"Live", "Analyse video", "Alerts", "Audit"}
+    assert set(not_found_links) == expected_admin_links
     assert not_found_links["Alerts"]["href"] == "/#alerts"
     assert not_found_links["Audit"]["href"] == "/#audit"
     for link in not_found_links.values():
