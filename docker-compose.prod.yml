@@ -1,0 +1,124 @@
+# Production deployment stack with TLS-terminating Nginx reverse proxy.
+# Usage:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Place TLS certificates (fullchain.pem, privkey.pem) in ./deploy/nginx/certs
+# or set TRAFFIC_TLS_CERTS_DIR to your host certificate directory.
+
+services:
+  smart-traffic:
+    build:
+      context: .
+    image: smart-traffic:2.0.0
+    restart: unless-stopped
+    expose:
+      - "5000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TRAFFIC_DB_PATH: /app/data/traffic.db
+      TRAFFIC_LOG_LEVEL: INFO
+      TRAFFIC_TRUST_PROXY: "1"
+      TRAFFIC_COOKIE_SECURE: "1"
+    volumes:
+      - traffic-data:/app/data
+      - traffic-logs:/app/logs
+      - traffic-uploads:/app/uploads
+      - traffic-output:/app/output
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 6g
+        reservations:
+          cpus: "1.0"
+          memory: 1g
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/readyz', timeout=3).status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - internal
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      smart-traffic:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/smart-traffic.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TRAFFIC_TLS_CERTS_DIR:-./deploy/nginx/certs}:/etc/nginx/certs:ro
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
+        reservations:
+          cpus: "0.25"
+          memory: 64m
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q --spider --no-check-certificate https://127.0.0.1/healthz || exit 1",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  traffic-data:
+  traffic-logs:
+  traffic-uploads:
+  traffic-output:
