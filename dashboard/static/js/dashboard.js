@@ -70,6 +70,10 @@
     toggleLive: document.getElementById("toggle-live-updates"),
     liveBadge: document.getElementById("live-badge"),
     liveFeed: document.getElementById("live-feed"),
+    reconnectBtn: document.getElementById("reconnect-worker"),
+    diagnosticBanner: document.getElementById("diagnostic-banner"),
+    diagnosticTitle: document.getElementById("diagnostic-title"),
+    diagnosticText: document.getElementById("diagnostic-text"),
     alertsPanel: document.getElementById("alerts"),
     webhookForm: document.getElementById("webhook-rule-form"),
     webhookName: document.getElementById("webhook-name"),
@@ -83,6 +87,13 @@
 
   let isPaused = false;
   let browserAlertsEnabled = false;
+  let feedRetryTimer = null;
+  let feedRetryAttempts = 0;
+  let feedMode = "stream";
+  let feedErrorMessage = "";
+  let lastWorkerError = "";
+  let lastDetectorError = "";
+  let lastWorkerState = "live";
 
   const EVENT_LABELS = {
     emergency_preemption: "Emergency preemption",
@@ -556,40 +567,121 @@
     }
   }
 
+  function renderDiagnostics() {
+    if (!el.diagnosticBanner) return;
+    const parts = [];
+    if (lastWorkerError) parts.push("Video source: " + lastWorkerError);
+    if (lastDetectorError) parts.push("Detector: " + lastDetectorError);
+    if (feedErrorMessage) parts.push("Live feed: " + feedErrorMessage);
+    const hasDiagnostics = parts.length > 0;
+    el.diagnosticBanner.classList.toggle("hidden", !hasDiagnostics);
+    el.diagnosticBanner.classList.toggle("is-warning", lastWorkerState === "reconnecting" && !lastDetectorError);
+    if (el.diagnosticTitle) {
+      el.diagnosticTitle.textContent = lastWorkerState === "reconnecting" ? "Reconnecting to video source" : "Feed diagnostic";
+    }
+    if (el.diagnosticText) {
+      el.diagnosticText.textContent = parts.join(" · ");
+    }
+  }
+
+  function clearFeedRetryTimer() {
+    if (feedRetryTimer !== null) {
+      clearTimeout(feedRetryTimer);
+      feedRetryTimer = null;
+    }
+  }
+
+  function resetFeedRetry() {
+    clearFeedRetryTimer();
+    feedRetryAttempts = 0;
+    feedMode = "stream";
+    feedErrorMessage = "";
+    renderDiagnostics();
+  }
+
+  function applyWorkerHealthUI(workerState, attempts, detectorAvailable) {
+    if (isPaused) return;
+    if (workerState === "live") {
+      if (detectorAvailable === false) {
+        if (el.statusDot) el.statusDot.className = "dot degraded";
+        if (el.statusText) el.statusText.textContent = "degraded (no detector)";
+        if (el.liveBadge) {
+          el.liveBadge.textContent = "DEGRADED";
+          el.liveBadge.className = "badge badge-degraded";
+        }
+        return;
+      }
+      if (el.statusDot) el.statusDot.className = "dot live";
+      if (el.statusText) el.statusText.textContent = "live";
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "LIVE";
+        el.liveBadge.className = "badge badge-live";
+      }
+      return;
+    }
+    if (workerState === "reconnecting") {
+      if (el.statusDot) el.statusDot.className = "dot reconnecting";
+      if (el.statusText) {
+        el.statusText.textContent = attempts ? ("reconnecting (attempt " + attempts + ")") : "reconnecting";
+      }
+      if (el.liveBadge) {
+        el.liveBadge.textContent = "RECONNECTING";
+        el.liveBadge.className = "badge badge-reconnecting";
+      }
+      return;
+    }
+    if (el.statusDot) el.statusDot.className = "dot down";
+    if (el.statusText) el.statusText.textContent = "offline";
+    if (el.liveBadge) {
+      el.liveBadge.textContent = "OFFLINE";
+      el.liveBadge.className = "badge badge-offline";
+    }
+  }
+
+  async function reconnectWorker() {
+    if (el.reconnectBtn) el.reconnectBtn.disabled = true;
+    try {
+      await T.fetchJSON("/api/worker/reconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      resetFeedRetry();
+      if (el.liveFeed && !isPaused) {
+        const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl + "?t=" + Date.now();
+      }
+      T.announce("Reconnecting live video worker.", "polite", { force: true });
+      await statsPoller.trigger();
+    } catch (err) {
+      const message = "Reconnect failed: " + err.message;
+      if (el.statusText) el.statusText.textContent = message;
+      T.announce(message, "assertive", { force: true });
+    } finally {
+      if (el.reconnectBtn) el.reconnectBtn.disabled = false;
+    }
+  }
+
   async function refresh() {
     try {
       const stats = await T.fetchJSON("/api/stats?compact=1");
       const worker = stats.worker || {};
       const detector = stats.detector || {};
       const detectorAvailable = detector.available !== false;
-      let nextConnectionState;
-      let dotClass;
-      let badgeClass;
-      let badgeText;
-      if (!worker.running) {
-        nextConnectionState = "worker stopped";
-        dotClass = "dot down";
-        badgeClass = "badge";
-        badgeText = "OFFLINE";
-      } else if (!detectorAvailable) {
-        nextConnectionState = "degraded (no detector)";
-        dotClass = "dot degraded";
-        badgeClass = "badge badge-degraded";
-        badgeText = "DEGRADED";
-      } else {
-        nextConnectionState = "live";
-        dotClass = "dot live";
-        badgeClass = "badge badge-live";
-        badgeText = "LIVE";
-      }
-      if (!isPaused) {
-        if (el.statusDot) el.statusDot.className = dotClass;
-        if (el.statusText) el.statusText.textContent = nextConnectionState;
-        if (el.liveBadge) {
-          el.liveBadge.className = badgeClass;
-          el.liveBadge.textContent = badgeText;
-        }
-      }
+      const workerState = worker.state || (worker.running ? "live" : "offline");
+      const attempts = Number(worker.reconnect_attempts) || 0;
+      const effectiveState = (workerState === "live" && !detectorAvailable) ? "degraded" : workerState;
+      const wasRecovered =
+        workerState === "live" &&
+        (prevConnectionState === "reconnecting" || prevConnectionState === "offline" || prevConnectionState === "connection lost");
+
+      lastWorkerState = workerState;
+      lastWorkerError = (worker.last_error || "").trim();
+      lastDetectorError = (detector.error ? String(detector.error) : "").trim();
+      applyWorkerHealthUI(workerState, attempts, detectorAvailable);
+      renderDiagnostics();
+
       if (el.degradedBanner) {
         el.degradedBanner.classList.toggle("hidden", detectorAvailable);
       }
@@ -597,21 +689,31 @@
         const baseMsg = "Vehicle counting and violation logging are inactive because the object detector is unavailable.";
         el.degradedText.textContent = detector.error ? (baseMsg + " (" + detector.error + ")") : baseMsg;
       }
-      if (nextConnectionState !== prevConnectionState) {
-        if (nextConnectionState === "worker stopped") {
-          T.announce("Live telemetry stopped: worker stopped.", "assertive");
+
+      if (wasRecovered && el.liveFeed && !isPaused && feedMode === "snapshot") {
+        resetFeedRetry();
+        const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl + "?t=" + Date.now();
+      }
+      if (effectiveState !== prevConnectionState) {
+        if (effectiveState === "reconnecting") {
+          T.announce("Video source disconnected. Reconnecting.", "assertive");
+          sendBrowserNotification("Smart Traffic — Stream Reconnecting", "Video source disconnected. Reconnecting.");
+        } else if (effectiveState === "offline") {
+          T.announce("Live telemetry stopped: worker offline.", "assertive");
           sendBrowserNotification("Smart Traffic — Stream Stopped", "Live video worker stopped.");
-        } else if (nextConnectionState === "degraded (no detector)") {
+        } else if (effectiveState === "degraded") {
           T.announce(
             "Detector unavailable: running in degraded mode. Vehicle counting and violation logging are inactive.",
             "assertive"
           );
-        } else if (prevConnectionState === "degraded (no detector)") {
+        } else if (prevConnectionState === "degraded") {
           T.announce("Detector restored. Live vehicle detection resumed.", "polite");
-        } else if (prevConnectionState !== null) {
+        } else if (effectiveState === "live" && prevConnectionState !== null) {
           T.announce("Live traffic telemetry restored.", "polite");
         }
-        prevConnectionState = nextConnectionState;
+        prevConnectionState = effectiveState;
       }
       if (el.detector) el.detector.textContent = detector.name || "unavailable";
       if (el.source) el.source.textContent = worker.source || "—";
@@ -631,8 +733,8 @@
         if (el.statusDot) el.statusDot.className = "dot down";
         if (el.statusText) el.statusText.textContent = "connection lost";
         if (el.liveBadge) {
-          el.liveBadge.className = "badge";
           el.liveBadge.textContent = "OFFLINE";
+          el.liveBadge.className = "badge badge-offline";
         }
       }
       if (prevConnectionState !== "connection lost") {
@@ -1108,6 +1210,7 @@
       el.toggleLive.setAttribute("aria-pressed", isPaused ? "true" : "false");
     }
     if (isPaused) {
+      clearFeedRetryTimer();
       pollers.forEach(function (p) { p.pause(); });
       if (el.statusDot) el.statusDot.className = "dot paused";
       if (el.statusText) el.statusText.textContent = "paused";
@@ -1121,6 +1224,7 @@
         el.liveFeed.src = snapshotUrl + "?t=" + Date.now();
       }
     } else {
+      resetFeedRetry();
       if (el.liveBadge) {
         el.liveBadge.textContent = "LIVE";
         el.liveBadge.className = "badge badge-live";
@@ -1135,12 +1239,44 @@
   }
 
   if (el.liveFeed) {
+    el.liveFeed.addEventListener("load", function () {
+      if (!isPaused && feedMode === "stream") {
+        resetFeedRetry();
+      }
+    });
     el.liveFeed.addEventListener("error", function () {
       if (isPaused) {
         el.liveFeed.removeAttribute("src");
         el.liveFeed.alt = "Live traffic feed paused (no snapshot available)";
+        return;
       }
+      if (feedMode === "snapshot" && feedRetryTimer !== null) {
+        return;
+      }
+      const streamUrl = el.liveFeed.dataset.streamUrl || "/stream";
+      const snapshotUrl = el.liveFeed.dataset.snapshotUrl || "/snapshot.jpg";
+      feedRetryAttempts += 1;
+      const delayMs = Math.min(30000, 1000 * Math.pow(2, feedRetryAttempts - 1));
+      feedErrorMessage = "Stream unavailable; retrying in " + Math.round(delayMs / 1000) + "s (showing snapshot fallback)";
+      renderDiagnostics();
+      if (feedMode === "stream") {
+        feedMode = "snapshot";
+        el.liveFeed.alt = "Live traffic snapshot (stream reconnecting)";
+        el.liveFeed.src = snapshotUrl + "?t=" + Date.now();
+      }
+      clearFeedRetryTimer();
+      feedRetryTimer = setTimeout(function () {
+        feedRetryTimer = null;
+        if (isPaused || document.hidden || !el.liveFeed) return;
+        feedMode = "stream";
+        el.liveFeed.alt = "Live traffic feed";
+        el.liveFeed.src = streamUrl + "?t=" + Date.now();
+      }, delayMs);
     });
+  }
+
+  if (el.reconnectBtn) {
+    el.reconnectBtn.addEventListener("click", reconnectWorker);
   }
 
   if (el.toggleLive) {
@@ -1152,6 +1288,7 @@
   if (typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) {
+        clearFeedRetryTimer();
         pollers.forEach(function (p) { p.pause(); });
       } else if (!isPaused) {
         pollers.forEach(function (p) { p.resume(); });
