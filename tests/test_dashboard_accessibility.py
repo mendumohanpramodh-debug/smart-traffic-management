@@ -120,6 +120,7 @@ const elements = { "signal-grid": signalGrid };
 const sandbox = {
   window: { location: { pathname: "/", href: "/" } },
   document: {
+    hidden: false,
     body: { dataset: { role } },
     addEventListener() {},
     querySelector(sel) {
@@ -142,6 +143,7 @@ const sandbox = {
   setInterval() {
     return 0;
   },
+  clearInterval() {},
   setTimeout() {
     return 0;
   },
