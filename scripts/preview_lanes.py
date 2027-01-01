@@ -29,16 +29,16 @@ from core.config import (  # noqa: E402
     load_config,
     parse_stopline_config,
     project_path,
+    redact_source,
     stopline_y_to_pixels,
 )
+from core.video import open_video_capture  # noqa: E402
 
 
 def _open_source(source, at: float):
-    if isinstance(source, str) and source not in ("0", ""):
-        source = str(project_path(source))
-    cap = cv2.VideoCapture(source)
-    if not cap.isOpened():
-        raise SystemExit(f"could not open source: {source!r}")
+    cap = open_video_capture(source, resolution=None)
+    if cap is None:
+        raise SystemExit(f"could not open source: {redact_source(source)!r}")
     if at > 0:
         cap.set(cv2.CAP_PROP_POS_MSEC, at * 1000.0)
     ok, frame = cap.read()
