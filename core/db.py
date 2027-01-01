@@ -981,14 +981,46 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def recent_uploads(self, limit: int = 20) -> list[dict]:
+    def recent_uploads(self, limit: int = 20, username: str | None = None) -> list[dict]:
+        with self._connect() as conn:
+            if username is not None:
+                rows = conn.execute(
+                    "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                    "FROM uploads WHERE username = ? ORDER BY id DESC LIMIT ?",
+                    (username, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
+                    "FROM uploads ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_upload_by_output_name(self, name: str) -> dict | None:
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            return None
+        basename = Path(name).name
+        if not basename or basename != name:
+            return None
+        escaped = basename.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, ts, filename, original_name, frames, detections, violations, output_path, username "
-                "FROM uploads ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                "FROM uploads "
+                "WHERE output_path = ? OR output_path LIKE ? ESCAPE '\\' OR output_path LIKE ? ESCAPE '\\' "
+                "ORDER BY id DESC",
+                (basename, f"%/{escaped}", f"%\\{escaped}"),
             ).fetchall()
-        return [dict(r) for r in rows]
+        for row in rows:
+            stored_path = row["output_path"] or ""
+            if (
+                stored_path == basename
+                or stored_path.endswith(f"/{basename}")
+                or stored_path.endswith(f"\\{basename}")
+            ):
+                return dict(row)
+        return None
 
     def violation_count(self, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")

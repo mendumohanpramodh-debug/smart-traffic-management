@@ -1357,6 +1357,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                         output_path=str(output_path),
                         username=username,
                     )
+                    result.pop("output_path", None)
                     return result
             except Exception:
                 output_path.unlink(missing_ok=True)
@@ -1381,10 +1382,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if not raw_path:
             return None, None
         output_name = Path(str(raw_path)).name
-        if not output_name:
+        if not output_name or output_name in (".", ".."):
             return None, None
-        candidate = (output_dir_resolved / output_name).resolve()
-        if output_dir_resolved in candidate.parents and candidate.is_file():
+        candidate = output_dir_resolved / output_name
+        if candidate.is_symlink():
+            return output_name, None
+        resolved = candidate.resolve()
+        if resolved.parent == output_dir_resolved and resolved.is_file() and resolved.suffix.lower() == ".mp4":
             return output_name, "/output/" + quote(output_name)
         return output_name, None
 
@@ -1401,17 +1405,23 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 return jsonify({"error": "limit must be an integer"}), 400
             limit = max(1, min(limit, 100))
 
+        user = current_user()
+        is_admin = user["role"] == "admin"
         output_dir_resolved = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
         merged: list[dict] = []
         seen_outputs: set[str] = set()
 
         for job in jobs.list():
+            owner = (job.get("meta") or {}).get("username")
+            if not is_admin and (not owner or user["username"] != owner):
+                continue
             created = job.get("created") or 0
             job["created_at"] = datetime.fromtimestamp(created, tz=timezone.utc).isoformat(timespec="seconds")
             result = job.get("result")
             raw_output = None
             if isinstance(result, dict):
                 raw_output = result.get("output_path") or result.get("output_url")
+                result.pop("output_path", None)
             if not raw_output:
                 raw_output = (job.get("meta") or {}).get("output_name")
             output_name, output_url = _existing_output_url(output_dir_resolved, raw_output)
@@ -1421,7 +1431,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 result["output_url"] = output_url
             merged.append(job)
 
-        for row in system.db.recent_uploads(limit=limit):
+        for row in system.db.recent_uploads(limit=limit, username=None if is_admin else user["username"]):
             output_name, output_url = _existing_output_url(output_dir_resolved, row.get("output_path"))
             if output_name and output_name in seen_outputs:
                 continue
@@ -1473,16 +1483,45 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         job = jobs.get(job_id)
         if not job:
             return jsonify({"error": "job not found"}), 404
+        user = current_user()
+        owner = (job.get("meta") or {}).get("username")
+        if user["role"] != "admin" and (not owner or user["username"] != owner):
+            return jsonify({"error": "forbidden"}), 403
+        if isinstance(job.get("result"), dict) and "output_path" in job["result"]:
+            job["result"] = {k: v for k, v in job["result"].items() if k != "output_path"}
         return jsonify(job)
 
     @app.route("/output/<path:name>")
     @login_required("operator")
     def output_file(name: str):
-        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output"))
-        target = (output_dir / name).resolve()
-        if output_dir.resolve() not in target.parents or not target.exists():
+        if not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).name != name:
             abort(404)
-        return send_file(target, as_attachment=False)
+        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
+        candidate = output_dir / name
+        if candidate.is_symlink():
+            abort(404)
+        target = candidate.resolve()
+        if target.parent != output_dir or not target.is_file() or target.suffix.lower() != ".mp4":
+            abort(404)
+
+        record = system.db.get_upload_by_output_name(target.name)
+        owner = record.get("username") if record else None
+        if record is None:
+            expected_url = "/output/" + quote(target.name)
+            matched_job = None
+            for job in jobs.list():
+                result = job.get("result")
+                if isinstance(result, dict) and result.get("output_url") == expected_url:
+                    matched_job = job
+                    break
+            if matched_job is None:
+                abort(404)
+            owner = (matched_job.get("meta") or {}).get("username")
+
+        user = current_user()
+        if user["role"] != "admin" and (not owner or user["username"] != owner):
+            abort(403)
+        return send_file(target, mimetype="video/mp4", as_attachment=True, download_name=target.name)
 
     # ------------------------------------------------------------------
     @app.route("/api/purge", methods=["POST"])
