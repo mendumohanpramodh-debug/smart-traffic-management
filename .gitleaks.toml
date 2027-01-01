@@ -1,0 +1,55 @@
+title = "Smart Traffic Management Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "stm-traffic-api-key"
+description = "Smart Traffic Management TRAFFIC_API_KEY credential"
+regex = '''(?i)\bTRAFFIC_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9+/=_-]{16,})['"]?'''
+secretGroup = 1
+keywords = ["traffic_api_key"]
+tags = ["key", "api-key", "smart-traffic"]
+
+[[rules]]
+id = "stm-flask-secret-key"
+description = "Flask or Smart Traffic session SECRET_KEY credential"
+regex = '''(?i)\b(?:FLASK_|TRAFFIC_)?SECRET_KEY\s*[:=]\s*['"]?([A-Za-z0-9+/=_-]{16,})['"]?'''
+secretGroup = 1
+keywords = ["secret_key"]
+tags = ["secret", "flask", "session", "smart-traffic"]
+
+[[rules]]
+id = "stm-rtsp-credentials"
+description = "RTSP camera stream URL with embedded credentials"
+regex = '''(?i)\brtsps?://[^\s:/@'"]+:([^\s/@'"*]{3,})@[^\s/'"]+'''
+secretGroup = 1
+keywords = ["rtsp://", "rtsps://"]
+tags = ["rtsp", "camera", "credentials", "smart-traffic"]
+
+[[rules]]
+id = "stm-backup-encryption-key"
+description = "Smart Traffic Management BACKUP_ENCRYPTION_KEY credential"
+regex = '''(?i)\bBACKUP_ENCRYPTION_KEY\s*[:=]\s*['"]?([A-Za-z0-9+/=_-]{16,})['"]?'''
+secretGroup = 1
+keywords = ["backup_encryption_key"]
+tags = ["key", "encryption", "backup", "smart-traffic"]
+
+[[rules]]
+id = "stm-scoped-api-key"
+description = "Smart Traffic Management scoped API key (stm_ prefix)"
+regex = '''\b(stm_(?:[a-z0-9]+_)?[A-Za-z0-9_-]{20,})\b'''
+secretGroup = 1
+keywords = ["stm_"]
+tags = ["key", "scoped-api-key", "smart-traffic"]
+
+[allowlist]
+description = "Ignore synthetic test fixtures, example env files, and placeholder values"
+paths = [
+  '''^\.env\.example$''',
+  '''^tests/''',
+]
+regexes = [
+  '''(?i)(?:change[-_]?me|example|dummy|placeholder|replace[-_]?with[-_]?[a-z0-9_-]*)''',
+  '''(?i)^test[-_]?(?:secret|api)[-_]?key$''',
+]
