@@ -1,0 +1,21 @@
+{
+  "profile_name": "edge-low-memory",
+  "inference": {
+    "imgsz": 416,
+    "device": "cpu",
+    "half": false,
+    "max_det": 50,
+    "frame_skip": 2,
+    "target_fps": 10
+  },
+  "storage": {
+    "sqlite_journal_mode": "WAL",
+    "retention_days": 7,
+    "max_snapshot_mb": 256
+  },
+  "watchdog": {
+    "max_rss_mb": 512,
+    "max_open_fds": 256,
+    "thermal_throttle_c": 75.0
+  }
+}
