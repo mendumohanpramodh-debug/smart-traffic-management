@@ -583,14 +583,14 @@ def test_accessibility_attributes_on_templates(client, admin_client):
     assert 'id="recent-jobs-body"' in upload_html
 
 
-def test_job_progress_fields_and_deep_copy_isolation(admin_client, app):
+def test_job_progress_fields_and_deep_copy_isolation(admin_client, app, monkeypatch):
     jobs = app.extensions["traffic"]["jobs"]
     started = threading.Event()
     release = threading.Event()
     job_id = "progjob00001"
 
-    def run():
-        jobs.update_progress(job_id, 4, 10, 2)
+    def run_in_worker(active_job_id, _payload):
+        jobs.update_progress(active_job_id, 4, 10, 2)
         started.set()
         release.wait(timeout=5.0)
         return {
@@ -601,7 +601,8 @@ def test_job_progress_fields_and_deep_copy_isolation(admin_client, app):
             "output_url": "/output/annotated_prog.mp4",
         }
 
-    jobs.submit("highway.mp4", run, meta={"username": "admin"}, job_id=job_id)
+    monkeypatch.setattr(jobs, "_run_job_in_worker", run_in_worker)
+    jobs.submit("highway.mp4", {"input_path": "highway.mp4"}, meta={"username": "admin"}, job_id=job_id)
     assert started.wait(timeout=2.0)
 
     mid = admin_client.get(f"/api/jobs/{job_id}")

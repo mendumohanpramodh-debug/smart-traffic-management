@@ -394,7 +394,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         alert_dispatcher=alerts,
     )
     jobs = JobManager(
-        max_workers=int(uploads_cfg.get("max_workers", 1)),
+        config=config,
         max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
     )
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
@@ -1332,45 +1332,39 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
-        job_id = uuid.uuid4().hex[:12]
+        def finalize_upload(result: dict) -> dict:
+            result["output_url"] = "/output/" + quote(output_path.name)
+            result["original_name"] = safe
+            system.db.log_upload(
+                filename=stored,
+                original_name=safe,
+                frames=result.get("frames_total"),
+                detections=result.get("detections_total"),
+                violations=result.get("violations_total"),
+                output_path=str(output_path),
+                username=username,
+            )
+            return result
 
-        def on_progress(frames_done: int, frames_total: int | None, frames_processed: int) -> None:
-            jobs.update_progress(job_id, frames_done, frames_total, frames_processed)
+        def cleanup_on_error(_exc: Exception) -> None:
+            output_path.unlink(missing_ok=True)
 
-        def run():
-            try:
-                with app.app_context():
-                    result = system.process_video_file(
-                        str(input_path),
-                        str(output_path),
-                        max_frames=max_frames or None,
-                        progress_callback=on_progress,
-                    )
-                    result["output_url"] = "/output/" + quote(output_path.name)
-                    result["original_name"] = safe
-                    system.db.log_upload(
-                        filename=stored,
-                        original_name=safe,
-                        frames=result.get("frames_total"),
-                        detections=result.get("detections_total"),
-                        violations=result.get("violations_total"),
-                        output_path=str(output_path),
-                        username=username,
-                    )
-                    return result
-            except Exception:
-                output_path.unlink(missing_ok=True)
-                raise
-            finally:
-                input_path.unlink(missing_ok=True)
-                _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
+        def cleanup_after_job() -> None:
+            input_path.unlink(missing_ok=True)
+            _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
 
         try:
-            jobs.submit(
+            job_id = jobs.submit(
                 safe,
-                run,
+                {
+                    "input_path": str(input_path),
+                    "output_path": str(output_path),
+                    "max_frames": max_frames or None,
+                },
                 meta={"username": username, "filename": stored, "output_name": output_path.name},
-                job_id=job_id,
+                on_complete=finalize_upload,
+                on_error=cleanup_on_error,
+                on_finally=cleanup_after_job,
             )
         except JobQueueFullError:
             input_path.unlink(missing_ok=True)
