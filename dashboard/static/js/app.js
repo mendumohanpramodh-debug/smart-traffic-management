@@ -32,18 +32,22 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  function dateTime(iso) {
+  function dateTime(iso, options) {
     if (!iso) return "—";
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
-    return d.toLocaleString([], {
-      year: "numeric",
+    const fmt = {
       month: "short",
-      day: "2-digit",
+      day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-    });
+      hour12: false,
+    };
+    if (options && options.includeYear) {
+      fmt.year = "numeric";
+    }
+    return d.toLocaleString([], fmt);
   }
 
   const lastAnnounced = { polite: "", assertive: "" };

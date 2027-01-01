@@ -850,10 +850,10 @@ class Database:
         params: list[Any] = []
         if violation_type:
             clauses.append("UPPER(type) = UPPER(?)")
-            params.append(violation_type)
+            params.append(violation_type.strip())
         if lane_id:
-            clauses.append("lane_id = ?")
-            params.append(lane_id)
+            clauses.append("LOWER(lane_id) = LOWER(?)")
+            params.append(lane_id.strip())
         if status:
             clauses.append("status = ?")
             params.append(status)
@@ -870,21 +870,30 @@ class Database:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         select_sql = (
             "SELECT id, ts, camera_id, lane_id, type, vehicle_class, confidence, "
-            "snapshot, status, reviewed_by, reviewed_at, notes "
+            "snapshot, status, reviewed_by, reviewed_at, notes, COUNT(*) OVER() AS _total "
             f"FROM violations{where} ORDER BY id DESC"
         )
+        safe_offset = max(0, int(offset))
         select_params = list(params)
         if limit is not None:
             select_sql += " LIMIT ? OFFSET ?"
-            select_params.extend([int(limit), max(0, int(offset))])
+            select_params.extend([max(1, int(limit)), safe_offset])
 
         with self._connect() as conn:
-            total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
-            total = int(total_row[0]) if total_row else 0
-            if total == 0 or (limit is not None and max(0, int(offset)) >= total):
-                return [], total
             rows = conn.execute(select_sql, select_params).fetchall()
-        return [dict(r) for r in rows], total
+            if rows:
+                total = int(rows[0]["_total"])
+            elif limit is not None and safe_offset > 0:
+                total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
+                total = int(total_row[0]) if total_row else 0
+            else:
+                total = 0
+        result = []
+        for r in rows:
+            item = dict(r)
+            item.pop("_total", None)
+            result.append(item)
+        return result, total
 
     def review_violation(
         self,
@@ -963,7 +972,6 @@ class Database:
                     [status, reviewed_by, now, cleaned_notes, *matched_ids],
                 )
         return matched_ids
-
     def recent_signals(self, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(

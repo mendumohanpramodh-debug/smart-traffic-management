@@ -129,8 +129,10 @@ def _parse_iso_bound(raw: str, *, end_of_day: bool = False) -> str:
 
 
 def _parse_violation_filters(args, *, include_pagination: bool = True) -> tuple[dict, str | None]:
-    violation_type = (args.get("type") or "").strip() or None
-    lane_id = (args.get("lane") or "").strip() or None
+    raw_type = (args.get("type") or "").strip()
+    violation_type = None if not raw_type or raw_type.lower() == "all" else raw_type
+    raw_lane = (args.get("lane") or "").strip()
+    lane_id = None if not raw_lane or raw_lane.lower() == "all" else raw_lane
     status = (args.get("status") or "").strip().lower() or None
     if status is not None and status not in VALID_VIOLATION_STATUSES:
         return {}, f"invalid status {status!r}; expected one of {', '.join(VALID_VIOLATION_STATUSES)}"
@@ -197,9 +199,10 @@ def _parse_violation_filters(args, *, include_pagination: bool = True) -> tuple[
     return parsed, None
 
 
-def _decorate_violation(row: dict) -> dict:
-    item = dict(row)
-    item["snapshot_url"] = f"/api/violations/{item['id']}/snapshot" if item.get("snapshot") else None
+def _decorate_violation(system, row: dict) -> dict:
+    item = {k: v for k, v in row.items() if k != "snapshot"}
+    target = _resolve_violation_snapshot(system, row.get("snapshot"))
+    item["snapshot_url"] = f"/api/violations/{item['id']}/snapshot" if target is not None else None
     return item
 
 
@@ -708,12 +711,25 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             }
         )
 
+    def _sanitize_current_violations(violations: dict) -> dict:
+        if not isinstance(violations, dict):
+            return {}
+        sanitized = dict(violations)
+        for key in ("red_light_violations", "footpath_violations", "helmet_violations"):
+            entries = sanitized.get(key)
+            if isinstance(entries, list):
+                sanitized[key] = [
+                    {k: v for k, v in entry.items() if k != "snapshot"} if isinstance(entry, dict) else entry
+                    for entry in entries
+                ]
+        return sanitized
+
     @app.route("/api/violations")
     @api_auth
     def api_violations():
         has_query_params = any((request.args.get(k) or "").strip() != "" for k in _VIOLATION_FILTER_KEYS)
         if _is_compact() and not has_query_params:
-            recent = [_decorate_violation(r) for r in system.db.recent_violations(25)]
+            recent = [_decorate_violation(system, r) for r in system.db.recent_violations(25)]
             return jsonify({"recent": recent})
 
         filters, error = _parse_violation_filters(request.args, include_pagination=True)
@@ -721,7 +737,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": error}), 400
 
         rows, total = system.db.query_violations(**filters)
-        recent = [_decorate_violation(r) for r in rows]
+        recent = [_decorate_violation(system, r) for r in rows]
         if _is_compact():
             return jsonify(
                 {
@@ -741,7 +757,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "footpath": len(violations.get("footpath_violations", [])),
                 "emergency": 1 if emergencies.get("emergency_vehicles") else 0,
                 "emergency_status": emergencies.get("_status", "active"),
-                "current": violations,
+                "current": _sanitize_current_violations(violations),
                 "recent": recent,
                 "total": total,
                 "limit": filters["limit"],
@@ -791,7 +807,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if notes and notes.strip():
             detail += f" notes={notes.strip()[:120]}"
         system.db.audit(user["username"], user["role"], "violation_review", detail, client_ip())
-        return jsonify({"status": "ok", "violation": _decorate_violation(updated)})
+        return jsonify({"status": "ok", "violation": _decorate_violation(system, updated)})
 
     @app.route("/api/violations/bulk-review", methods=["POST"])
     @login_required("operator")
@@ -928,14 +944,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "to": filters.get("date_to"),
                 "min_confidence": filters.get("min_confidence"),
             },
-            "violations": [_decorate_violation(r) for r in rows],
+            "violations": [_decorate_violation(system, r) for r in rows],
         }
         return Response(
             json.dumps(payload, indent=2),
             mimetype="application/json; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="violations_{stamp}.json"'},
         )
-
     @app.route("/api/signals")
     @api_auth
     def api_signals():

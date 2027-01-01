@@ -62,6 +62,47 @@ def test_violation_signal_metrics_audit_and_uploads(tmp_path):
     assert summary["average_lane_counts"]["north"] == 4.0
 
 
+def test_get_violation_and_query_violations_filtering_and_pagination(tmp_path):
+    db = Database(tmp_path / "traffic.db")
+    for idx in range(30):
+        vtype = "RED_LIGHT" if idx % 3 != 0 else "FOOTPATH"
+        lane = ("north", "south", "east", "west")[idx % 4]
+        db.log_violation(
+            vtype,
+            lane_id=lane,
+            vehicle_class="car" if vtype == "RED_LIGHT" else "motorcycle",
+            confidence=0.85,
+            snapshot=f"/tmp/snap_{idx}.jpg",
+        )
+
+    fetched = db.get_violation(1)
+    assert fetched is not None
+    assert fetched["id"] == 1
+    assert fetched["snapshot"] == "/tmp/snap_0.jpg"
+    assert db.get_violation(9999) is None
+
+    page1, total = db.query_violations(limit=25, offset=0)
+    assert total == 30
+    assert len(page1) == 25
+    assert page1[0]["id"] == 30
+
+    page2, total2 = db.query_violations(limit=25, offset=25)
+    assert total2 == 30
+    assert len(page2) == 5
+    assert page2[-1]["id"] == 1
+
+    footpath_rows, footpath_total = db.query_violations(violation_type="FOOTPATH", limit=25, offset=0)
+    assert footpath_total == 10
+    assert all(r["type"] == "FOOTPATH" for r in footpath_rows)
+
+    filtered_rows, filtered_total = db.query_violations(
+        violation_type="FOOTPATH", lane_id="NORTH", limit=10, offset=0
+    )
+    assert filtered_total == len(filtered_rows)
+    assert filtered_total > 0
+    assert all(r["type"] == "FOOTPATH" and r["lane_id"] == "north" for r in filtered_rows)
+
+
 def test_users_and_deactivation(tmp_path):
     db = Database(tmp_path / "traffic.db")
     db.create_user("alice", "hash", "viewer")

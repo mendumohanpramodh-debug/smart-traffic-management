@@ -115,7 +115,7 @@
         <select id="filter-lane">
           <option value="">All lanes</option>
           {% for lane in lanes %}
-          <option value="{{ lane }}">{{ lane }}</option>
+          <option value="{{ lane }}">{{ lane|capitalize }}</option>
           {% endfor %}
         </select>
       </label>
@@ -168,9 +168,9 @@
             <th scope="col">Lane</th>
             <th scope="col">Type</th>
             <th scope="col">Vehicle</th>
-            <th scope="col">Confidence</th>
+            <th scope="col" class="col-num">Confidence</th>
             <th scope="col">Status</th>
-            <th scope="col">Action</th>
+            <th scope="col" class="col-action">Action</th>
           </tr>
         </thead>
         <tbody id="violations-body"><tr><td colspan="{% if user and user.role in ('operator', 'admin') %}9{% else %}8{% endif %}" class="muted">No violations recorded yet.</td></tr></tbody>
@@ -322,6 +322,10 @@
       </div>
     </div>
     {% endif %}
+    <footer class="review-drawer-foot">
+      <button id="review-prev" class="btn btn-ghost" type="button" disabled>Previous</button>
+      <button id="review-next" class="btn btn-primary" type="button" disabled>Next</button>
+    </footer>
   </div>
 </div>
 {% endblock %}
