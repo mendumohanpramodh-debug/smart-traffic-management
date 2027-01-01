@@ -1,0 +1,24 @@
+{% set _status = connection_status | default('online') %}
+{% set _message = connection_message | default('Live updates connected') %}
+<div
+  id="connection-banner"
+  class="connection-banner connection-banner--{{ _status }}"
+  role="status"
+  aria-live="polite"
+  aria-atomic="true"
+  data-connection-banner
+  data-connection-status="{{ _status }}"
+>
+  <span class="connection-banner__dot" aria-hidden="true"></span>
+  <span class="connection-banner__message" data-connection-message>{{ _message }}</span>
+  <span class="connection-banner__detail" data-connection-detail></span>
+</div>
+<div
+  id="toast-container"
+  class="toast-container"
+  role="region"
+  aria-label="Notifications"
+  aria-live="polite"
+  aria-relevant="additions text"
+  data-toast-container
+></div>
