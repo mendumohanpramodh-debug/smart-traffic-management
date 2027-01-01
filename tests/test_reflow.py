@@ -153,6 +153,54 @@ def test_dashboard_reflow_at_320px(app):
                     assert row["trackWidth"] > 0, f"Density bar track collapsed: {row}"
                     assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1, f"Density row overflowed: {row}"
 
+                # Verify sequential keyboard Tab reaches both .table-wrap regions and ArrowRight scrolls them
+                reached_wraps: dict[str, dict[str, int | str | None]] = {}
+                target_selectors = [".panel-violations .table-wrap", ".panel-audit .table-wrap"]
+                for _ in range(80):
+                    page.keyboard.press("Tab")
+                    active_match = page.evaluate(
+                        """(selectors) => {
+                            const el = document.activeElement;
+                            if (!el) return null;
+                            for (const sel of selectors) {
+                                if (el.matches(sel)) {
+                                    return {
+                                        sel,
+                                        role: el.getAttribute('role'),
+                                        tabindex: el.getAttribute('tabindex'),
+                                        labelledBy: el.getAttribute('aria-labelledby'),
+                                        scrollLeftBefore: el.scrollLeft,
+                                    };
+                                }
+                            }
+                            return null;
+                        }""",
+                        target_selectors,
+                    )
+                    if active_match and active_match["sel"] not in reached_wraps:
+                        page.keyboard.press("ArrowRight")
+                        try:
+                            page.wait_for_function(
+                                "() => document.activeElement && document.activeElement.scrollLeft > 0",
+                                timeout=2000,
+                            )
+                        except sync_api.TimeoutError:
+                            pass
+                        scroll_after = page.evaluate("() => document.activeElement.scrollLeft")
+                        active_match["scrollLeftAfter"] = scroll_after
+                        reached_wraps[active_match["sel"]] = active_match
+                        if len(reached_wraps) == len(target_selectors):
+                            break
+
+                for sel in target_selectors:
+                    assert sel in reached_wraps, f"Keyboard Tab did not reach {sel}; reached={list(reached_wraps)}"
+                    info = reached_wraps[sel]
+                    assert info["role"] == "region", f"Unexpected role for {sel}: {info}"
+                    assert info["tabindex"] == "0", f"Unexpected tabindex for {sel}: {info}"
+                    assert info["scrollLeftAfter"] > info["scrollLeftBefore"], (
+                        f"Expected ArrowRight to horizontally scroll {sel}: {info}"
+                    )
+
                 # 2b. / with password dialog open at 320x800
                 page.click("#password-dialog-trigger")
                 home_dialog = page.evaluate(
