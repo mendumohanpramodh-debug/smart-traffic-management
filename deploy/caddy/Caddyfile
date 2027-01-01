@@ -1,0 +1,46 @@
+# Zero-config automatic-HTTPS reverse proxy for Smart Traffic Management.
+# Set TRAFFIC_DOMAIN to your public FQDN (e.g. traffic.example.com) to obtain
+# automatic Let's Encrypt TLS certificates. Defaults to localhost (internal TLS).
+
+{$TRAFFIC_DOMAIN:localhost} {
+	# Structured JSON access logging to stdout for container log aggregation
+	log {
+		output stdout
+		format json
+	}
+
+	# Match the 200 MB video upload cap plus multipart framing overhead
+	request_body {
+		max_size 210MB
+	}
+
+	# Strict transport and browser security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Unbuffered MJPEG live camera stream (no response buffering or compression)
+	handle /stream {
+		reverse_proxy app:5000 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Dashboard, REST API, video uploads, and operational health endpoints
+	handle {
+		encode zstd gzip
+		reverse_proxy app:5000 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			health_uri /healthz
+			health_interval 30s
+			health_timeout 5s
+		}
+	}
+}
