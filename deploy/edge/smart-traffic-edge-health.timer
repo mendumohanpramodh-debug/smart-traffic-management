@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic Edge Health and Disk-Guard Check Timer for Smart Traffic Management
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+RandomizedDelaySec=15s
+AccuracySec=30s
+Unit=smart-traffic-edge-health.service
+
+[Install]
+WantedBy=timers.target
