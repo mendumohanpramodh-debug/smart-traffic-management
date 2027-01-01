@@ -72,6 +72,7 @@ def app(config_file, monkeypatch):
     application.config.update(TESTING=True)
     yield application
     application.extensions["traffic"]["worker"].stop()
+    application.extensions["traffic"]["jobs"].shutdown(wait=True)
 
 
 @pytest.fixture

@@ -10,7 +10,7 @@ admin    everything, including user management and audit export
 from __future__ import annotations
 
 import hmac
-import os
+import ipaddress
 import secrets
 import threading
 import time
@@ -95,59 +95,107 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
-    def __init__(self, *, sweep_interval: float = 60.0, max_entries: int = 10_000) -> None:
+    def __init__(
+        self,
+        max_keys: int | None = None,
+        sweep_interval: float = 60.0,
+        *,
+        max_entries: int | None = None,
+    ) -> None:
+        if max_keys is not None and max_entries is not None and max_keys != max_entries:
+            raise ValueError("Specify either max_keys or max_entries, not both")
+        raw_cap = (
+            max_keys
+            if max_keys is not None
+            else (max_entries if max_entries is not None else 10_000)
+        )
+        if raw_cap <= 0:
+            raise ValueError("max_keys must be positive")
+        self._max_keys = int(raw_cap)
+        self._max_entries = self._max_keys
+        self._sweep_interval = max(0.0, float(sweep_interval))
+        self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = {}
         self._expires: dict[str, float] = {}
-        self._lock = threading.Lock()
-        self._sweep_interval = float(sweep_interval)
-        self._max_entries = max(1, int(max_entries))
         self._last_sweep: float | None = None
 
-    def _sweep_expired_locked(self, now: float) -> None:
+    def _sweep_locked(self, now: float) -> None:
         expired = [k for k, expires_at in self._expires.items() if expires_at <= now]
         for k in expired:
             self._hits.pop(k, None)
             self._expires.pop(k, None)
+        self._last_sweep = now
+
+    def _maybe_sweep_locked(self, now: float) -> None:
+        if self._last_sweep is None:
+            self._last_sweep = now
+        elif now - self._last_sweep >= self._sweep_interval:
+            self._sweep_locked(now)
+
+    def sweep(self) -> None:
+        with self._lock:
+            self._sweep_locked(time.monotonic())
+
+    def _prune_bucket_locked(self, key: str, now: float, window_seconds: int) -> deque[float] | None:
+        bucket = self._hits.get(key)
+        if bucket is None:
+            return None
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._hits.pop(key, None)
+            self._expires.pop(key, None)
+            return None
+        return bucket
+
+    def _ensure_bucket_locked(self, key: str, now: float, bucket: deque[float] | None) -> deque[float]:
+        if bucket is None:
+            if len(self._hits) >= self._max_keys:
+                self._sweep_locked(now)
+            while len(self._hits) >= self._max_keys and self._hits:
+                oldest_key = next(iter(self._hits))
+                self._hits.pop(oldest_key, None)
+                self._expires.pop(oldest_key, None)
+            bucket = deque()
+            self._hits[key] = bucket
+        else:
+            # Refresh insertion order so eviction removes the least-recently active key.
+            self._hits[key] = self._hits.pop(key)
+        return bucket
+
+    def is_allowed(self, key: str, limit: int, window_seconds: int) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            if limit <= 0:
+                return False
+            count = len(bucket) if bucket is not None else 0
+            return count < limit
+
+    def record(self, key: str, window_seconds: int) -> int:
+        with self._lock:
+            now = time.monotonic()
+            self._maybe_sweep_locked(now)
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            bucket = self._ensure_bucket_locked(key, now, bucket)
+            bucket.append(now)
+            self._expires[key] = now + window_seconds
+            return len(bucket)
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
-        now = time.monotonic()
         with self._lock:
-            if self._last_sweep is None:
-                self._last_sweep = now
-            elif now - self._last_sweep >= self._sweep_interval:
-                self._sweep_expired_locked(now)
-                self._last_sweep = now
+            now = time.monotonic()
+            self._maybe_sweep_locked(now)
 
-            bucket = self._hits.get(key)
-            if bucket is not None:
-                cutoff = now - window_seconds
-                while bucket and bucket[0] <= cutoff:
-                    bucket.popleft()
-                if not bucket:
-                    del self._hits[key]
-                    self._expires.pop(key, None)
-                    bucket = None
+            bucket = self._prune_bucket_locked(key, now, window_seconds)
+            if limit <= 0:
+                return False
 
             if bucket is not None and len(bucket) >= limit:
                 return False
 
-            if limit <= 0:
-                return False
-
-            if bucket is None:
-                if len(self._hits) >= self._max_entries:
-                    self._sweep_expired_locked(now)
-                    self._last_sweep = now
-                    while len(self._hits) >= self._max_entries and self._hits:
-                        oldest_key = next(iter(self._hits))
-                        del self._hits[oldest_key]
-                        self._expires.pop(oldest_key, None)
-                bucket = deque()
-                self._hits[key] = bucket
-            else:
-                del self._hits[key]
-                self._hits[key] = bucket
-
+            bucket = self._ensure_bucket_locked(key, now, bucket)
             bucket.append(now)
             self._expires[key] = now + window_seconds
             return True
@@ -159,12 +207,13 @@ class RateLimiter:
 
 
 def client_ip() -> str:
-    # Do not trust X-Forwarded-For unless a reverse proxy is explicitly trusted.
-    if os.environ.get("TRAFFIC_TRUST_PROXY") == "1":
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.remote_addr or "unknown"
+    addr = (request.remote_addr or "").strip()
+    if not addr:
+        return "unknown"
+    try:
+        return str(ipaddress.ip_address(addr))
+    except ValueError:
+        return "unknown"
 
 
 def csrf_serializer() -> URLSafeTimedSerializer:

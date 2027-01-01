@@ -28,6 +28,7 @@ class JobManager:
             max_workers=self.max_workers,
             thread_name_prefix="upload-worker",
         )
+        self._shutdown = False
 
     def _in_flight_locked(self) -> int:
         return sum(1 for job in self._jobs.values() if job["status"] not in TERMINAL)
@@ -67,6 +68,8 @@ class JobManager:
             "meta": copy.deepcopy(meta) if meta else {},
         }
         with self._lock:
+            if self._shutdown:
+                raise RuntimeError("JobManager has been shut down")
             if self._in_flight_locked() >= self.max_in_flight:
                 raise JobQueueFullError(
                     f"upload queue full ({self.max_in_flight} active/queued jobs max)"
@@ -130,8 +133,12 @@ class JobManager:
                 "percent": percent,
             }
 
-    def shutdown(self, wait: bool = False) -> None:
-        self._executor.shutdown(wait=wait)
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._lock:
+            if self._shutdown:
+                return
+            self._shutdown = True
+        self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
 
     def _prune(self) -> None:
         if len(self._jobs) <= self.max_jobs:
