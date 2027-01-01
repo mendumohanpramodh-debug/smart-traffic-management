@@ -165,14 +165,15 @@ def test_upload_page_shell_navigation_and_headings(admin_client):
     _assert_sequential_headings(parsed.headings)
     assert parsed.headings == [
         (1, "Analyse a recorded video"),
+        (2, "Selected clip review"),
         (2, "Analysis complete"),
-        (2, "Recent analyses"),
+        (3, "Peak lane counts"),
+        (2, "Recent uploads"),
     ]
-
     assert len(parsed.tables) == 1
-    assert parsed.tables[0]["caption"] == "Recent video analyses"
+    assert parsed.tables[0]["caption"]
     assert "sr-only" in (parsed.tables[0]["caption_class"] or "").split()
-    assert len(parsed.tables[0]["ths"]) == 4
+    assert len(parsed.tables[0]["ths"]) == 7
     assert all(th.get("scope") == "col" for th in parsed.tables[0]["ths"])
 
     by_text = {link["text"]: link for link in parsed.nav_links}

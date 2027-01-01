@@ -102,6 +102,21 @@ _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _VIOLATION_FILTER_KEYS = ("type", "lane", "status", "from", "to", "min_confidence", "limit", "offset")
 
 
+def _sanitize_csv_cell(value: object) -> str:
+    """Neutralize spreadsheet formula injection in exported CSV cells."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    text = str(value)
+    if text and (
+        text[0] in _CSV_FORMULA_PREFIXES
+        or text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@"))
+    ):
+        return "'" + text
+    return text
+
+
 def _neutralize_csv_cell(value) -> str:
     if value is None:
         return ""
@@ -396,6 +411,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     jobs = JobManager(
         max_workers=int(uploads_cfg.get("max_workers", 1)),
         max_queue_size=int(uploads_cfg.get("max_queue_size", 4)),
+        db=system.db,
     )
     bootstrap_user = os.environ.get("TRAFFIC_ADMIN_USER", "admin")
     bootstrap_password = os.environ.get("TRAFFIC_ADMIN_PASSWORD", "")
@@ -1332,23 +1348,26 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
-        job_id = uuid.uuid4().hex[:12]
+        def cleanup_input() -> None:
+            input_path.unlink(missing_ok=True)
+            output_path.unlink(missing_ok=True)
 
-        def on_progress(frames_done: int, frames_total: int | None, frames_processed: int) -> None:
-            jobs.update_progress(job_id, frames_done, frames_total, frames_processed)
-
-        def run():
+        def run(progress_cb, cancel_event):
             try:
                 with app.app_context():
                     result = system.process_video_file(
                         str(input_path),
                         str(output_path),
                         max_frames=max_frames or None,
-                        progress_callback=on_progress,
+                        progress_callback=progress_cb,
+                        cancel_event=cancel_event,
                     )
+                    if result.get("cancelled") or cancel_event.is_set():
+                        output_path.unlink(missing_ok=True)
+                        return {"cancelled": True}
                     result["output_url"] = "/output/" + quote(output_path.name)
                     result["original_name"] = safe
-                    system.db.log_upload(
+                    upload_id = system.db.log_upload(
                         filename=stored,
                         original_name=safe,
                         frames=result.get("frames_total"),
@@ -1356,26 +1375,47 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                         violations=result.get("violations_total"),
                         output_path=str(output_path),
                         username=username,
+                        peak_lane_counts=result.get("peak_lane_counts") or {},
                     )
+                    result["upload_id"] = upload_id
+                    result["report_url"] = f"/api/uploads/{upload_id}/report.csv"
                     return result
             except Exception:
                 output_path.unlink(missing_ok=True)
                 raise
             finally:
                 input_path.unlink(missing_ok=True)
-                _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
+                keep_set = {output_path.resolve()} if output_path.exists() else set()
+                _cleanup_output_dir(output_dir, uploads_cfg, keep=keep_set)
 
         try:
-            jobs.submit(
+            job_id = jobs.submit(
                 safe,
                 run,
-                meta={"username": username, "filename": stored, "output_name": output_path.name},
-                job_id=job_id,
+                meta={
+                    "username": username,
+                    "original_name": safe,
+                    "filename": stored,
+                    "output_name": output_path.name,
+                },
+                frames_total=max(0, frame_count),
+                username=username,
+                on_cancel=cleanup_input,
             )
         except JobQueueFullError:
             input_path.unlink(missing_ok=True)
             return jsonify({"error": "upload processing queue is full; try again later"}), 503
         return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
+
+    def _parse_limit(default: int = 50, maximum: int = 100) -> tuple[int | None, tuple | None]:
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            return default, None
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return None, (jsonify({"error": "limit must be an integer"}), 400)
+        return max(1, min(limit, maximum)), None
 
     def _existing_output_url(output_dir_resolved: Path, raw_path: str | None) -> tuple[str | None, str | None]:
         if not raw_path:
@@ -1391,23 +1431,20 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/jobs")
     @login_required("operator")
     def api_jobs():
-        raw_limit = request.args.get("limit")
-        if raw_limit is None or raw_limit == "":
-            limit = 20
-        else:
-            try:
-                limit = int(raw_limit)
-            except (TypeError, ValueError):
-                return jsonify({"error": "limit must be an integer"}), 400
-            limit = max(1, min(limit, 100))
+        limit, err = _parse_limit(default=50, maximum=100)
+        if err is not None:
+            return err
 
         output_dir_resolved = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
         merged: list[dict] = []
         seen_outputs: set[str] = set()
+        seen_upload_ids: set[int] = set()
 
-        for job in jobs.list():
+        for job in jobs.list(limit=limit):
             created = job.get("created") or 0
             job["created_at"] = datetime.fromtimestamp(created, tz=timezone.utc).isoformat(timespec="seconds")
+            if job.get("upload_id") is not None:
+                seen_upload_ids.add(int(job["upload_id"]))
             result = job.get("result")
             raw_output = None
             if isinstance(result, dict):
@@ -1422,6 +1459,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             merged.append(job)
 
         for row in system.db.recent_uploads(limit=limit):
+            if row["id"] in seen_upload_ids:
+                continue
             output_name, output_url = _existing_output_url(output_dir_resolved, row.get("output_path"))
             if output_name and output_name in seen_outputs:
                 continue
@@ -1439,12 +1478,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             merged.append(
                 {
                     "id": f"upload-{row['id']}",
+                    "upload_id": row["id"],
                     "name": display_name,
                     "status": "done",
                     "created": created_ts,
                     "created_at": ts,
                     "started": None,
                     "finished": created_ts,
+                    "frames_processed": frames or 0,
+                    "frames_total": frames or 0,
                     "progress": {
                         "frames_done": frames or 0,
                         "frames_total": frames,
@@ -1456,10 +1498,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                         "frames_processed": None,
                         "detections_total": row.get("detections") or 0,
                         "violations_total": row.get("violations") or 0,
+                        "peak_lane_counts": row.get("peak_lane_counts") or {},
                         "output_url": output_url,
+                        "report_url": f"/api/uploads/{row['id']}/report.csv",
                         "original_name": display_name,
                     },
                     "error": None,
+                    "username": row.get("username"),
                     "meta": {"username": row.get("username"), "persisted": True},
                 }
             )
@@ -1475,6 +1520,94 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "job not found"}), 404
         return jsonify(job)
 
+    @app.route("/api/jobs/<job_id>/cancel", methods=["POST"])
+    @login_required("operator")
+    @require_csrf
+    def api_job_cancel(job_id: str):
+        job = jobs.cancel(job_id)
+        if not job:
+            return jsonify({"error": "job not found"}), 404
+        user = current_user()
+        system.db.audit(
+            user["username"],
+            user["role"],
+            "job_cancel",
+            f"{job_id}:{job.get('status', '')}",
+            client_ip(),
+        )
+        return jsonify(job)
+
+    @app.route("/api/uploads")
+    @login_required("operator")
+    def api_uploads():
+        limit, err = _parse_limit(default=50, maximum=100)
+        if err is not None:
+            return err
+        output_dir = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
+        items = []
+        for row in system.db.recent_uploads(limit=limit):
+            out_path_str = row.get("output_path") or ""
+            out_url = None
+            out_available = False
+            if out_path_str:
+                out_path = Path(out_path_str)
+                try:
+                    resolved = out_path.resolve()
+                    if output_dir in resolved.parents and resolved.exists():
+                        out_available = True
+                except OSError:
+                    out_available = False
+                out_url = "/output/" + quote(out_path.name)
+            row["output_url"] = out_url
+            row["output_available"] = out_available
+            row["report_url"] = f"/api/uploads/{row['id']}/report.csv"
+            items.append(row)
+        return jsonify({"uploads": items})
+
+    @app.route("/api/uploads/<int:upload_id>/report.csv")
+    @login_required("operator")
+    def api_upload_report_csv(upload_id: int):
+        upload_row = system.db.get_upload(upload_id)
+        if not upload_row:
+            return jsonify({"error": "upload not found"}), 404
+        peak_counts = upload_row.get("peak_lane_counts") or {}
+        lanes = sorted(peak_counts.keys())
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        header = [
+            "id",
+            "timestamp",
+            "original_name",
+            "filename",
+            "username",
+            "frames",
+            "detections",
+            "violations",
+            *[f"peak_{lane}" for lane in lanes],
+        ]
+        writer.writerow([_sanitize_csv_cell(col) for col in header])
+        row_values = [
+            upload_row.get("id"),
+            upload_row.get("ts"),
+            upload_row.get("original_name") or "",
+            upload_row.get("filename") or "",
+            upload_row.get("username") or "",
+            upload_row.get("frames") if upload_row.get("frames") is not None else 0,
+            upload_row.get("detections") if upload_row.get("detections") is not None else 0,
+            upload_row.get("violations") if upload_row.get("violations") is not None else 0,
+            *[peak_counts.get(lane, 0) for lane in lanes],
+        ]
+        writer.writerow([_sanitize_csv_cell(val) for val in row_values])
+        filename = f"upload_{upload_id}_report.csv"
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
     @app.route("/output/<path:name>")
     @login_required("operator")
     def output_file(name: str):
@@ -1482,7 +1615,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         target = (output_dir / name).resolve()
         if output_dir.resolve() not in target.parents or not target.exists():
             abort(404)
-        return send_file(target, as_attachment=False)
+        mimetype = "video/mp4" if target.suffix.lower() == ".mp4" else None
+        return send_file(target, as_attachment=False, conditional=True, mimetype=mimetype)
 
     # ------------------------------------------------------------------
     @app.route("/api/purge", methods=["POST"])

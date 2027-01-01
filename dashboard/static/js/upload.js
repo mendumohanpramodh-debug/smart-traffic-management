@@ -1,26 +1,71 @@
-/* Video upload, real frame progress polling, and recent job history. */
+/* Video upload, persistent job tracking, cancellation, inline playback, and history. */
 (function () {
   const T = window.Traffic;
   const form = document.getElementById("upload-form");
   if (!form) return;
+
   const input = document.getElementById("video-input");
   const dropzone = document.getElementById("dropzone");
+  const dropzoneBar = dropzone ? dropzone.closest(".dropzone-bar") : null;
   const fileName = document.getElementById("file-name");
   const button = document.getElementById("upload-button");
+  const activeJobBar = document.getElementById("active-job-bar");
+  const statusDot = document.getElementById("job-status-dot");
   const status = document.getElementById("upload-status");
+  const progressPct = document.getElementById("progress-pct");
+  const cancelBtn = document.getElementById("cancel-job-btn");
   const progressWrap = document.getElementById("progress-wrap");
   const progressBar = document.getElementById("progress-bar");
   const errorBox = document.getElementById("upload-error");
+
+  const analysisEmpty = document.getElementById("analysis-empty");
   const resultPanel = document.getElementById("result-panel");
-  const resultName = document.getElementById("result-name");
+  const resHeading = document.getElementById("res-heading");
+  const resClipName = document.getElementById("res-clip-name");
+  const resFrames = document.getElementById("res-frames");
+  const resProcessed = document.getElementById("res-processed");
+  const resDetections = document.getElementById("res-detections");
+  const resViolations = document.getElementById("res-violations");
+  const peakBars = document.getElementById("peak-lane-bars");
+  const resultCsvLink = document.getElementById("result-csv-link");
   const resultLink = document.getElementById("result-link");
   const resultUnavailable = document.getElementById("result-unavailable");
-  const recentJobsBody = document.getElementById("recent-jobs-body");
-  const recentJobsCount = document.getElementById("recent-jobs-count");
 
-  let activeTimer = null;
+  const resultVideo = document.getElementById("result-video");
+  const videoPlaceholder = document.getElementById("video-placeholder");
+  const reviewBadge = document.getElementById("review-badge");
+  const reviewMeta = document.getElementById("review-meta");
+  const codecWarning = document.getElementById("codec-warning");
+
+  const uploadsCount = document.getElementById("uploads-count");
+  const uploadsTbody = document.getElementById("uploads-tbody") || document.getElementById("recent-jobs-body");
+
+  const MAX_POLL_RETRIES = 5;
+  const BASE_POLL_MS = 1000;
+  const MAX_POLL_MS = 16000;
+
   let activeJobId = null;
-  let jobsById = Object.create(null);
+  let pollTimer = null;
+  let pollFailureCount = 0;
+  let selectedUploadId = null;
+  let cachedJobs = [];
+  let cachedUploads = [];
+
+  function fmtNum(val) {
+    const n = Number(val || 0);
+    return Number.isFinite(n) ? n.toLocaleString() : "0";
+  }
+
+  function fmtDateTime(val) {
+    if (!val) return "—";
+    const d = typeof val === "number" ? new Date(val * 1000) : new Date(val);
+    if (isNaN(d.getTime())) return String(val);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const timePart = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (sameDay) return "Today, " + timePart;
+    return d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + timePart;
+  }
 
   function showError(message) {
     errorBox.textContent = message;
@@ -33,260 +78,314 @@
     errorBox.textContent = "";
   }
 
-  function stopPolling() {
-    if (activeTimer !== null) {
-      clearTimeout(activeTimer);
-      activeTimer = null;
-    }
-    activeJobId = null;
+  function setFile(file) {
+    if (!file) return;
+    fileName.textContent = "Selected: " + file.name + " · " + (file.size / (1024 * 1024)).toFixed(1) + " MB";
   }
 
-  function hideResult() {
-    resultPanel.classList.add("hidden");
-    if (resultName) {
-      resultName.textContent = "";
-      resultName.classList.add("hidden");
+  function setProgressUI(label, pct, showCancel, dotState, indeterminate) {
+    if (activeJobBar) activeJobBar.classList.remove("hidden");
+    progressWrap.classList.remove("hidden");
+    status.textContent = label;
+    if (indeterminate) {
+      progressWrap.classList.add("progress-indeterminate");
+      progressBar.style.width = "";
+      progressWrap.removeAttribute("aria-valuenow");
+      progressWrap.setAttribute("aria-valuetext", label);
+      if (progressPct) progressPct.textContent = "";
+    } else {
+      progressWrap.classList.remove("progress-indeterminate");
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      if (progressPct) progressPct.textContent = clamped + "%";
+      T.setMeterValue(progressWrap, progressBar, clamped, 100, clamped + "%");
     }
-    if (resultLink) {
-      resultLink.href = "#";
-      resultLink.classList.remove("hidden");
+    if (cancelBtn) {
+      cancelBtn.classList.toggle("hidden", !showCancel);
+      cancelBtn.disabled = false;
     }
-    if (resultUnavailable) {
-      resultUnavailable.classList.add("hidden");
+    if (statusDot) {
+      statusDot.className = "dot " + (dotState || "live");
     }
   }
 
-  function resetProgress() {
+  function hideProgressUI() {
+    if (activeJobBar) activeJobBar.classList.add("hidden");
+    progressWrap.classList.add("hidden");
     progressWrap.classList.remove("progress-indeterminate");
+    if (cancelBtn) cancelBtn.classList.add("hidden");
     T.setMeterValue(progressWrap, progressBar, 0, 100, "0%");
+    if (progressPct) progressPct.textContent = "";
+    status.textContent = "";
   }
 
-  function setIndeterminateProgress(labelCount) {
-    progressWrap.classList.add("progress-indeterminate");
-    progressBar.style.width = "";
-    progressWrap.removeAttribute("aria-valuenow");
-    progressWrap.setAttribute(
-      "aria-valuetext",
-      "Processing (" + labelCount + " frames processed)"
-    );
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    pollFailureCount = 0;
   }
 
-  function applyProgress(job) {
-    const prog = (job && job.progress) || {};
-    if (job.status === "queued") {
-      progressWrap.classList.remove("progress-indeterminate");
-      T.setMeterValue(progressWrap, progressBar, 0, 100, "Queued (0%)");
-      status.textContent = "queued";
+  function renderPeakLaneCounts(peakCounts) {
+    if (!peakBars) return;
+    const entries = Object.entries(peakCounts || {}).sort(function (a, b) {
+      return (Number(b[1]) || 0) - (Number(a[1]) || 0) || String(a[0]).localeCompare(String(b[0]));
+    });
+    if (!entries.length) {
+      peakBars.innerHTML = '<span class="muted small">No per-lane peak counts recorded.</span>';
       return;
     }
-    if (job.status === "done") {
-      progressWrap.classList.remove("progress-indeterminate");
-      T.setMeterValue(progressWrap, progressBar, 100, 100, "100%");
-      status.textContent = "complete";
-      return;
-    }
-    if (job.status === "error") {
-      progressWrap.classList.remove("progress-indeterminate");
-      status.textContent = "failed";
-      return;
-    }
-    const framesDone = Number(prog.frames_done) || 0;
-    const framesProcessed = Number(prog.frames_processed) || 0;
-    const framesTotal = prog.frames_total != null ? Number(prog.frames_total) : 0;
-    if (framesTotal > 0 && prog.percent != null && Number.isFinite(Number(prog.percent))) {
-      const pct = Math.min(100, Math.max(0, Math.round(Number(prog.percent))));
-      progressWrap.classList.remove("progress-indeterminate");
-      T.setMeterValue(
-        progressWrap,
-        progressBar,
-        pct,
-        100,
-        pct + "% (" + framesDone + " / " + framesTotal + " frames)"
-      );
-      status.textContent = "running · " + pct + "% (" + framesDone + "/" + framesTotal + " frames)";
-    } else {
-      const count = framesDone > 0 ? framesDone : framesProcessed;
-      setIndeterminateProgress(count);
-      status.textContent = "running · " + count + " frames processed";
-    }
-  }
-
-  function showResult(job, announceText) {
-    const result = (job && job.result) || {};
-    const clipName = (job && job.name) || result.original_name || "";
-    const framesTotal = result.frames_total != null ? result.frames_total : 0;
-    const processed = result.frames_processed;
-    const detections = result.detections_total != null ? result.detections_total : 0;
-    const violations = result.violations_total != null ? result.violations_total : 0;
-
-    if (resultName) {
-      if (clipName) {
-        resultName.textContent = clipName;
-        resultName.classList.remove("hidden");
-      } else {
-        resultName.textContent = "";
-        resultName.classList.add("hidden");
-      }
-    }
-    document.getElementById("res-frames").textContent = String(framesTotal);
-    document.getElementById("res-processed").textContent = processed != null ? String(processed) : "—";
-    document.getElementById("res-detections").textContent = String(detections);
-    document.getElementById("res-violations").textContent = String(violations);
-
-    if (result.output_url) {
-      resultLink.href = result.output_url;
-      resultLink.classList.remove("hidden");
-      if (resultUnavailable) resultUnavailable.classList.add("hidden");
-    } else {
-      resultLink.href = "#";
-      resultLink.classList.add("hidden");
-      if (resultUnavailable) resultUnavailable.classList.remove("hidden");
-    }
-    resultPanel.classList.remove("hidden");
-    if (announceText) {
-      T.announce(announceText, "polite");
-    }
-  }
-
-  function formatStatusBadge(job) {
-    const st = job.status || "queued";
-    let label = st;
-    if (st === "running") {
-      const prog = job.progress || {};
-      if (prog.frames_total > 0 && prog.percent != null) {
-        label = "running · " + Math.round(Number(prog.percent)) + "%";
-      } else {
-        const count = Number(prog.frames_done) || Number(prog.frames_processed) || 0;
-        label = "running · " + count + " frames";
-      }
-    }
-    const cls = "badge badge-" + T.esc(st);
-    return '<span class="' + cls + '">' + T.esc(label) + "</span>";
-  }
-
-  function renderRecentJobs(jobs) {
-    if (!recentJobsBody) return;
-    jobsById = Object.create(null);
-    const list = Array.isArray(jobs) ? jobs : [];
-    if (recentJobsCount) {
-      recentJobsCount.textContent = String(list.length);
-    }
-    if (!list.length) {
-      recentJobsBody.innerHTML =
-        '<tr><td colspan="4" class="muted">No video analyses yet. Upload a clip above to get started.</td></tr>';
-      return;
-    }
-
-    recentJobsBody.innerHTML = list
-      .map(function (job) {
-        jobsById[job.id] = job;
-        const isDone = job.status === "done";
-        const result = job.result || {};
-        const violations = isDone ? (result.violations_total != null ? result.violations_total : 0) : null;
-        const violationsCell = isDone
-          ? T.esc(violations + (violations === 1 ? " violation" : " violations"))
-          : '<span class="muted">—</span>';
-
-        let outputCell = '<span class="muted small">In progress…</span>';
-        if (isDone) {
-          const inspectBtn =
-            '<button type="button" class="btn btn-small btn-ghost job-inspect-btn" data-job-id="' +
-            T.esc(job.id) +
-            '">Inspect</button>';
-          const openLink = result.output_url
-            ? '<a class="btn btn-small btn-primary" href="' +
-              T.esc(result.output_url) +
-              '" target="_blank" rel="noopener">Open</a>'
-            : '<span class="muted small">File unavailable</span>';
-          outputCell = '<div class="job-actions">' + inspectBtn + openLink + "</div>";
-        } else if (job.status === "error") {
-          outputCell = '<span class="muted small">' + T.esc(job.error || "Analysis failed") + "</span>";
-        }
-
-        const timeLabel = job.created_at ? T.time(job.created_at) : "";
-        const rowClass = isDone ? ' class="job-row-clickable" data-job-id="' + T.esc(job.id) + '"' : "";
+    const maxVal = Math.max(1, ...entries.map(function (item) { return Number(item[1]) || 0; }));
+    peakBars.innerHTML = entries
+      .map(function (item, idx) {
+        const lane = String(item[0]);
+        const count = Number(item[1]) || 0;
+        const widthPct = Math.round((count / maxVal) * 100);
+        const label = lane.charAt(0).toUpperCase() + lane.slice(1);
+        const tone = idx === 0 ? "peak-high" : idx === 1 ? "peak-mid" : "peak-low";
         return (
-          "<tr" +
-          rowClass +
-          ">" +
-          '<td><div class="job-clip"><strong>' +
-          T.esc(job.name || "video") +
-          "</strong>" +
-          (timeLabel ? '<span class="muted small">' + T.esc(timeLabel) + "</span>" : "") +
-          "</div></td>" +
-          "<td>" +
-          formatStatusBadge(job) +
-          "</td>" +
-          "<td>" +
-          violationsCell +
-          "</td>" +
-          "<td>" +
-          outputCell +
-          "</td>" +
-          "</tr>"
+          '<div class="peak-row">' +
+            '<div class="peak-row-top"><span>' + T.esc(label) + '</span><strong>' + fmtNum(count) + '</strong></div>' +
+            '<div class="peak-track" role="meter" aria-label="' + T.esc(label) + ' peak lane count" aria-valuemin="0" aria-valuemax="' + maxVal + '" aria-valuenow="' + count + '">' +
+              '<div class="peak-fill ' + tone + '" style="width:' + widthPct + '%"></div>' +
+            '</div>' +
+          '</div>'
         );
       })
       .join("");
   }
 
-  async function loadJobs(options) {
-    const resumeActive = Boolean(options && options.resumeActive);
-    try {
-      const data = await T.fetchJSON("/api/jobs");
-      const list = (data && data.jobs) || [];
-      renderRecentJobs(list);
-      if (resumeActive && !activeJobId) {
-        const running = list.find(function (job) {
-          return job.status === "queued" || job.status === "running";
-        });
-        if (running) {
-          clearError();
-          hideResult();
-          button.disabled = true;
-          progressWrap.classList.remove("hidden");
-          applyProgress(running);
-          poll(running.id, running.status);
+  function showAnalysis(record) {
+    if (!record) return;
+    selectedUploadId = record.upload_id != null ? record.upload_id : record.id || null;
+
+    if (analysisEmpty) analysisEmpty.classList.add("hidden");
+    resultPanel.classList.remove("hidden");
+
+    const clipName = record.original_name || record.name || record.filename || "Annotated clip";
+    if (resHeading) resHeading.textContent = "Analysis complete";
+    if (resClipName) resClipName.textContent = clipName;
+
+    const framesTotal = record.frames_total != null ? record.frames_total : record.frames || 0;
+    const framesProcessed = record.frames_processed != null ? record.frames_processed : framesTotal;
+    const detectionsTotal = record.detections_total != null ? record.detections_total : record.detections || 0;
+    const violationsTotal = record.violations_total != null ? record.violations_total : record.violations || 0;
+
+    resFrames.textContent = fmtNum(framesTotal);
+    resProcessed.textContent = fmtNum(framesProcessed);
+    resDetections.textContent = fmtNum(detectionsTotal);
+    resViolations.textContent = fmtNum(violationsTotal);
+
+    renderPeakLaneCounts(record.peak_lane_counts || {});
+
+    const reportUrl = record.report_url || (selectedUploadId ? "/api/uploads/" + encodeURIComponent(selectedUploadId) + "/report.csv" : "#");
+    if (resultCsvLink) {
+      resultCsvLink.href = reportUrl;
+      resultCsvLink.classList.toggle("hidden", reportUrl === "#");
+    }
+
+    const outputUrl = record.output_url || "#";
+    const available = record.output_available !== false && outputUrl !== "#";
+    resultLink.href = available ? outputUrl : "#";
+    resultLink.classList.toggle("hidden", !available);
+    if (resultUnavailable) {
+      resultUnavailable.classList.toggle("hidden", available);
+    }
+
+    if (reviewMeta) reviewMeta.textContent = clipName;
+    if (reviewBadge) reviewBadge.classList.toggle("hidden", !available);
+
+    if (resultVideo && videoPlaceholder) {
+      if (available) {
+        if (resultVideo.getAttribute("src") !== outputUrl) {
+          resultVideo.src = outputUrl;
+          if (typeof resultVideo.load === "function") resultVideo.load();
         }
+        resultVideo.classList.remove("hidden");
+        videoPlaceholder.classList.add("hidden");
+      } else {
+        resultVideo.removeAttribute("src");
+        resultVideo.classList.add("hidden");
+        videoPlaceholder.classList.remove("hidden");
       }
-    } catch (_) {
-      // Non-fatal: keep existing table contents if refresh fails transiently.
     }
+
+    if (codecWarning) {
+      if (record.codec_warning) {
+        codecWarning.textContent = record.codec_warning;
+        codecWarning.classList.remove("hidden");
+      } else {
+        codecWarning.textContent = "";
+        codecWarning.classList.add("hidden");
+      }
+    }
+
+    renderHistoryTable();
   }
 
-  function setFile(file) {
-    if (!file) return;
-    fileName.textContent = file.name + " · " + (file.size / (1024 * 1024)).toFixed(1) + " MB";
-  }
+  function renderHistoryTable() {
+    if (!uploadsTbody) return;
+    const rows = [];
 
-  input.addEventListener("change", function () { setFile(input.files[0]); });
-  ["dragenter", "dragover"].forEach(function (evt) {
-    dropzone.addEventListener(evt, function (e) { e.preventDefault(); dropzone.classList.add("dragover"); });
-  });
-  ["dragleave", "drop"].forEach(function (evt) {
-    dropzone.addEventListener(evt, function (e) { e.preventDefault(); dropzone.classList.remove("dragover"); });
-  });
-  dropzone.addEventListener("drop", function (e) {
-    if (e.dataTransfer.files && e.dataTransfer.files.length) {
-      input.files = e.dataTransfer.files;
-      setFile(e.dataTransfer.files[0]);
-    }
-  });
+    // Active / non-done jobs from /api/jobs first (queued, running, cancelled, error)
+    cachedJobs.forEach(function (job) {
+      if (job.status === "done" && job.upload_id != null) {
+        return; // Shown via /api/uploads with full persisted metadata
+      }
+      const prog = job.progress || {};
+      const processed = Number(prog.frames_done != null ? prog.frames_done : (job.frames_processed || 0));
+      const total = Number(prog.frames_total != null ? prog.frames_total : (job.frames_total || 0));
+      const frameText = total > 0 ? fmtNum(processed) + " / " + fmtNum(total) : fmtNum(processed);
+      const isActive = job.status === "queued" || job.status === "running";
+      const pillDot = isActive ? '<span class="status-pill-dot" aria-hidden="true"></span>' : "";
+      const actionHtml = isActive
+        ? '<button class="btn btn-danger btn-small row-cancel-btn" type="button" data-job-id="' + T.esc(job.id) + '">Cancel</button>'
+        : '<span class="muted small">' + T.esc(job.error ? "Failed" : "—") + '</span>';
 
-  if (recentJobsBody) {
-    recentJobsBody.addEventListener("click", function (e) {
-      if (e.target.closest("a")) return;
-      const trigger = e.target.closest("[data-job-id]");
-      if (!trigger) return;
-      const job = jobsById[trigger.getAttribute("data-job-id")];
-      if (!job || job.status !== "done") return;
-      clearError();
-      const result = job.result || {};
-      showResult(
-        job,
-        "Showing analysis results for " + (job.name || "selected video") +
-          " (" + (result.violations_total || 0) + " violations)."
+      rows.push(
+        "<tr>" +
+          "<td><strong>" + T.esc(job.name || "Untitled clip") + "</strong></td>" +
+          '<td class="muted">' + T.esc(fmtDateTime(job.created)) + "</td>" +
+          '<td><span class="status-pill status-' + T.esc(job.status) + '">' + pillDot + T.esc(job.status) + "</span></td>" +
+          '<td class="num">' + T.esc(frameText) + "</td>" +
+          '<td class="num">—</td>' +
+          '<td class="num">—</td>' +
+          '<td class="num"><div class="row-actions">' + actionHtml + "</div></td>" +
+        "</tr>"
       );
-      resultPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+
+    // Persisted completed uploads from /api/uploads
+    cachedUploads.forEach(function (up) {
+      const isSelected = selectedUploadId != null && Number(selectedUploadId) === Number(up.id);
+      const reportUrl = up.report_url || "/api/uploads/" + encodeURIComponent(up.id) + "/report.csv";
+      const violClass = Number(up.violations || 0) > 0 ? "kpi-warn" : "";
+      rows.push(
+        '<tr class="' + (isSelected ? "is-selected" : "") + '">' +
+          "<td><strong>" + T.esc(up.original_name || up.filename || "clip.mp4") + "</strong></td>" +
+          '<td class="muted">' + T.esc(fmtDateTime(up.ts)) + "</td>" +
+          '<td><span class="status-pill status-done">done</span></td>' +
+          '<td class="num">' + fmtNum(up.frames) + "</td>" +
+          '<td class="num">' + fmtNum(up.detections) + "</td>" +
+          '<td class="num ' + violClass + '">' + fmtNum(up.violations) + "</td>" +
+          '<td class="num"><div class="row-actions">' +
+            '<button class="btn btn-small row-view-btn" type="button" data-upload-id="' + T.esc(up.id) + '">View</button>' +
+            '<a class="btn btn-small" href="' + T.esc(reportUrl) + '" download>CSV</a>' +
+          "</div></td>" +
+        "</tr>"
+      );
+    });
+
+    const totalCount = rows.length;
+    if (uploadsCount) {
+      uploadsCount.textContent = totalCount + (totalCount === 1 ? " clip" : " clips");
+    }
+
+    if (!totalCount) {
+      uploadsTbody.innerHTML = '<tr><td colspan="7" class="muted">No uploaded clips yet.</td></tr>';
+      return;
+    }
+
+    uploadsTbody.innerHTML = rows.join("");
+
+    uploadsTbody.querySelectorAll(".row-view-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const id = Number(btn.dataset.uploadId);
+        const found = cachedUploads.find(function (u) { return Number(u.id) === id; });
+        if (found) showAnalysis(found);
+      });
+    });
+
+    uploadsTbody.querySelectorAll(".row-cancel-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        cancelJob(btn.dataset.jobId);
+      });
+    });
+  }
+
+  async function refreshHistory(autoSelectLatest) {
+    try {
+      const results = await Promise.all([
+        T.fetchJSON("/api/jobs"),
+        T.fetchJSON("/api/uploads"),
+      ]);
+      cachedJobs = Array.isArray(results[0].jobs) ? results[0].jobs : [];
+      cachedUploads = Array.isArray(results[1].uploads) ? results[1].uploads : [];
+      renderHistoryTable();
+
+      if (autoSelectLatest && selectedUploadId === null && cachedUploads.length > 0) {
+        showAnalysis(cachedUploads[0]);
+      }
+
+      const active = cachedJobs.find(function (j) {
+        return j.status === "running" || j.status === "queued";
+      });
+      if (active && activeJobId !== active.id) {
+        reconnectActiveJob(active);
+      }
+    } catch (_err) {
+      // Non-fatal on initial load; error will surface on explicit user action.
+    }
+  }
+
+  function formatJobProgress(job) {
+    const prog = job.progress || {};
+    const processed = Number(prog.frames_done != null ? prog.frames_done : (job.frames_processed || 0));
+    const total = Number(prog.frames_total != null ? prog.frames_total : (job.frames_total || 0));
+    if (job.status === "queued") {
+      return { label: "Queued · " + (job.name || "waiting for worker"), pct: 0, indeterminate: false };
+    }
+    if (total > 0) {
+      const pct = prog.percent != null && Number.isFinite(Number(prog.percent))
+        ? Math.min(100, Math.max(0, Math.round(Number(prog.percent))))
+        : Math.min(100, Math.round((processed / total) * 100));
+      return {
+        label: "Processing · " + fmtNum(processed) + " / " + fmtNum(total) + " frames",
+        pct: pct,
+        indeterminate: false,
+      };
+    }
+    return {
+      label: "Processing · " + fmtNum(processed) + " frames",
+      pct: processed > 0 ? 50 : 5,
+      indeterminate: true,
+    };
+  }
+
+  function reconnectActiveJob(job) {
+    activeJobId = job.id;
+    button.disabled = true;
+    const prog = formatJobProgress(job);
+    setProgressUI(prog.label, prog.pct, true, "live", prog.indeterminate);
+    poll(job.id, job.status || "queued");
+  }
+
+  async function cancelJob(jobId) {
+    if (!jobId) return;
+    if (cancelBtn) cancelBtn.disabled = true;
+    try {
+      const cancelled = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId) + "/cancel", {
+        method: "POST",
+      });
+      if (cancelled && cancelled.status === "cancelled") {
+        if (activeJobId === jobId) {
+          stopPolling();
+          activeJobId = null;
+          button.disabled = false;
+          setProgressUI("Cancelled", 0, false, "paused", false);
+        }
+        T.announce("Video analysis cancelled.", "polite", { force: true });
+        await refreshHistory(false);
+      }
+    } catch (err) {
+      if (cancelBtn) cancelBtn.disabled = false;
+      showError(err.message || "Failed to cancel job.");
+    }
+  }
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", function () {
+      if (activeJobId) cancelJob(activeJobId);
     });
   }
 
@@ -300,84 +399,150 @@
       try {
         const job = await T.fetchJSON("/api/jobs/" + encodeURIComponent(jobId));
         if (activeJobId !== jobId) return;
-        applyProgress(job);
+        pollFailureCount = 0;
+
         if (job.status === "done") {
           stopPolling();
+          activeJobId = null;
           button.disabled = false;
+          setProgressUI("Complete", 100, false, "live", false);
           const result = job.result || {};
           const processed = result.frames_processed != null ? result.frames_processed : (result.frames_total || 0);
           const violations = result.violations_total || 0;
-          showResult(
-            job,
-            "Analysis complete. Processed " + processed + " frames with " + violations + " violations."
+          showAnalysis(Object.assign({ id: job.upload_id, upload_id: job.upload_id }, result));
+          T.announce(
+            "Analysis complete. Processed " + processed + " frames with " + violations + " violations.",
+            "polite"
           );
-          loadJobs({ resumeActive: false });
+          await refreshHistory(false);
           return;
         }
+
+        if (job.status === "cancelled") {
+          stopPolling();
+          activeJobId = null;
+          button.disabled = false;
+          setProgressUI("Cancelled", 0, false, "paused", false);
+          T.announce("Video analysis cancelled.", "polite");
+          await refreshHistory(false);
+          return;
+        }
+
         if (job.status === "error") {
           stopPolling();
+          activeJobId = null;
           button.disabled = false;
+          setProgressUI("Failed", 0, false, "down", false);
           showError(job.error || "analysis failed");
-          loadJobs({ resumeActive: false });
+          await refreshHistory(false);
           return;
         }
+
+        const prog = formatJobProgress(job);
+        setProgressUI(prog.label, prog.pct, true, "live", prog.indeterminate);
+
         if (job.status && job.status !== lastPhase) {
           lastPhase = job.status;
           const phaseLabel = job.status === "running" ? "processing" : job.status;
           T.announce("Video analysis " + phaseLabel + ".", "polite");
-          loadJobs({ resumeActive: false });
         }
-        activeTimer = setTimeout(tick, 1000);
+
+        // Update job row in cachedJobs so the table reflects live frame counts.
+        const idx = cachedJobs.findIndex(function (j) { return j.id === job.id; });
+        if (idx >= 0) {
+          cachedJobs[idx] = job;
+        } else {
+          cachedJobs.unshift(job);
+        }
+        renderHistoryTable();
+
+        pollTimer = setTimeout(tick, BASE_POLL_MS);
       } catch (err) {
-        if (activeJobId !== jobId) return;
-        stopPolling();
-        button.disabled = false;
-        progressWrap.classList.remove("progress-indeterminate");
-        showError(err.message);
+        pollFailureCount += 1;
+        if (pollFailureCount <= MAX_POLL_RETRIES) {
+          const delay = Math.min(MAX_POLL_MS, BASE_POLL_MS * Math.pow(2, pollFailureCount - 1));
+          status.textContent = "Reconnecting… (retry " + pollFailureCount + "/" + MAX_POLL_RETRIES + ")";
+          if (statusDot) statusDot.className = "dot paused";
+          pollTimer = setTimeout(tick, delay);
+        } else {
+          stopPolling();
+          activeJobId = null;
+          button.disabled = false;
+          if (statusDot) statusDot.className = "dot down";
+          showError(err.message || "Lost connection while polling job status.");
+        }
       }
     }
 
-    activeTimer = setTimeout(tick, 500);
+    pollTimer = setTimeout(tick, BASE_POLL_MS);
   }
 
-  function uploadFile(file) {
+  function uploadWithProgress(file) {
     return new Promise(function (resolve, reject) {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/upload", true);
       xhr.setRequestHeader("X-CSRF-Token", T.csrf);
       xhr.setRequestHeader("Accept", "application/json");
-      xhr.upload.addEventListener("progress", function (evt) {
-        if (evt.lengthComputable && evt.total > 0) {
-          const pct = Math.min(100, Math.max(0, Math.round((evt.loaded / evt.total) * 100)));
-          progressWrap.classList.remove("progress-indeterminate");
-          T.setMeterValue(progressWrap, progressBar, pct, 100, "Uploading " + pct + "%");
-          status.textContent = "uploading · " + pct + "%";
+
+      if (xhr.upload) {
+        xhr.upload.onprogress = function (evt) {
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+            setProgressUI("Uploading · " + pct + "%", pct, false, "live", false);
+          }
+        };
+      }
+
+      xhr.onload = function () {
+        let payload = {};
+        try {
+          payload = JSON.parse(xhr.responseText || "{}");
+        } catch (_e) {
+          payload = {};
         }
-      });
-      xhr.addEventListener("load", function () {
         if (xhr.status === 401) {
           window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
           reject(new Error("unauthorised"));
           return;
         }
-        let payload = {};
-        try {
-          payload = JSON.parse(xhr.responseText || "{}");
-        } catch (_) {
-          payload = {};
-        }
-        if (xhr.status < 200 || xhr.status >= 300) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(payload);
+        } else {
           reject(new Error(payload.error || ("HTTP " + xhr.status)));
-          return;
         }
-        resolve(payload);
-      });
-      xhr.addEventListener("error", function () {
-        reject(new Error("Upload failed due to a network error."));
-      });
+      };
+
+      xhr.onerror = function () {
+        reject(new Error("Network error while uploading video."));
+      };
+
       const data = new FormData();
       data.append("video", file);
       xhr.send(data);
+    });
+  }
+
+  input.addEventListener("change", function () { setFile(input.files[0]); });
+
+  const dragTarget = dropzoneBar || dropzone;
+  if (dragTarget) {
+    ["dragenter", "dragover"].forEach(function (evt) {
+      dragTarget.addEventListener(evt, function (e) {
+        e.preventDefault();
+        dragTarget.classList.add("dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach(function (evt) {
+      dragTarget.addEventListener(evt, function (e) {
+        e.preventDefault();
+        dragTarget.classList.remove("dragover");
+      });
+    });
+    dragTarget.addEventListener("drop", function (e) {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        input.files = e.dataTransfer.files;
+        setFile(e.dataTransfer.files[0]);
+      }
     });
   }
 
@@ -390,27 +555,22 @@
       return;
     }
     stopPolling();
-    hideResult();
-    resetProgress();
     button.disabled = true;
-    status.textContent = "uploading…";
+    setProgressUI("Uploading…", 0, false, "live", false);
     T.announce("Uploading video.", "polite", { force: true });
-    progressWrap.classList.remove("hidden");
     try {
-      const payload = await uploadFile(input.files[0]);
-      status.textContent = "queued";
+      const payload = await uploadWithProgress(input.files[0]);
+      setProgressUI("Queued · waiting for worker", 0, true, "live", false);
       T.announce("Upload complete. Video queued for analysis.", "polite");
-      T.setMeterValue(progressWrap, progressBar, 0, 100, "Queued (0%)");
-      loadJobs({ resumeActive: false });
       poll(payload.job_id, "queued");
+      await refreshHistory(false);
     } catch (err) {
       button.disabled = false;
       showError(err.message);
-      status.textContent = "failed";
-      resetProgress();
-      progressWrap.classList.add("hidden");
+      hideProgressUI();
     }
   });
 
-  loadJobs({ resumeActive: true });
+  // Auto-load recent uploads and reconnect to any active job on page load.
+  refreshHistory(true);
 })();
