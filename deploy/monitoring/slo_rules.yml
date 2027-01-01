@@ -1,0 +1,146 @@
+# Prometheus SLO/SLI recording and alerting rules for Smart Traffic Management.
+# Service: smart-traffic-management
+# Availability SLO target: 99.9% over a 30-day rolling window (error budget: 0.1%).
+
+groups:
+  - name: smart_traffic_sli_rules
+    interval: 30s
+    rules:
+      # API availability ratio (non-5xx responses / total responses) over 5m, 30m, 1h, 6h
+      - record: smart_traffic:api_availability:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{service="smart-traffic-management",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_total{service="smart-traffic-management"}[5m])), 1e-9)
+          )
+
+      - record: smart_traffic:api_availability:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{service="smart-traffic-management",status=~"5.."}[30m]))
+            /
+            clamp_min(sum(rate(http_requests_total{service="smart-traffic-management"}[30m])), 1e-9)
+          )
+
+      - record: smart_traffic:api_availability:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{service="smart-traffic-management",status=~"5.."}[1h]))
+            /
+            clamp_min(sum(rate(http_requests_total{service="smart-traffic-management"}[1h])), 1e-9)
+          )
+
+      - record: smart_traffic:api_availability:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{service="smart-traffic-management",status=~"5.."}[6h]))
+            /
+            clamp_min(sum(rate(http_requests_total{service="smart-traffic-management"}[6h])), 1e-9)
+          )
+
+      # API p95 latency in seconds over a 5m window
+      - record: smart_traffic:api_latency_p95:seconds_rate5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{service="smart-traffic-management"}[5m]))
+          )
+
+      # Computer-vision pipeline effective FPS (5m rolling average of traffic_fps)
+      - record: smart_traffic:cv_pipeline_fps:avg5m
+        expr: avg_over_time(traffic_fps[5m])
+
+      # SQLite query error rate ratio over a 5m window
+      - record: smart_traffic:sqlite_query_error_rate:ratio_rate5m
+        expr: |
+          sum(rate(smart_traffic_sqlite_queries_errors_total[5m]))
+          /
+          clamp_min(sum(rate(smart_traffic_sqlite_queries_total[5m])), 1e-9)
+
+  - name: smart_traffic_slo_alerts
+    interval: 30s
+    rules:
+      # Multi-window (5m + 1h) fast burn alert for 99.9% availability SLO
+      # Burn rate 14.4x consumes 2% of the 30-day error budget (0.001) within 1 hour.
+      - alert: SmartTrafficHighErrorRateFastBurn
+        expr: |
+          (
+            (1 - smart_traffic:api_availability:ratio_rate5m) > (14.4 * 0.001)
+            and
+            (1 - smart_traffic:api_availability:ratio_rate1h) > (14.4 * 0.001)
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: smart-traffic-management
+          slo: availability
+        annotations:
+          summary: "High API error rate fast burn on smart-traffic-management"
+          description: "API 5xx error rate exceeds 14.4x burn rate (1.44%) for the 99.9% availability SLO across both 5m and 1h windows."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
+
+      # API p95 latency SLO violation (> 250ms sustained for 5m)
+      - alert: SmartTrafficHighLatencyP95
+        expr: smart_traffic:api_latency_p95:seconds_rate5m > 0.25
+        for: 5m
+        labels:
+          severity: warning
+          service: smart-traffic-management
+          slo: latency
+        annotations:
+          summary: "High API p95 latency (>250ms) on smart-traffic-management"
+          description: "API p95 request latency has remained above 250ms (0.25s) for 5 minutes (current value: {{ $value }}s)."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
+
+      # Camera / CV pipeline FPS degradation (warning threshold)
+      - alert: SmartTrafficLowPipelineFPS
+        expr: smart_traffic:cv_pipeline_fps:avg5m < 10 and smart_traffic:cv_pipeline_fps:avg5m >= 2
+        for: 5m
+        labels:
+          severity: warning
+          service: smart-traffic-management
+          slo: pipeline_fps
+        annotations:
+          summary: "Low CV pipeline FPS on smart-traffic-management"
+          description: "Computer-vision pipeline effective FPS dropped below 10 FPS over the last 5 minutes (current value: {{ $value }} FPS)."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
+
+      # Camera / CV pipeline severe FPS drop (critical threshold)
+      - alert: SmartTrafficLowPipelineFPSCritical
+        expr: smart_traffic:cv_pipeline_fps:avg5m < 2
+        for: 2m
+        labels:
+          severity: critical
+          service: smart-traffic-management
+          slo: pipeline_fps
+        annotations:
+          summary: "Critical CV pipeline FPS drop on smart-traffic-management"
+          description: "Computer-vision pipeline effective FPS dropped below 2 FPS for 2 minutes (current value: {{ $value }} FPS)."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
+
+      # SQLite database health check failing or elevated query error rate
+      - alert: SmartTrafficDatabaseUnhealthy
+        expr: smart_traffic_db_up == 0 or smart_traffic:sqlite_query_error_rate:ratio_rate5m > 0.05
+        for: 1m
+        labels:
+          severity: critical
+          service: smart-traffic-management
+          slo: database
+        annotations:
+          summary: "SQLite database unhealthy on smart-traffic-management"
+          description: "Database health check is failing or SQLite query error rate exceeds 5% for more than 1 minute."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
+
+      # Live frame processing worker inactive or missing
+      - alert: SmartTrafficWorkerDown
+        expr: traffic_worker_up == 0 or absent(traffic_worker_up)
+        for: 2m
+        labels:
+          severity: critical
+          service: smart-traffic-management
+          slo: worker
+        annotations:
+          summary: "Frame processing worker down on smart-traffic-management"
+          description: "Live frame processing worker (traffic_worker_up) has been inactive or absent for more than 2 minutes."
+          runbook_url: "https://github.com/mendumohanpramodh-debug/smart-traffic-management/blob/main/docs/DEPLOYMENT.md#operational-notes"
