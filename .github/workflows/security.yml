@@ -1,0 +1,217 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly scan every Monday at 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bandit:
+    name: Bandit SAST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Bandit
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit
+
+      - name: Run Bandit static analysis
+        # Skip known false positives on main until inline # nosec annotations are added:
+        # - B310: scripts/download_models.py opens pinned HTTPS URLs verified by SHA-256
+        # - B608: core/db.py interpolates constant column/table tuples with parameterized values
+        run: |
+          set +e
+          bandit -r core detection signal_control dashboard scripts main.py wsgi.py \
+            -ll -s B310,B608 -f json -o bandit-report.json
+          bandit_exit=$?
+          bandit -r core detection signal_control dashboard scripts main.py wsgi.py \
+            -ll -s B310,B608 -f txt -o bandit-report.txt
+          set -e
+          cat bandit-report.txt
+          exit "$bandit_exit"
+
+      - name: Summarize Bandit findings
+        if: ${{ !cancelled() && hashFiles('bandit-report.json') != '' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("bandit-report.json").read_text(encoding="utf-8"))
+          results = report.get("results", [])
+          totals = report.get("metrics", {}).get("_totals", {})
+
+          lines = [
+              "## Bandit SAST Summary",
+              "",
+              f"- **Lines scanned:** {totals.get('loc', 0)}",
+              f"- **Medium severity findings:** {int(totals.get('SEVERITY.MEDIUM', 0))}",
+              f"- **High severity findings:** {int(totals.get('SEVERITY.HIGH', 0))}",
+              "- **Skipped false-positive rules:** `B310`, `B608`",
+              "",
+          ]
+
+          if results:
+              lines.extend([
+                  "| Test ID | Severity | Confidence | Location | Issue |",
+                  "| --- | --- | --- | --- | --- |",
+              ])
+              for item in results:
+                  loc = f"`{item['filename']}:{item['line_number']}`"
+                  issue = item["issue_text"].replace("|", "\\|")
+                  lines.append(
+                      f"| `{item['test_id']}` | {item['issue_severity']} | "
+                      f"{item['issue_confidence']} | {loc} | {issue} |"
+                  )
+          else:
+              lines.append("No medium or high severity issues identified.")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload Bandit reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bandit-report
+          path: |
+            bandit-report.json
+            bandit-report.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  pip-audit:
+    name: Dependency Audit (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install pip-audit
+
+      - name: Audit requirements-cpu.txt (advisory)
+        # Non-blocking advisory mode so CI remains green while transitive CVEs exist on main;
+        # findings are surfaced in the job summary, workflow warnings, and uploaded JSON report.
+        run: |
+          set +e
+          pip-audit -r requirements-cpu.txt --format json --output pip-audit-report.json
+          audit_exit=$?
+          set -e
+          if [ ! -f pip-audit-report.json ]; then
+            echo "pip-audit failed to produce pip-audit-report.json (exit code: ${audit_exit})" >&2
+            exit 1
+          fi
+
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("pip-audit-report.json").read_text(encoding="utf-8"))
+          deps = report.get("dependencies", [])
+
+          vulns = []
+          skipped = []
+          audited_count = 0
+
+          for dep in deps:
+              if "skip_reason" in dep:
+                  skipped.append((dep["name"], dep["skip_reason"]))
+                  continue
+              audited_count += 1
+              for vuln in dep.get("vulns", []):
+                  vulns.append({
+                      "name": dep["name"],
+                      "version": dep.get("version", ""),
+                      "id": vuln.get("id", ""),
+                      "aliases": ", ".join(vuln.get("aliases", [])) or "-",
+                      "fix_versions": ", ".join(vuln.get("fix_versions", [])) or "None",
+                  })
+
+          lines = [
+              "## pip-audit Dependency Summary (`requirements-cpu.txt`)",
+              "",
+              f"- **Audited packages:** {audited_count}",
+              f"- **Vulnerabilities found:** {len(vulns)}",
+              f"- **Skipped packages:** {len(skipped)}",
+              "- **Mode:** Advisory (non-blocking)",
+              "",
+          ]
+
+          if vulns:
+              lines.extend([
+                  "### Vulnerabilities",
+                  "",
+                  "| Package | Version | ID | Aliases | Fix Versions |",
+                  "| --- | --- | --- | --- | --- |",
+              ])
+              for v in vulns:
+                  lines.append(
+                      f"| `{v['name']}` | `{v['version']}` | `{v['id']}` | "
+                      f"{v['aliases']} | {v['fix_versions']} |"
+                  )
+                  print(
+                      f"::warning title=pip-audit {v['id']}::"
+                      f"{v['name']}=={v['version']} has known vulnerability {v['id']} "
+                      f"(fix versions: {v['fix_versions']})"
+                  )
+              lines.append("")
+          else:
+              lines.append("No known vulnerabilities found in audited dependencies.\n")
+
+          if skipped:
+              lines.extend([
+                  "### Skipped Packages",
+                  "",
+                  "| Package | Reason |",
+                  "| --- | --- |",
+              ])
+              for name, reason in skipped:
+                  safe_reason = reason.replace("|", "\\|")
+                  lines.append(f"| `{name}` | {safe_reason} |")
+              lines.append("")
+
+          summary_text = "\n".join(lines)
+          print(summary_text)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(summary_text + "\n")
+          PY
+
+      - name: Upload pip-audit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: pip-audit-report.json
+          if-no-files-found: warn
+          retention-days: 30
