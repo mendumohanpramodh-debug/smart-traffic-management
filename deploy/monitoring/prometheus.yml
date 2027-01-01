@@ -1,0 +1,25 @@
+# Prometheus scrape configuration for Smart Traffic Management.
+#
+# Quick start:
+#   1. Set TRAFFIC_METRICS_TOKEN in your smart-traffic environment and replace
+#      REPLACE_WITH_TRAFFIC_METRICS_TOKEN below (or mount a token file and use
+#      `credentials_file`).
+#   2. Adjust `targets` to `127.0.0.1:5000` for host-local runs or
+#      `smart-traffic:5000` when running on a shared Docker network.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: smart-traffic
+    metrics_path: /metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials: REPLACE_WITH_TRAFFIC_METRICS_TOKEN
+    static_configs:
+      - targets:
+          - smart-traffic:5000
+        labels:
+          service: smart-traffic-management
