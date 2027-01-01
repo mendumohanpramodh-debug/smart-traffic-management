@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Project Documentation
+    url: https://github.com/mendumohanpramodh-debug/smart-traffic-management#readme
+    about: Check setup instructions, configuration, API reference, and deployment guides before opening an issue.

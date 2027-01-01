@@ -1,0 +1,506 @@
+name: PR Triage
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Compute triage labels and summary without modifying PR labels"
+        required: false
+        type: boolean
+        default: false
+      max_prs:
+        description: "Optional maximum number of open PRs to process (0 = all open PRs)"
+        required: false
+        type: string
+        default: "0"
+      include_drafts:
+        description: "Also apply triage labels to draft PRs (tagged status-draft without wave-*)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  triage:
+    name: Classify & Label PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Run PR triage classifier
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // --- BEGIN TRIAGE LOGIC ---
+            const REQUIRED_CHECKS = ["test (3.11)", "test (3.12)", "docker"];
+
+            const HOT_FILES = {
+              "tests/test_api.py": "hot-file/test-api",
+              "tests/test_dashboard_accessibility.py": "hot-file/test-dashboard-a11y",
+              "dashboard/app.py": "hot-file/dashboard-app",
+              "dashboard/static/css/style.css": "hot-file/dashboard-css",
+            };
+
+            const MANAGED_LABEL_SPECS = {
+              // Drain wave labels
+              "wave-1-standalone": { color: "0e8a16", description: "Wave 1: CLEAN standalone PR ready for immediate review" },
+              "wave-2-retest": { color: "fbca04", description: "Wave 2: UNSTABLE/pending standalone PR to retest or close" },
+              "wave-3-serialized": { color: "d93f0b", description: "Wave 3: Hot-file overlapping or conflicting PR to serialize" },
+              "status-draft": { color: "cfd3d7", description: "Draft PR excluded from active drain waves" },
+              // CI state labels
+              "ci-clean": { color: "1d76db", description: "Required CI checks are passing" },
+              "ci-unstable": { color: "b60205", description: "One or more CI checks are failing" },
+              "ci-pending": { color: "fef2c0", description: "CI checks are queued, in progress, or unknown" },
+              // Mergeability / conflict labels
+              "conflict-dirty": { color: "e11d48", description: "PR has merge conflicts against the base branch" },
+              "mergeable-clean": { color: "c2e0c6", description: "PR merges cleanly without conflicts" },
+              "mergeable-unknown": { color: "ededed", description: "GitHub mergeability calculation is still pending" },
+              // Diff size labels
+              "size/xs": { color: "009900", description: "Very small diff (<= 10 changed lines)" },
+              "size/s": { color: "77bb00", description: "Small diff (11-50 changed lines)" },
+              "size/m": { color: "eebb00", description: "Medium diff (51-200 changed lines)" },
+              "size/l": { color: "ee9900", description: "Large diff (201-500 changed lines)" },
+              "size/xl": { color: "ee5500", description: "Extra-large diff (> 500 changed lines)" },
+              // Hot-file overlap labels
+              "hot-file-overlap": { color: "b60205", description: "PR modifies one or more high-contention hot files" },
+              "hot-file/test-api": { color: "f9d0c4", description: "Touches hot file tests/test_api.py" },
+              "hot-file/test-dashboard-a11y": { color: "f9d0c4", description: "Touches hot file tests/test_dashboard_accessibility.py" },
+              "hot-file/dashboard-app": { color: "f9d0c4", description: "Touches hot file dashboard/app.py" },
+              "hot-file/dashboard-css": { color: "f9d0c4", description: "Touches hot file dashboard/static/css/style.css" },
+              // Subsystem labels
+              "area/core": { color: "5319e7", description: "Changes under core/" },
+              "area/detection": { color: "5319e7", description: "Changes under detection/" },
+              "area/signal-control": { color: "5319e7", description: "Changes under signal_control/" },
+              "area/dashboard": { color: "5319e7", description: "Changes under dashboard/" },
+              "area/tests": { color: "5319e7", description: "Changes under tests/" },
+              "area/ci-github": { color: "5319e7", description: "Changes under .github/" },
+              "area/scripts": { color: "5319e7", description: "Changes under scripts/" },
+              "area/docs": { color: "5319e7", description: "Documentation changes" },
+              "area/config-deploy": { color: "5319e7", description: "Configuration, Docker, or runtime entrypoint changes" },
+            };
+
+            const MANAGED_LABEL_SET = new Set(Object.keys(MANAGED_LABEL_SPECS));
+
+            const FAILING_CONCLUSIONS = new Set([
+              "failure",
+              "timed_out",
+              "cancelled",
+              "action_required",
+              "startup_failure",
+            ]);
+
+            const PASSING_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
+
+            function classifyConflictState(pr) {
+              const state = String(pr.mergeable_state || "").toLowerCase();
+              if (pr.mergeable === false || state === "dirty") {
+                return "conflict-dirty";
+              }
+              if (pr.mergeable === true) {
+                return "mergeable-clean";
+              }
+              return "mergeable-unknown";
+            }
+
+            function classifyCiState(pr, checkRuns) {
+              const state = String(pr.mergeable_state || "").toLowerCase();
+              if (Array.isArray(checkRuns) && checkRuns.length > 0) {
+                const latestByName = new Map();
+                for (const run of checkRuns) {
+                  if (!run || !run.name) continue;
+                  // Ignore this triage workflow itself when evaluating CI health.
+                  if (run.name === "Classify & Label PRs") continue;
+                  const prev = latestByName.get(run.name);
+                  if (!prev || (run.id || 0) > (prev.id || 0)) {
+                    latestByName.set(run.name, run);
+                  }
+                }
+                if (latestByName.size > 0) {
+                  let anyFailed = false;
+                  let anyPending = false;
+                  for (const run of latestByName.values()) {
+                    if (run.status !== "completed") {
+                      anyPending = true;
+                    } else if (FAILING_CONCLUSIONS.has(run.conclusion)) {
+                      anyFailed = true;
+                    }
+                  }
+                  if (anyFailed) return "ci-unstable";
+                  if (anyPending) return "ci-pending";
+
+                  const requiredReady = REQUIRED_CHECKS.every((name) => {
+                    const run = latestByName.get(name);
+                    return run && run.status === "completed" && PASSING_CONCLUSIONS.has(run.conclusion);
+                  });
+                  if (requiredReady) return "ci-clean";
+                }
+              }
+
+              if (state === "clean") return "ci-clean";
+              if (state === "unstable") return "ci-unstable";
+              return "ci-pending";
+            }
+
+            function classifySize(pr) {
+              const total = Number(pr.additions || 0) + Number(pr.deletions || 0);
+              if (total <= 10) return "size/xs";
+              if (total <= 50) return "size/s";
+              if (total <= 200) return "size/m";
+              if (total <= 500) return "size/l";
+              return "size/xl";
+            }
+
+            function classifySubsystems(filenames) {
+              const areas = new Set();
+              for (const file of filenames) {
+                if (file.startsWith("core/")) areas.add("area/core");
+                else if (file.startsWith("detection/")) areas.add("area/detection");
+                else if (file.startsWith("signal_control/")) areas.add("area/signal-control");
+                else if (file.startsWith("dashboard/")) areas.add("area/dashboard");
+                else if (file.startsWith("tests/")) areas.add("area/tests");
+                else if (file.startsWith(".github/")) areas.add("area/ci-github");
+                else if (file.startsWith("scripts/")) areas.add("area/scripts");
+                else if (
+                  file.startsWith("docs/") ||
+                  file === "README.md" ||
+                  file === "how_to_run_windows.md"
+                ) {
+                  areas.add("area/docs");
+                } else if (
+                  file.startsWith("config/") ||
+                  file === "Dockerfile" ||
+                  file === "docker-compose.yml" ||
+                  file === ".dockerignore" ||
+                  file === ".env.example" ||
+                  file.startsWith("requirements") ||
+                  file === "main.py" ||
+                  file === "wsgi.py" ||
+                  file.startsWith("run.")
+                ) {
+                  areas.add("area/config-deploy");
+                }
+              }
+              return Array.from(areas).sort();
+            }
+
+            function classifyHotFiles(filenames) {
+              const clusters = new Set();
+              for (const file of filenames) {
+                if (Object.prototype.hasOwnProperty.call(HOT_FILES, file)) {
+                  clusters.add(HOT_FILES[file]);
+                }
+              }
+              const sorted = Array.from(clusters).sort();
+              if (sorted.length > 0) {
+                return ["hot-file-overlap", ...sorted];
+              }
+              return [];
+            }
+
+            function classifyWave({ isDraft, ciLabel, conflictLabel, hasHotFileOverlap }) {
+              if (isDraft) return "status-draft";
+              if (conflictLabel === "conflict-dirty" || hasHotFileOverlap) {
+                return "wave-3-serialized";
+              }
+              if (ciLabel === "ci-clean") {
+                return "wave-1-standalone";
+              }
+              return "wave-2-retest";
+            }
+
+            function classifyPullRequest(pr, filenames, checkRuns = null) {
+              const conflictLabel = classifyConflictState(pr);
+              const ciLabel = classifyCiState(pr, checkRuns);
+              const sizeLabel = classifySize(pr);
+              const areaLabels = classifySubsystems(filenames);
+              const hotFileLabels = classifyHotFiles(filenames);
+              const waveLabel = classifyWave({
+                isDraft: Boolean(pr.draft),
+                ciLabel,
+                conflictLabel,
+                hasHotFileOverlap: hotFileLabels.length > 0,
+              });
+
+              return {
+                waveLabel,
+                ciLabel,
+                conflictLabel,
+                sizeLabel,
+                areaLabels,
+                hotFileLabels,
+                labels: [
+                  waveLabel,
+                  ciLabel,
+                  conflictLabel,
+                  sizeLabel,
+                  ...hotFileLabels,
+                  ...areaLabels,
+                ],
+              };
+            }
+
+            function computeLabelDiff(existingLabels, desiredManagedLabels) {
+              const existingSet = new Set(existingLabels);
+              const desiredSet = new Set(desiredManagedLabels);
+              const toAdd = [];
+              const toRemove = [];
+
+              for (const label of desiredSet) {
+                if (!existingSet.has(label)) {
+                  toAdd.push(label);
+                }
+              }
+              for (const label of existingSet) {
+                if (MANAGED_LABEL_SET.has(label) && !desiredSet.has(label)) {
+                  toRemove.push(label);
+                }
+              }
+              return { toAdd: toAdd.sort(), toRemove: toRemove.sort() };
+            }
+            // --- END TRIAGE LOGIC ---
+
+            const { owner, repo } = context.repo;
+            const dryRun =
+              context.eventName === "workflow_dispatch" &&
+              String(context.payload.inputs?.dry_run || "false") === "true";
+            const includeDrafts =
+              context.eventName !== "workflow_dispatch" ||
+              String(context.payload.inputs?.include_drafts ?? "true") !== "false";
+            const maxPrsRaw = Number.parseInt(
+              String(context.payload.inputs?.max_prs || "0"),
+              10
+            );
+            const maxPrs = Number.isFinite(maxPrsRaw) && maxPrsRaw > 0 ? maxPrsRaw : 0;
+
+            if (
+              context.eventName === "pull_request" &&
+              context.payload.pull_request?.head?.repo?.fork
+            ) {
+              core.notice(
+                "Skipping label mutations for fork pull request on pull_request trigger (read-only GITHUB_TOKEN). Run workflow_dispatch to backfill labels."
+              );
+              return;
+            }
+
+            async function ensureManagedLabelsExist() {
+              if (dryRun) return;
+              let existingNames = new Set();
+              try {
+                const existing = await github.paginate(
+                  github.rest.issues.listLabelsForRepo,
+                  { owner, repo, per_page: 100 }
+                );
+                existingNames = new Set(existing.map((l) => l.name));
+              } catch (err) {
+                core.warning(`Could not list repository labels: ${err.message}`);
+                return;
+              }
+
+              for (const [name, spec] of Object.entries(MANAGED_LABEL_SPECS)) {
+                if (existingNames.has(name)) continue;
+                try {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name,
+                    color: spec.color,
+                    description: spec.description,
+                  });
+                } catch (err) {
+                  // Ignore already-exists (422) or insufficient label-creation permission (403);
+                  // addLabels will still attach labels if permitted.
+                  if (err.status !== 422 && err.status !== 403) {
+                    core.warning(`Could not create label ${name}: ${err.message}`);
+                  }
+                }
+              }
+            }
+
+            async function fetchPrWithMergeability(pullNumber) {
+              for (let attempt = 0; attempt < 3; attempt++) {
+                const { data: pr } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                });
+                if (pr.mergeable !== null || attempt === 2) {
+                  return pr;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+              return null;
+            }
+
+            async function fetchCheckRunsIfNeeded(pr) {
+              const state = String(pr.mergeable_state || "").toLowerCase();
+              if (state === "clean" || state === "unstable") {
+                return null;
+              }
+              try {
+                const { data } = await github.rest.checks.listForRef({
+                  owner,
+                  repo,
+                  ref: pr.head.sha,
+                  per_page: 100,
+                });
+                return data.check_runs || null;
+              } catch (err) {
+                // Gracefully fall back to mergeable_state when checks:read is not granted.
+                core.debug(`checks.listForRef fallback for PR #${pr.number}: ${err.message}`);
+                return null;
+              }
+            }
+
+            async function resolveTargetPullNumbers() {
+              if (context.eventName === "pull_request") {
+                return [context.payload.pull_request.number];
+              }
+              if (context.eventName === "workflow_run") {
+                const run = context.payload.workflow_run;
+                const linked = (run?.pull_requests || []).map((p) => p.number);
+                if (linked.length > 0) {
+                  return Array.from(new Set(linked));
+                }
+                if (run?.head_sha) {
+                  const openPrs = await github.paginate(github.rest.pulls.list, {
+                    owner,
+                    repo,
+                    state: "open",
+                    per_page: 100,
+                  });
+                  return openPrs
+                    .filter((p) => p.head?.sha === run.head_sha)
+                    .map((p) => p.number);
+                }
+                return [];
+              }
+              // workflow_dispatch backfill across all open PRs
+              const openPrs = await github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: "open",
+                sort: "created",
+                direction: "asc",
+                per_page: 100,
+              });
+              const numbers = openPrs
+                .filter((p) => includeDrafts || !p.draft)
+                .map((p) => p.number);
+              return maxPrs > 0 ? numbers.slice(0, maxPrs) : numbers;
+            }
+
+            await ensureManagedLabelsExist();
+            const targetNumbers = await resolveTargetPullNumbers();
+            core.info(`Triaging ${targetNumbers.length} pull request(s) (dry_run=${dryRun}).`);
+
+            const counts = {
+              total: 0,
+              updated: 0,
+              wave: {},
+              ci: {},
+              conflict: {},
+              hotFile: {},
+            };
+
+            function inc(bucket, key) {
+              bucket[key] = (bucket[key] || 0) + 1;
+            }
+
+            for (const pullNumber of targetNumbers) {
+              const pr = await fetchPrWithMergeability(pullNumber);
+              if (!pr || pr.state !== "open") continue;
+
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              });
+              const filenames = files.map((f) => f.filename);
+              const checkRuns = await fetchCheckRunsIfNeeded(pr);
+
+              const result = classifyPullRequest(pr, filenames, checkRuns);
+              const existingLabels = (pr.labels || []).map((l) => l.name);
+              const { toAdd, toRemove } = computeLabelDiff(existingLabels, result.labels);
+
+              counts.total += 1;
+              inc(counts.wave, result.waveLabel);
+              inc(counts.ci, result.ciLabel);
+              inc(counts.conflict, result.conflictLabel);
+              for (const hf of result.hotFileLabels) {
+                inc(counts.hotFile, hf);
+              }
+
+              if (toAdd.length === 0 && toRemove.length === 0) {
+                continue;
+              }
+
+              counts.updated += 1;
+              if (dryRun) {
+                core.info(
+                  `[dry-run] PR #${pullNumber}: +[${toAdd.join(", ")}] -[${toRemove.join(", ")}]`
+                );
+                continue;
+              }
+
+              if (toAdd.length > 0) {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                  labels: toAdd,
+                });
+              }
+              for (const label of toRemove) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: pullNumber,
+                    name: label,
+                  });
+                } catch (err) {
+                  if (err.status !== 404) {
+                    core.warning(`Failed removing label ${label} from PR #${pullNumber}: ${err.message}`);
+                  }
+                }
+              }
+            }
+
+            const formatBucket = (bucket) =>
+              Object.entries(bucket)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([k, v]) => `- \`${k}\`: **${v}**`)
+                .join("\n") || "- *(none)*";
+
+            const summaryMd = [
+              `## PR Triage Summary (${dryRun ? "Dry Run" : "Applied"})`,
+              ``,
+              `- Pull requests evaluated: **${counts.total}**`,
+              `- Pull requests with label changes: **${counts.updated}**`,
+              ``,
+              `### Waves`,
+              formatBucket(counts.wave),
+              ``,
+              `### CI State`,
+              formatBucket(counts.ci),
+              ``,
+              `### Mergeability`,
+              formatBucket(counts.conflict),
+              ``,
+              `### Hot-File Overlap`,
+              formatBucket(counts.hotFile),
+            ].join("\n");
+
+            await core.summary.addRaw(summaryMd).write();
