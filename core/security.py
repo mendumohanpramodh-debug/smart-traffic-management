@@ -15,8 +15,8 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterable
 from functools import wraps
-from typing import Callable, Iterable
 
 from flask import current_app, g, jsonify, redirect, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -60,7 +60,9 @@ class UserStore:
         if not self.bootstrap_user or not self.bootstrap_password:
             return
         if self.db.get_user(self.bootstrap_user) is None:
-            self.db.create_user(self.bootstrap_user, hash_password(self.bootstrap_password), "admin")
+            self.db.create_user(
+                self.bootstrap_user, hash_password(self.bootstrap_password), "admin"
+            )
 
     def authenticate(self, username: str, password: str) -> dict | None:
         user = self.db.get_user(username)
@@ -95,7 +97,9 @@ class RateLimiter:
     this still protects a single-node government pilot.
     """
 
-    def __init__(self, *, sweep_interval: float = 60.0, max_entries: int = 10_000) -> None:
+    def __init__(
+        self, *, sweep_interval: float = 60.0, max_entries: int = 10_000
+    ) -> None:
         self._hits: dict[str, deque[float]] = {}
         self._expires: dict[str, float] = {}
         self._lock = threading.Lock()
@@ -199,7 +203,11 @@ def current_user() -> dict | None:
             g.user = None
             return None
         traffic_ext = current_app.extensions.get("traffic")
-        db = traffic_ext["system"].db if traffic_ext and "system" in traffic_ext else None
+        db = (
+            traffic_ext["system"].db
+            if traffic_ext and "system" in traffic_ext
+            else None
+        )
         row = db.get_active_session(sid) if db is not None else None
         if row is None:
             session.clear()
@@ -235,7 +243,9 @@ def login_required(roles: Iterable[str] | str | None = None):
                 return redirect(url_for("login", next=request.path))
             if required and not role_allows(user.get("role"), required):
                 if _wants_json():
-                    return jsonify({"error": "insufficient role", "required": required}), 403
+                    return jsonify(
+                        {"error": "insufficient role", "required": required}
+                    ), 403
                 return "Forbidden: insufficient role", 403
             return view(*args, **kwargs)
 

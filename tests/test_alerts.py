@@ -85,13 +85,20 @@ def test_validate_webhook_url_blocks_dns_resolving_to_private_ip():
 
 
 def test_validate_webhook_url_allows_public_ip_and_public_dns():
-    assert validate_webhook_url("https://93.184.216.34/hook") == "https://93.184.216.34/hook"
+    assert (
+        validate_webhook_url("https://93.184.216.34/hook")
+        == "https://93.184.216.34/hook"
+    )
 
     def public_resolver(host, port, type=0):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
 
     assert (
-        validate_webhook_url("https://hooks.example.com/alerts", require_dns=True, resolver=public_resolver)
+        validate_webhook_url(
+            "https://hooks.example.com/alerts",
+            require_dns=True,
+            resolver=public_resolver,
+        )
         == "https://hooks.example.com/alerts"
     )
 
@@ -168,9 +175,15 @@ def test_dispatcher_delivers_signed_payload_and_enforces_cooldown(tmp_path):
     dispatcher.start()
     try:
         # Emit three identical events inside the 60s cooldown window.
-        assert dispatcher.emit("red_light_violation", {"lane_id": "north", "violation_id": 1})
-        assert dispatcher.emit("red_light_violation", {"lane_id": "north", "violation_id": 2})
-        assert dispatcher.emit("red_light_violation", {"lane_id": "north", "violation_id": 3})
+        assert dispatcher.emit(
+            "red_light_violation", {"lane_id": "north", "violation_id": 1}
+        )
+        assert dispatcher.emit(
+            "red_light_violation", {"lane_id": "north", "violation_id": 2}
+        )
+        assert dispatcher.emit(
+            "red_light_violation", {"lane_id": "north", "violation_id": 3}
+        )
 
         assert _wait_until(lambda: len(db.recent_webhook_deliveries()) == 1)
         time.sleep(0.2)
@@ -179,7 +192,10 @@ def test_dispatcher_delivers_signed_payload_and_enforces_cooldown(tmp_path):
         assert len(db.recent_webhook_deliveries()) == 1
 
         req = received[0]
-        expected_sig = "sha256=" + hmac.new(secret.encode("utf-8"), req["body"], hashlib.sha256).hexdigest()
+        expected_sig = (
+            "sha256="
+            + hmac.new(secret.encode("utf-8"), req["body"], hashlib.sha256).hexdigest()
+        )
         assert req["signature"] == expected_sig
         assert req["signature"] == sign_payload(secret, req["body"])
         assert req["event"] == "red_light_violation"
@@ -216,7 +232,9 @@ def test_dispatcher_retries_three_times_on_500_and_logs_failure(tmp_path):
     server, url = _start_mock_webhook_server(FailingHandler)
     db = Database(tmp_path / "retry.db")
     db.create_webhook_rule("Flaky Hook", url, ["manual_override"], cooldown_seconds=0)
-    dispatcher = AlertDispatcher(db, allow_private_urls=True, max_retries=3, backoff_seconds=0.01)
+    dispatcher = AlertDispatcher(
+        db, allow_private_urls=True, max_retries=3, backoff_seconds=0.01
+    )
     dispatcher.start()
     try:
         dispatcher.emit("manual_override", {"lane_id": "south", "operator": "admin"})
@@ -251,15 +269,32 @@ def test_dispatcher_bounded_queue_drops_safely_without_blocking(tmp_path):
 
 def test_purge_older_than_removes_old_webhook_deliveries(tmp_path):
     db = Database(tmp_path / "purge.db")
-    rule = db.create_webhook_rule("Ops", "https://hooks.example.com/a", ["camera_disconnect"])
+    rule = db.create_webhook_rule(
+        "Ops", "https://hooks.example.com/a", ["camera_disconnect"]
+    )
     old_id = db.log_webhook_delivery(
-        rule["id"], rule["name"], "camera_disconnect", rule["url"], "delivered", http_status=200
+        rule["id"],
+        rule["name"],
+        "camera_disconnect",
+        rule["url"],
+        "delivered",
+        http_status=200,
     )
     new_id = db.log_webhook_delivery(
-        rule["id"], rule["name"], "camera_disconnect", rule["url"], "failed", http_status=502, attempts=3, error="HTTP 502"
+        rule["id"],
+        rule["name"],
+        "camera_disconnect",
+        rule["url"],
+        "failed",
+        http_status=502,
+        attempts=3,
+        error="HTTP 502",
     )
     with db._connect() as conn:
-        conn.execute("UPDATE webhook_deliveries SET ts = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", old_id))
+        conn.execute(
+            "UPDATE webhook_deliveries SET ts = ? WHERE id = ?",
+            ("2000-01-01T00:00:00+00:00", old_id),
+        )
 
     removed = db.purge_older_than(days=30)
     assert removed == 1
@@ -292,10 +327,20 @@ def test_event_sources_violations_emergency_and_worker_failures(config_dict):
             "density": {"lane_counts": {}, "density_levels": {}},
             "violations": {
                 "red_light_violations": [
-                    {"lane_id": "south", "vehicle_class": "car", "confidence": 0.9, "track_id": 1}
+                    {
+                        "lane_id": "south",
+                        "vehicle_class": "car",
+                        "confidence": 0.9,
+                        "track_id": 1,
+                    }
                 ],
                 "footpath_violations": [
-                    {"lane_id": "west", "vehicle_class": "motorcycle", "confidence": 0.85, "track_id": 2}
+                    {
+                        "lane_id": "west",
+                        "vehicle_class": "motorcycle",
+                        "confidence": 0.85,
+                        "track_id": 2,
+                    }
                 ],
             },
         }
@@ -309,16 +354,27 @@ def test_event_sources_violations_emergency_and_worker_failures(config_dict):
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
     system.density_detector.detect = lambda f: []
     system.emergency_detector.analyze_emergency_situation = lambda f: {
-        "emergency_vehicles": [{"type": "AMBULANCE", "center": (160, 120), "bbox": [100, 80, 220, 160]}]
+        "emergency_vehicles": [
+            {"type": "AMBULANCE", "center": (160, 120), "bbox": [100, 80, 220, 160]}
+        ]
     }
     system.process_frame(frame)
-    assert any(e[0] == "emergency_preemption" and e[1]["vehicle_type"] == "AMBULANCE" for e in emitted)
+    assert any(
+        e[0] == "emergency_preemption" and e[1]["vehicle_type"] == "AMBULANCE"
+        for e in emitted
+    )
 
     # 3. Camera open failure in LiveWorker
     emitted.clear()
-    worker = LiveWorker(system, source="/nonexistent/camera/stream.mp4", alert_dispatcher=system.alert_dispatcher)
+    worker = LiveWorker(
+        system,
+        source="/nonexistent/camera/stream.mp4",
+        alert_dispatcher=system.alert_dispatcher,
+    )
     assert worker._open() is None
-    assert any(e[0] == "camera_disconnect" and e[1]["state"] == "open_failed" for e in emitted)
+    assert any(
+        e[0] == "camera_disconnect" and e[1]["state"] == "open_failed" for e in emitted
+    )
 
 
 def test_offline_video_processing_emits_zero_alerts(config_dict, tiny_video):
@@ -337,9 +393,13 @@ def test_offline_video_processing_emits_zero_alerts(config_dict, tiny_video):
     )
     # Even if emergency detector triggers on offline frames, offline worker must not emit alerts.
     system.emergency_detector.analyze_emergency_situation = lambda f: {
-        "emergency_vehicles": [{"type": "FIRE_TRUCK", "center": (160, 120), "bbox": [100, 80, 220, 160]}]
+        "emergency_vehicles": [
+            {"type": "FIRE_TRUCK", "center": (160, 120), "bbox": [100, 80, 220, 160]}
+        ]
     }
-    summary = system.process_video_file(str(tiny_video), max_frames=3, detection_interval=1)
+    summary = system.process_video_file(
+        str(tiny_video), max_frames=3, detection_interval=1
+    )
     assert summary["frames_processed"] >= 1
     assert emitted == []
 
@@ -353,7 +413,11 @@ def test_webhook_api_rbac_csrf_and_ssrf_validation(app, admin_client):
     # Missing CSRF rejected
     no_csrf = admin_client.post(
         "/api/alerts/rules",
-        json={"name": "Ops", "url": "https://hooks.example.com/a", "events": ["manual_override"]},
+        json={
+            "name": "Ops",
+            "url": "https://hooks.example.com/a",
+            "events": ["manual_override"],
+        },
     )
     assert no_csrf.status_code == 403
 
@@ -370,7 +434,9 @@ def test_webhook_api_rbac_csrf_and_ssrf_validation(app, admin_client):
             headers={"X-CSRF-Token": csrf},
             json={"name": "Bad", "url": blocked, "events": ["manual_override"]},
         )
-        assert resp.status_code == 400, f"expected 400 for {blocked}, got {resp.status_code}"
+        assert resp.status_code == 400, (
+            f"expected 400 for {blocked}, got {resp.status_code}"
+        )
 
     # Create valid rule with signing secret
     created = admin_client.post(
@@ -415,7 +481,9 @@ def test_webhook_api_rbac_csrf_and_ssrf_validation(app, admin_client):
     assert admin_client.get("/api/alerts/rules").json["rules"] == []
 
     # Audit log recorded create, update, delete
-    audit_actions = [row["action"] for row in app.extensions["traffic"]["system"].db.recent_audit(20)]
+    audit_actions = [
+        row["action"] for row in app.extensions["traffic"]["system"].db.recent_audit(20)
+    ]
     assert "webhook_rule_create" in audit_actions
     assert "webhook_rule_update" in audit_actions
     assert "webhook_rule_delete" in audit_actions
@@ -429,7 +497,9 @@ def test_webhook_api_rbac_csrf_and_ssrf_validation(app, admin_client):
     assert op_client.get("/api/alerts/deliveries").status_code == 403
 
 
-def test_override_is_non_blocking_when_webhook_times_out_and_logs_failure(app, admin_client):
+def test_override_is_non_blocking_when_webhook_times_out_and_logs_failure(
+    app, admin_client
+):
     # Slow server that stalls longer than the webhook timeout.
     unblock = threading.Event()
 
@@ -477,7 +547,10 @@ def test_override_is_non_blocking_when_webhook_times_out_and_logs_failure(app, a
         assert elapsed < 0.2
 
         # Failed delivery eventually appears in delivery log.
-        assert _wait_until(lambda: len(admin_client.get("/api/alerts/deliveries").json["recent"]) >= 1, timeout=4.0)
+        assert _wait_until(
+            lambda: len(admin_client.get("/api/alerts/deliveries").json["recent"]) >= 1,
+            timeout=4.0,
+        )
         delivery = admin_client.get("/api/alerts/deliveries").json["recent"][0]
         assert delivery["status"] == "failed"
         assert delivery["event_type"] == "manual_override"
@@ -494,7 +567,12 @@ def test_send_test_endpoint_delivers_and_records_history(app, admin_client):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
-            received.append({"body": json.loads(raw.decode("utf-8")), "sig": self.headers.get("X-Traffic-Signature")})
+            received.append(
+                {
+                    "body": json.loads(raw.decode("utf-8")),
+                    "sig": self.headers.get("X-Traffic-Signature"),
+                }
+            )
             self.send_response(200)
             self.end_headers()
 
@@ -509,7 +587,12 @@ def test_send_test_endpoint_delivers_and_records_history(app, admin_client):
         rule_id = admin_client.post(
             "/api/alerts/rules",
             headers={"X-CSRF-Token": csrf},
-            json={"name": "Test Target", "url": url, "events": list(ALERT_EVENTS), "secret": "test-secret"},
+            json={
+                "name": "Test Target",
+                "url": url,
+                "events": list(ALERT_EVENTS),
+                "secret": "test-secret",
+            },
         ).json["rule"]["id"]
 
         resp = admin_client.post(
@@ -529,7 +612,9 @@ def test_send_test_endpoint_delivers_and_records_history(app, admin_client):
         server.shutdown()
 
 
-def test_dashboard_renders_alerts_panel_for_admin_only_and_browser_toggle_for_all(app, admin_client):
+def test_dashboard_renders_alerts_panel_for_admin_only_and_browser_toggle_for_all(
+    app, admin_client
+):
     admin_html = admin_client.get("/").get_data(as_text=True)
     assert 'id="toggle-browser-alerts"' in admin_html
     assert 'id="alerts"' in admin_html

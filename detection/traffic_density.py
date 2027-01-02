@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from shapely.geometry import Point, Polygon
@@ -50,7 +50,10 @@ class TrafficDensityDetector(BaseDetector):
         if isinstance(raw_lanes, list):
             raw_lanes = {name: {"region": []} for name in raw_lanes}
         self.lanes = raw_lanes or {}
-        self.normalized = {lane: _is_normalized(info.get("region", [])) for lane, info in self.lanes.items()}
+        self.normalized = {
+            lane: _is_normalized(info.get("region", []))
+            for lane, info in self.lanes.items()
+        }
         self.lane_polys = {}
         self._poly_cache: dict[tuple[str, int, int], object | None] = {}
         self._pts_cache: dict[tuple[str, int, int], np.ndarray | None] = {}
@@ -60,7 +63,9 @@ class TrafficDensityDetector(BaseDetector):
             self.lane_polys[lane] = Polygon(region) if len(region) >= 3 else None
 
     # ------------------------------------------------------------------
-    def _pixel_region(self, lane: str, width: int, height: int) -> list[tuple[float, float]]:
+    def _pixel_region(
+        self, lane: str, width: int, height: int
+    ) -> list[tuple[float, float]]:
         region = self.lanes[lane].get("region", [])
         if self.normalized.get(lane):
             return [(float(x) * width, float(y) * height) for x, y in region]
@@ -101,7 +106,9 @@ class TrafficDensityDetector(BaseDetector):
         x1, _, x2, y2 = bbox
         return ((x1 + x2) / 2.0, float(y2))
 
-    def lane_for_point(self, point: tuple[float, float], width: int, height: int) -> str | None:
+    def lane_for_point(
+        self, point: tuple[float, float], width: int, height: int
+    ) -> str | None:
         """Return the first lane polygon containing ``point``."""
         p = Point(point)
         for lane in self.lanes:
@@ -145,13 +152,13 @@ class TrafficDensityDetector(BaseDetector):
         }
         recommendations = {
             lane: {
-                "green": info["vehicle_count"] >= 6,
-                "suggested_green": max(8, min(45, 8 + info["vehicle_count"] * 2)),
+                "green": count >= 6,
+                "suggested_green": max(8, min(45, 8 + count * 2)),
             }
-            for lane, info in density_levels.items()
+            for lane, count in lane_counts.items()
         }
         return {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "total_vehicles": sum(lane_counts.values()),
             "lane_counts": lane_counts,
             "lane_vehicles": lane_vehicles,
@@ -161,7 +168,9 @@ class TrafficDensityDetector(BaseDetector):
         }
 
     # ------------------------------------------------------------------
-    def draw_detections(self, frame, analysis: dict, detections: list[dict] | None = None):
+    def draw_detections(
+        self, frame, analysis: dict, detections: list[dict] | None = None
+    ):
         import cv2
 
         height, width = frame.shape[:2]
@@ -188,14 +197,50 @@ class TrafficDensityDetector(BaseDetector):
                 cv2.polylines(frame, [pts], True, color, 2)
                 label = f"{lane.upper()} {count} {level}"
                 x, y = int(pts[0][0]), max(18, int(pts[0][1]) - 8)
-                cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
-                cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+                cv2.putText(
+                    frame,
+                    label,
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (0, 0, 0),
+                    3,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    frame,
+                    label,
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
 
         if detections:
             for det in detections:
                 x1, y1, x2, y2 = det["bbox"]
                 cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 0), 2)
-                tag = f'{det["name"]} {det["confidence"]:.2f}'
-                cv2.putText(frame, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 2, cv2.LINE_AA)
-                cv2.putText(frame, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
+                tag = f"{det['name']} {det['confidence']:.2f}"
+                cv2.putText(
+                    frame,
+                    tag,
+                    (x1, max(14, y1 - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 0, 0),
+                    2,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    frame,
+                    tag,
+                    (x1, max(14, y1 - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 255, 0),
+                    1,
+                    cv2.LINE_AA,
+                )
         return frame

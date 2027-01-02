@@ -25,12 +25,16 @@ def test_css_defines_responsive_topbar_scroll_padding():
 
     html_match = re.search(r"(?m)^html\s*\{([^}]*)\}", css)
     assert html_match is not None, "html rule not found in style.css"
-    assert re.search(r"scroll-padding-top\s*:\s*var\(--topbar-offset\)", html_match.group(1)), (
-        "html must set scroll-padding-top: var(--topbar-offset)"
-    )
+    assert re.search(
+        r"scroll-padding-top\s*:\s*var\(--topbar-offset\)", html_match.group(1)
+    ), "html must set scroll-padding-top: var(--topbar-offset)"
 
-    media_match = re.search(r"@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{([\s\S]*?)\n\}", css)
-    assert media_match is not None, "@media (max-width: 640px) block not found in style.css"
+    media_match = re.search(
+        r"@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{([\s\S]*?)\n\}", css
+    )
+    assert media_match is not None, (
+        "@media (max-width: 640px) block not found in style.css"
+    )
     assert re.search(r"--topbar-offset\s*:\s*144px\b", media_match.group(1)), (
         "@media (max-width: 640px) must override --topbar-offset: 144px"
     )
@@ -101,7 +105,10 @@ def test_focus_not_obscured_by_sticky_topbar(app):
         with sync_api.sync_playwright() as playwright:
             try:
                 browser = playwright.chromium.launch(headless=True)
-            except (sync_api.Error, OSError) as exc:  # pragma: no cover - skip when browser binary is unavailable
+            except (
+                sync_api.Error,
+                OSError,
+            ) as exc:  # pragma: no cover - skip when browser binary is unavailable
                 pytest.skip(f"Playwright Chromium browser unavailable: {exc}")
 
             try:
@@ -151,17 +158,27 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                         if info["inMain"]:
                             desc = _describe_element(info)
                             forward_seen.add(desc)
-                            assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                            assert (
+                                float(info["top"]) >= float(info["topbarBottom"]) - 0.5
+                            ), (
                                 f"Forward Tab obscured {desc} on / at {width}x{height}: "
                                 f"top={info['top']} < topbarBottom={info['topbarBottom']}"
                             )
-                        if info.get("tag") == "button" and info.get("inMain") and "btn-primary" in str(info.get("cls")):
+                        if (
+                            info.get("tag") == "button"
+                            and info.get("inMain")
+                            and "btn-primary" in str(info.get("cls"))
+                        ):
                             break
 
-                    assert forward_seen, f"No main-content controls focused during forward Tab at {width}x{height}"
+                    assert forward_seen, (
+                        f"No main-content controls focused during forward Tab at {width}x{height}"
+                    )
 
                     # Reverse Shift+Tab from bottom of page (#violations filter reset) back to topbar
-                    page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                    page.evaluate(
+                        "() => window.scrollTo(0, document.body.scrollHeight)"
+                    )
                     page.locator("#filter-reset").focus()
 
                     seen_ids: set[str] = set()
@@ -174,7 +191,9 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                             break
 
                         desc = _describe_element(info)
-                        assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                        assert (
+                            float(info["top"]) >= float(info["topbarBottom"]) - 0.5
+                        ), (
                             f"Shift+Tab obscured {desc} on / at {width}x{height}: "
                             f"top={info['top']} < topbarBottom={info['topbarBottom']}"
                         )
@@ -186,7 +205,11 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     assert "clear-emergency-2" in seen_ids, (
                         f"#clear-emergency-2 was not reached via Shift+Tab at {width}x{height}"
                     )
-                    assert {"filter-status", "filter-lane", "filter-type"} <= seen_ids, (
+                    assert {
+                        "filter-status",
+                        "filter-lane",
+                        "filter-type",
+                    } <= seen_ids, (
                         f"#violations filter controls were not all reached via Shift+Tab at {width}x{height}: {seen_ids}"
                     )
                     assert seen_override_count == 4, (
@@ -210,10 +233,15 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                             };
                         }"""
                     )
-                    assert audit_metrics["auditTop"] >= audit_metrics["topbarBottom"] - 0.5, (
+                    assert (
+                        audit_metrics["auditTop"] >= audit_metrics["topbarBottom"] - 0.5
+                    ), (
                         f"#audit panel obscured by .topbar at {width}x{height}: {audit_metrics}"
                     )
-                    assert audit_metrics["headingTop"] >= audit_metrics["topbarBottom"] - 0.5, (
+                    assert (
+                        audit_metrics["headingTop"]
+                        >= audit_metrics["topbarBottom"] - 0.5
+                    ), (
                         f"#audit heading obscured by .topbar at {width}x{height}: {audit_metrics}"
                     )
 
@@ -238,19 +266,26 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                         info = _get_active_focus_metrics(page)
                         if info["inMain"]:
                             desc = _describe_element(info)
-                            assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                            assert (
+                                float(info["top"]) >= float(info["topbarBottom"]) - 0.5
+                            ), (
                                 f"Forward Tab obscured {desc} on /upload at {width}x{height}: "
                                 f"top={info['top']} < topbarBottom={info['topbarBottom']}"
                             )
                             if info["dropzoneTop"] is not None:
-                                assert float(info["dropzoneTop"]) >= float(info["topbarBottom"]) - 0.5, (
+                                assert (
+                                    float(info["dropzoneTop"])
+                                    >= float(info["topbarBottom"]) - 0.5
+                                ), (
                                     f"Forward Tab obscured #dropzone on /upload at {width}x{height}: {info}"
                                 )
                         if info.get("id") == "result-link":
                             break
 
                     # Reverse Shift+Tab from #result-link back through #upload-button and #dropzone
-                    page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                    page.evaluate(
+                        "() => window.scrollTo(0, document.body.scrollHeight)"
+                    )
                     page.locator("#result-link").focus()
 
                     upload_seen: set[str] = set()
@@ -260,12 +295,17 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                         if not info["inMain"]:
                             break
                         desc = _describe_element(info)
-                        assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                        assert (
+                            float(info["top"]) >= float(info["topbarBottom"]) - 0.5
+                        ), (
                             f"Shift+Tab obscured {desc} on /upload at {width}x{height}: "
                             f"top={info['top']} < topbarBottom={info['topbarBottom']}"
                         )
                         if info["dropzoneTop"] is not None:
-                            assert float(info["dropzoneTop"]) >= float(info["topbarBottom"]) - 0.5, (
+                            assert (
+                                float(info["dropzoneTop"])
+                                >= float(info["topbarBottom"]) - 0.5
+                            ), (
                                 f"Shift+Tab obscured #dropzone on /upload at {width}x{height}: {info}"
                             )
                         if info.get("id"):

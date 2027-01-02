@@ -23,7 +23,9 @@ def _write_test_jpeg(path: Path) -> bytes:
     path.parent.mkdir(parents=True, exist_ok=True)
     img = np.zeros((120, 160, 3), dtype=np.uint8)
     cv2.rectangle(img, (20, 20), (140, 100), (40, 180, 255), -1)
-    cv2.putText(img, "EVIDENCE", (28, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (10, 10, 10), 2)
+    cv2.putText(
+        img, "EVIDENCE", (28, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (10, 10, 10), 2
+    )
     ok, buf = cv2.imencode(".jpg", img)
     assert ok
     data = buf.tobytes()
@@ -67,7 +69,9 @@ def test_legacy_database_migrates_in_place_preserving_rows_and_creating_index(tm
     assert all(r["notes"] is None for r in rows)
 
     with db._connect() as c:
-        indexes = {r["name"] for r in c.execute("PRAGMA index_list(violations)").fetchall()}
+        indexes = {
+            r["name"] for r in c.execute("PRAGMA index_list(violations)").fetchall()
+        }
     assert "idx_violations_status_ts" in indexes
     db.close()
 
@@ -90,7 +94,10 @@ def test_purge_older_than_handles_missing_and_existing_snapshots(tmp_path):
     v3 = db.log_violation("RED_LIGHT", lane_id="east", snapshot=None)
 
     with db._connect() as conn:
-        conn.execute("UPDATE violations SET ts = ? WHERE id IN (?, ?)", ("2000-01-01T00:00:00+00:00", v1, v2))
+        conn.execute(
+            "UPDATE violations SET ts = ? WHERE id IN (?, ?)",
+            ("2000-01-01T00:00:00+00:00", v1, v2),
+        )
 
     removed = db.purge_older_than(days=30)
     assert removed == 2
@@ -107,13 +114,23 @@ def test_snapshot_endpoint_auth_content_type_and_path_traversal(app, client, tmp
     valid_path = snap_dir / "violation_20261224_100000_1.jpg"
     jpeg_bytes = _write_test_jpeg(valid_path)
 
-    valid_id = system.db.log_violation("RED_LIGHT", lane_id="north", snapshot=str(valid_path))
-    rel_id = system.db.log_violation("RED_LIGHT", lane_id="north", snapshot=valid_path.name)
-    missing_id = system.db.log_violation("RED_LIGHT", lane_id="north", snapshot=str(snap_dir / "missing.jpg"))
-    traversal_id = system.db.log_violation("RED_LIGHT", lane_id="north", snapshot="../../config/system_config.json")
+    valid_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="north", snapshot=str(valid_path)
+    )
+    rel_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="north", snapshot=valid_path.name
+    )
+    missing_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="north", snapshot=str(snap_dir / "missing.jpg")
+    )
+    traversal_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="north", snapshot="../../config/system_config.json"
+    )
     outside_file = tmp_path / "secret.jpg"
     outside_file.write_bytes(b"secret")
-    outside_id = system.db.log_violation("RED_LIGHT", lane_id="north", snapshot=str(outside_file))
+    outside_id = system.db.log_violation(
+        "RED_LIGHT", lane_id="north", snapshot=str(outside_file)
+    )
 
     # Unauthenticated request must receive 401.
     assert client.get(f"/api/violations/{valid_id}/snapshot").status_code == 401
@@ -138,9 +155,16 @@ def test_snapshot_endpoint_auth_content_type_and_path_traversal(app, client, tmp
         assert rel_resp.status_code == 200
         assert rel_resp.mimetype == "image/jpeg"
 
-        assert user_client.get(f"/api/violations/{missing_id}/snapshot").status_code == 404
-        assert user_client.get(f"/api/violations/{traversal_id}/snapshot").status_code == 404
-        assert user_client.get(f"/api/violations/{outside_id}/snapshot").status_code == 404
+        assert (
+            user_client.get(f"/api/violations/{missing_id}/snapshot").status_code == 404
+        )
+        assert (
+            user_client.get(f"/api/violations/{traversal_id}/snapshot").status_code
+            == 404
+        )
+        assert (
+            user_client.get(f"/api/violations/{outside_id}/snapshot").status_code == 404
+        )
         assert user_client.get("/api/violations/99999/snapshot").status_code == 404
 
 
@@ -151,7 +175,9 @@ def test_violations_filtering_pagination_and_compact_compatibility(admin_client,
         lane = "north" if i % 2 == 0 else "south"
         vtype = "RED_LIGHT" if i % 3 == 0 else "FOOTPATH"
         conf = round(0.50 + (i % 5) * 0.1, 2)
-        vid = db.log_violation(vtype, lane_id=lane, vehicle_class="car", confidence=conf)
+        vid = db.log_violation(
+            vtype, lane_id=lane, vehicle_class="car", confidence=conf
+        )
         ids.append(vid)
         day = 10 + (i // 10)
         with db._connect() as conn:
@@ -161,7 +187,9 @@ def test_violations_filtering_pagination_and_compact_compatibility(admin_client,
             )
 
     db.review_violation(ids[0], status="confirmed", reviewed_by="admin", notes="clear")
-    db.review_violation(ids[1], status="false_positive", reviewed_by="admin", notes="glare")
+    db.review_violation(
+        ids[1], status="false_positive", reviewed_by="admin", notes="glare"
+    )
 
     # Compact without filters preserves exact {"recent"} shape.
     compact = admin_client.get("/api/violations?compact=1")
@@ -178,7 +206,10 @@ def test_violations_filtering_pagination_and_compact_compatibility(admin_client,
     assert len(page1.json["recent"]) == 10
     assert len(page2.json["recent"]) == 10
     assert len(page3.json["recent"]) == 10
-    all_ids = [r["id"] for r in page1.json["recent"] + page2.json["recent"] + page3.json["recent"]]
+    all_ids = [
+        r["id"]
+        for r in page1.json["recent"] + page2.json["recent"] + page3.json["recent"]
+    ]
     assert len(set(all_ids)) == 30
 
     # Multi-facet filtering.
@@ -207,31 +238,54 @@ def test_single_and_bulk_review_rbac_csrf_and_audit_log(app):
     db.create_user("viewer1", hash_password("ViewerPass!123"), "viewer")
     db.create_user("operator1", hash_password("OperatorPass!123"), "operator")
 
-    v1 = db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.92)
-    v2 = db.log_violation("FOOTPATH", lane_id="east", vehicle_class="motorcycle", confidence=0.81)
-    v3 = db.log_violation("RED_LIGHT", lane_id="east", vehicle_class="bus", confidence=0.77)
+    v1 = db.log_violation(
+        "RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.92
+    )
+    v2 = db.log_violation(
+        "FOOTPATH", lane_id="east", vehicle_class="motorcycle", confidence=0.81
+    )
+    v3 = db.log_violation(
+        "RED_LIGHT", lane_id="east", vehicle_class="bus", confidence=0.77
+    )
 
     # Viewer receives 403 on review endpoints.
     viewer = app.test_client()
     login(viewer, "viewer1", "ViewerPass!123")
     v_csrf = page_csrf(viewer)
-    assert viewer.patch(
-        f"/api/violations/{v1}/review",
-        json={"status": "confirmed"},
-        headers={"X-CSRF-Token": v_csrf},
-    ).status_code == 403
-    assert viewer.post(
-        "/api/violations/bulk-review",
-        json={"ids": [v2, v3], "status": "false_positive"},
-        headers={"X-CSRF-Token": v_csrf},
-    ).status_code == 403
+    assert (
+        viewer.patch(
+            f"/api/violations/{v1}/review",
+            json={"status": "confirmed"},
+            headers={"X-CSRF-Token": v_csrf},
+        ).status_code
+        == 403
+    )
+    assert (
+        viewer.post(
+            "/api/violations/bulk-review",
+            json={"ids": [v2, v3], "status": "false_positive"},
+            headers={"X-CSRF-Token": v_csrf},
+        ).status_code
+        == 403
+    )
 
     # Operator needs CSRF token.
     operator = app.test_client()
     login(operator, "operator1", "OperatorPass!123")
     op_csrf = page_csrf(operator)
-    assert operator.patch(f"/api/violations/{v1}/review", json={"status": "confirmed"}).status_code == 403
-    assert operator.post("/api/violations/bulk-review", json={"ids": [v2, v3], "status": "false_positive"}).status_code == 403
+    assert (
+        operator.patch(
+            f"/api/violations/{v1}/review", json={"status": "confirmed"}
+        ).status_code
+        == 403
+    )
+    assert (
+        operator.post(
+            "/api/violations/bulk-review",
+            json={"ids": [v2, v3], "status": "false_positive"},
+        ).status_code
+        == 403
+    )
 
     # Single review succeeds and logs audit record.
     single = operator.patch(
@@ -246,21 +300,31 @@ def test_single_and_bulk_review_rbac_csrf_and_audit_log(app):
     assert single.json["violation"]["notes"] == "Verified red light crossing"
 
     # Invalid status / missing violation ID.
-    assert operator.patch(
-        f"/api/violations/{v1}/review",
-        json={"status": "invalid"},
-        headers={"X-CSRF-Token": op_csrf},
-    ).status_code == 400
-    assert operator.patch(
-        "/api/violations/99999/review",
-        json={"status": "confirmed"},
-        headers={"X-CSRF-Token": op_csrf},
-    ).status_code == 404
+    assert (
+        operator.patch(
+            f"/api/violations/{v1}/review",
+            json={"status": "invalid"},
+            headers={"X-CSRF-Token": op_csrf},
+        ).status_code
+        == 400
+    )
+    assert (
+        operator.patch(
+            "/api/violations/99999/review",
+            json={"status": "confirmed"},
+            headers={"X-CSRF-Token": op_csrf},
+        ).status_code
+        == 404
+    )
 
     # Bulk review updates all selected rows and writes one summary audit entry.
     bulk = operator.post(
         "/api/violations/bulk-review",
-        json={"ids": [v2, v3], "status": "false_positive", "notes": "Sun glare on east camera"},
+        json={
+            "ids": [v2, v3],
+            "status": "false_positive",
+            "notes": "Sun glare on east camera",
+        },
         headers={"X-CSRF-Token": op_csrf},
     )
     assert bulk.status_code == 200
@@ -289,13 +353,23 @@ def test_export_csv_and_json_filters_timestamps_and_formula_neutralization(app, 
     db = app.extensions["traffic"]["system"].db
     db.create_user("viewer1", hash_password("ViewerPass!123"), "viewer")
 
-    v1 = db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="=CMD|'/C calc'!A0", confidence=0.95)
-    v2 = db.log_violation("FOOTPATH", lane_id="south", vehicle_class="+truck", confidence=0.88)
-    v3 = db.log_violation("RED_LIGHT", lane_id="west", vehicle_class="car", confidence=0.72)
+    v1 = db.log_violation(
+        "RED_LIGHT", lane_id="north", vehicle_class="=CMD|'/C calc'!A0", confidence=0.95
+    )
+    v2 = db.log_violation(
+        "FOOTPATH", lane_id="south", vehicle_class="+truck", confidence=0.88
+    )
+    v3 = db.log_violation(
+        "RED_LIGHT", lane_id="west", vehicle_class="car", confidence=0.72
+    )
 
-    db.review_violation(v1, status="confirmed", reviewed_by="admin", notes="@SUM(A1:A2)")
+    db.review_violation(
+        v1, status="confirmed", reviewed_by="admin", notes="@SUM(A1:A2)"
+    )
     db.review_violation(v2, status="confirmed", reviewed_by="admin", notes="-1+1")
-    db.review_violation(v3, status="false_positive", reviewed_by="admin", notes="ignored")
+    db.review_violation(
+        v3, status="false_positive", reviewed_by="admin", notes="ignored"
+    )
 
     # Unauthenticated export rejected.
     assert client.get("/api/violations/export.csv").status_code == 401
@@ -353,8 +427,20 @@ def test_dashboard_review_workflow_playwright_end_to_end(app, tmp_path):
     _write_test_jpeg(snap2)
 
     system.db.create_user("viewer1", hash_password("ViewerPass!123"), "viewer")
-    v1 = system.db.log_violation("RED_LIGHT", lane_id="north", vehicle_class="car", confidence=0.93, snapshot=str(snap1))
-    v2 = system.db.log_violation("FOOTPATH", lane_id="south", vehicle_class="motorcycle", confidence=0.86, snapshot=str(snap2))
+    v1 = system.db.log_violation(
+        "RED_LIGHT",
+        lane_id="north",
+        vehicle_class="car",
+        confidence=0.93,
+        snapshot=str(snap1),
+    )
+    v2 = system.db.log_violation(
+        "FOOTPATH",
+        lane_id="south",
+        vehicle_class="motorcycle",
+        confidence=0.86,
+        snapshot=str(snap2),
+    )
 
     server = make_server("127.0.0.1", 0, app, threaded=True)
     port = server.server_port
@@ -381,15 +467,26 @@ def test_dashboard_review_workflow_playwright_end_to_end(app, tmp_path):
                 page.wait_for_selector(f'tr.violation-row[data-id="{v1}"]')
 
                 # Open review drawer via Review button, check snapshot loaded and Escape focus restoration.
-                trigger = page.locator(f'tr.violation-row[data-id="{v1}"] button.open-review').last
+                trigger = page.locator(
+                    f'tr.violation-row[data-id="{v1}"] button.open-review'
+                ).last
                 trigger.click()
                 page.wait_for_selector("#review-drawer:not(.hidden)")
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "review-close"
-                page.wait_for_function("() => document.getElementById('review-snapshot-img').naturalWidth > 0")
+                assert (
+                    page.evaluate(
+                        "() => document.activeElement && document.activeElement.id"
+                    )
+                    == "review-close"
+                )
+                page.wait_for_function(
+                    "() => document.getElementById('review-snapshot-img').naturalWidth > 0"
+                )
 
                 page.keyboard.press("Escape")
                 page.wait_for_selector("#review-drawer.hidden", state="hidden")
-                assert page.evaluate("() => document.activeElement && document.activeElement.dataset.id") == str(v1)
+                assert page.evaluate(
+                    "() => document.activeElement && document.activeElement.dataset.id"
+                ) == str(v1)
 
                 # Re-open, add note, and confirm violation.
                 trigger.click()
@@ -413,7 +510,9 @@ def test_dashboard_review_workflow_playwright_end_to_end(app, tmp_path):
                 page.check(f'input.violation-check[data-id="{v2}"]')
                 page.wait_for_selector("#bulk-review-bar:not(.hidden)")
                 page.click("#bulk-false-positive")
-                page.wait_for_function("() => document.querySelectorAll('tr.violation-row').length === 0")
+                page.wait_for_function(
+                    "() => document.querySelectorAll('tr.violation-row').length === 0"
+                )
                 assert system.db.get_violation(v2)["status"] == "false_positive"
                 context.close()
 
@@ -433,9 +532,13 @@ def test_dashboard_review_workflow_playwright_end_to_end(app, tmp_path):
                 assert v_page.locator("#export-csv").count() == 1
                 assert v_page.locator("#export-json").count() == 1
 
-                v_page.locator(f'tr.violation-row[data-id="{v1}"] button.open-review').last.click()
+                v_page.locator(
+                    f'tr.violation-row[data-id="{v1}"] button.open-review'
+                ).last.click()
                 v_page.wait_for_selector("#review-drawer:not(.hidden)")
-                v_page.wait_for_function("() => document.getElementById('review-snapshot-img').naturalWidth > 0")
+                v_page.wait_for_function(
+                    "() => document.getElementById('review-snapshot-img').naturalWidth > 0"
+                )
                 v_ctx.close()
             finally:
                 browser.close()

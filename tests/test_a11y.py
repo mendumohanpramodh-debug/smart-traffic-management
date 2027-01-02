@@ -7,7 +7,13 @@ from pathlib import Path
 from core.security import hash_password
 from tests.conftest import login
 
-STYLE_CSS = Path(__file__).resolve().parent.parent / "dashboard" / "static" / "css" / "style.css"
+STYLE_CSS = (
+    Path(__file__).resolve().parent.parent
+    / "dashboard"
+    / "static"
+    / "css"
+    / "style.css"
+)
 
 
 class _TopnavParser(HTMLParser):
@@ -79,13 +85,22 @@ def test_base_live_regions_mounted_on_authenticated_and_error_pages(admin_client
 def test_index_semantic_roles_and_password_feedback_alerts(admin_client):
     body = admin_client.get("/").get_data(as_text=True)
     assert '<strong id="status-text" role="status" aria-live="off">' in body
-    assert '<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">' in body
+    assert (
+        '<div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">'
+        in body
+    )
 
     changed = admin_client.get("/?password=changed").get_data(as_text=True)
-    assert '<div class="alert alert-success" role="status">Password changed.</div>' in changed
+    assert (
+        '<div class="alert alert-success" role="status">Password changed.</div>'
+        in changed
+    )
 
     wrong = admin_client.get("/?password=wrong").get_data(as_text=True)
-    assert '<div class="alert alert-error" role="alert">Current password is incorrect.</div>' in wrong
+    assert (
+        '<div class="alert alert-error" role="alert">Current password is incorrect.</div>'
+        in wrong
+    )
 
     invalid = admin_client.get("/?password=invalid").get_data(as_text=True)
     assert (
@@ -98,8 +113,14 @@ def test_index_semantic_roles_and_password_feedback_alerts(admin_client):
 def test_upload_semantic_roles_and_no_live_on_elapsed_status(admin_client):
     body = admin_client.get("/upload").get_data(as_text=True)
     assert '<span id="upload-status" class="muted"></span>' in body
-    assert '<div id="result-panel" class="result hidden" role="status" aria-live="off">' in body
-    assert '<div id="upload-error" class="alert alert-error hidden" role="alert" aria-live="off"></div>' in body
+    assert (
+        '<div id="result-panel" class="result hidden" role="status" aria-live="off">'
+        in body
+    )
+    assert (
+        '<div id="upload-error" class="alert alert-error hidden" role="alert" aria-live="off"></div>'
+        in body
+    )
 
 
 def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
@@ -185,4 +206,3 @@ def test_panel_audit_sets_scroll_margin_top():
     assert re.search(r"\bscroll-margin-top\s*:\s*[1-9]\d*(px|rem)\b", match.group(1)), (
         ".panel-audit must set scroll-margin-top so sticky .topbar does not cover the Audit trail heading"
     )
-

@@ -11,7 +11,9 @@ from tests.conftest import SAMPLE_VIDEO
 def test_live_worker_paces_file_playback(system):
     from dashboard.worker import LiveWorker
 
-    worker = LiveWorker(system, source=str(SAMPLE_VIDEO), max_process_fps=5, stream_fps=10)
+    worker = LiveWorker(
+        system, source=str(SAMPLE_VIDEO), max_process_fps=5, stream_fps=10
+    )
     worker.start()
     try:
         time.sleep(2.2)

@@ -14,10 +14,11 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 VALID_VIOLATION_STATUSES = ("pending", "confirmed", "false_positive")
 
@@ -237,7 +238,7 @@ def _hash_session_id(session_id: str) -> str:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _hour_bucket(ts: str) -> str:
@@ -339,9 +340,15 @@ class Database:
 
     def _migrate_violations(self, conn: sqlite3.Connection) -> None:
         """Idempotently add review workflow columns and indexes to existing databases."""
-        existing = {row["name"] for row in conn.execute("PRAGMA table_info(violations)").fetchall()}
+        existing = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(violations)").fetchall()
+        }
         migrations = (
-            ("status", "ALTER TABLE violations ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'"),
+            (
+                "status",
+                "ALTER TABLE violations ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
+            ),
             ("reviewed_by", "ALTER TABLE violations ADD COLUMN reviewed_by TEXT"),
             ("reviewed_at", "ALTER TABLE violations ADD COLUMN reviewed_at TEXT"),
             ("notes", "ALTER TABLE violations ADD COLUMN notes TEXT"),
@@ -349,14 +356,19 @@ class Database:
         for column, ddl in migrations:
             if column not in existing:
                 conn.execute(ddl)
-        conn.execute("UPDATE violations SET status = 'pending' WHERE status IS NULL OR status = ''")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_violations_status_ts ON violations(status, ts)")
+        conn.execute(
+            "UPDATE violations SET status = 'pending' WHERE status IS NULL OR status = ''"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_violations_status_ts ON violations(status, ts)"
+        )
 
     def _backfill_rollups(self, conn: sqlite3.Connection) -> None:
         """Idempotently populate hourly rollup tables when upgrading an existing DB."""
         if (
             conn.execute("SELECT 1 FROM hourly_lane_metrics LIMIT 1").fetchone() is None
-            and conn.execute("SELECT 1 FROM lane_metrics LIMIT 1").fetchone() is not None
+            and conn.execute("SELECT 1 FROM lane_metrics LIMIT 1").fetchone()
+            is not None
         ):
             conn.execute(
                 "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
@@ -376,8 +388,10 @@ class Database:
                 "ON CONFLICT(hour_ts, type) DO NOTHING"
             )
         if (
-            conn.execute("SELECT 1 FROM hourly_signal_events LIMIT 1").fetchone() is None
-            and conn.execute("SELECT 1 FROM signal_events LIMIT 1").fetchone() is not None
+            conn.execute("SELECT 1 FROM hourly_signal_events LIMIT 1").fetchone()
+            is None
+            and conn.execute("SELECT 1 FROM signal_events LIMIT 1").fetchone()
+            is not None
         ):
             conn.execute(
                 "INSERT INTO hourly_signal_events (hour_ts, event_count) "
@@ -470,6 +484,8 @@ class Database:
                     snapshot,
                 ),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into violations did not return a lastrowid")
             conn.execute(
                 "INSERT INTO hourly_violations (hour_ts, type, violation_count) VALUES (?, ?, 1) "
                 "ON CONFLICT(hour_ts, type) DO UPDATE SET violation_count = violation_count + 1",
@@ -503,13 +519,20 @@ class Database:
             )
         self._invalidate_summary_cache()
 
-    def log_lane_metrics(self, lane_counts: dict[str, int], levels: dict[str, str]) -> None:
+    def log_lane_metrics(
+        self, lane_counts: dict[str, int], levels: dict[str, str]
+    ) -> None:
         ts = utc_now()
-        rows = [(ts, lane, int(count), levels.get(lane, "")) for lane, count in lane_counts.items()]
+        rows = [
+            (ts, lane, int(count), levels.get(lane, ""))
+            for lane, count in lane_counts.items()
+        ]
         if not rows:
             return
         hour_ts = _hour_bucket(ts)
-        rollup_rows = [(hour_ts, lane, int(count)) for lane, count in lane_counts.items()]
+        rollup_rows = [
+            (hour_ts, lane, int(count)) for lane, count in lane_counts.items()
+        ]
         with self._connect() as conn:
             conn.executemany(
                 "INSERT INTO lane_metrics (ts, lane_id, vehicle_count, density_level) VALUES (?,?,?,?)",
@@ -525,7 +548,14 @@ class Database:
             )
         self._invalidate_summary_cache()
 
-    def audit(self, username: str | None, role: str | None, action: str, detail: str = "", ip: str = "") -> None:
+    def audit(
+        self,
+        username: str | None,
+        role: str | None,
+        action: str,
+        detail: str = "",
+        ip: str = "",
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO audit_log (ts, username, role, action, detail, ip) VALUES (?,?,?,?,?,?)",
@@ -533,7 +563,15 @@ class Database:
             )
 
     def log_upload(self, **kwargs: Any) -> int:
-        fields = ("filename", "original_name", "frames", "detections", "violations", "output_path", "username")
+        fields = (
+            "filename",
+            "original_name",
+            "frames",
+            "detections",
+            "violations",
+            "output_path",
+            "username",
+        )
         values = [kwargs.get(f) for f in fields]
         ts = utc_now()
         hour_ts = _hour_bucket(ts)
@@ -547,12 +585,16 @@ class Database:
                 "ON CONFLICT(hour_ts) DO UPDATE SET upload_count = upload_count + 1",
                 (hour_ts,),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into uploads did not return a lastrowid")
             lastrowid = int(cur.lastrowid)
         self._invalidate_summary_cache()
         return lastrowid
 
     # -- users ----------------------------------------------------------
-    def create_user(self, username: str, password_hash: str, role: str = "viewer") -> None:
+    def create_user(
+        self, username: str, password_hash: str, role: str = "viewer"
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO users (username, password_hash, role, created_at) VALUES (?,?,?,?)",
@@ -569,12 +611,17 @@ class Database:
 
     def list_users(self) -> list[dict]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT id, username, role, active, created_at FROM users ORDER BY id").fetchall()
+            rows = conn.execute(
+                "SELECT id, username, role, active, created_at FROM users ORDER BY id"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def set_user_active(self, username: str, active: bool) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("UPDATE users SET active=? WHERE username=?", (1 if active else 0, username))
+            cur = conn.execute(
+                "UPDATE users SET active=? WHERE username=?",
+                (1 if active else 0, username),
+            )
             if cur.rowcount > 0 and not active:
                 conn.execute(
                     "UPDATE sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL",
@@ -583,9 +630,11 @@ class Database:
             return cur.rowcount > 0
 
     # -- sessions -------------------------------------------------------
-    def create_session(self, username: str, ttl: int | float | timedelta = 8 * 3600) -> str:
+    def create_session(
+        self, username: str, ttl: int | float | timedelta = 8 * 3600
+    ) -> str:
         raw_sid = secrets.token_urlsafe(32)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         delta = ttl if isinstance(ttl, timedelta) else timedelta(seconds=float(ttl))
         created_at = now.isoformat(timespec="seconds")
         expires_at = (now + delta).isoformat(timespec="seconds")
@@ -634,7 +683,9 @@ class Database:
 
     def purge_expired_sessions(self) -> int:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),))
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?", (utc_now(),)
+            )
             return cur.rowcount
 
     # -- webhooks & alert deliveries ------------------------------------
@@ -678,6 +729,8 @@ class Database:
                     now,
                 ),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("INSERT into webhook_rules did not return a rowid")
             rule_id = int(cur.lastrowid)
             row = conn.execute(
                 "SELECT id, name, url, events, secret, cooldown_seconds, enabled, created_at, updated_at "
@@ -761,7 +814,9 @@ class Database:
 
     def delete_webhook_rule(self, rule_id: int) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM webhook_rules WHERE id = ?", (int(rule_id),))
+            cur = conn.execute(
+                "DELETE FROM webhook_rules WHERE id = ?", (int(rule_id),)
+            )
             return cur.rowcount > 0
 
     def log_webhook_delivery(
@@ -795,9 +850,15 @@ class Database:
                     int(duration_ms) if duration_ms is not None else None,
                 ),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError(
+                    "INSERT into webhook_deliveries did not return a rowid"
+                )
             return int(cur.lastrowid)
 
-    def recent_webhook_deliveries(self, limit: int = 50, *, rule_id: int | None = None) -> list[dict]:
+    def recent_webhook_deliveries(
+        self, limit: int = 50, *, rule_id: int | None = None
+    ) -> list[dict]:
         sql = (
             "SELECT id, ts, rule_id, rule_name, event_type, target_url, status, "
             "http_status, attempts, error, duration_ms "
@@ -879,7 +940,9 @@ class Database:
             select_params.extend([int(limit), max(0, int(offset))])
 
         with self._connect() as conn:
-            total_row = conn.execute(f"SELECT COUNT(*) FROM violations{where}", params).fetchone()
+            total_row = conn.execute(
+                f"SELECT COUNT(*) FROM violations{where}", params
+            ).fetchone()
             total = int(total_row[0]) if total_row else 0
             if total == 0 or (limit is not None and max(0, int(offset)) >= total):
                 return [], total
@@ -991,9 +1054,13 @@ class Database:
         return [dict(r) for r in rows]
 
     def violation_count(self, hours: int = 24) -> int:
-        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        since = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(
+            timespec="seconds"
+        )
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)).fetchone()
+            row = conn.execute(
+                "SELECT COUNT(*) FROM violations WHERE ts>=?", (since,)
+            ).fetchone()
         return int(row[0]) if row else 0
 
     def summary(self, hours: int = 24) -> dict:
@@ -1004,7 +1071,7 @@ class Database:
                 return _copy_summary(cached[1])
             version = self._summary_cache_version
 
-        since_dt = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=hours)
+        since_dt = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=hours)
         since = since_dt.isoformat(timespec="seconds")
         has_partial_hour = since_dt.minute != 0 or since_dt.second != 0
         if has_partial_hour:
@@ -1060,7 +1127,9 @@ class Database:
                     "SELECT type, COUNT(*) AS n FROM violations WHERE ts >= ? AND ts < ? GROUP BY type",
                     (since, first_full_hour),
                 ).fetchall():
-                    violation_counts[row["type"]] = violation_counts.get(row["type"], 0) + int(row["n"])
+                    violation_counts[row["type"]] = violation_counts.get(
+                        row["type"], 0
+                    ) + int(row["n"])
 
                 for row in conn.execute(
                     "SELECT lane_id, SUM(vehicle_count) AS total_count, COUNT(*) AS n "
@@ -1076,7 +1145,11 @@ class Database:
 
         violations_by_type = dict(
             sorted(
-                ((vtype, count) for vtype, count in violation_counts.items() if count > 0),
+                (
+                    (vtype, count)
+                    for vtype, count in violation_counts.items()
+                    if count > 0
+                ),
                 key=lambda item: (-item[1], item[0]),
             )
         )
@@ -1097,12 +1170,17 @@ class Database:
         if self._summary_cache_ttl > 0:
             with self._cache_lock:
                 if self._summary_cache_version == version:
-                    self._summary_cache[hours] = (time.monotonic() + self._summary_cache_ttl, result)
+                    self._summary_cache[hours] = (
+                        time.monotonic() + self._summary_cache_ttl,
+                        result,
+                    )
 
         return _copy_summary(result)
 
     def purge_older_than(self, days: int = 90) -> int:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(
+            timespec="seconds"
+        )
         cutoff_hour = _hour_bucket(cutoff)
         next_cutoff_hour = _next_hour_bucket(cutoff)
         now = utc_now()
@@ -1114,36 +1192,57 @@ class Database:
                 (cutoff,),
             ).fetchall()
             snapshot_paths = [str(r["snapshot"]) for r in snap_rows if r["snapshot"]]
-            for table in ("violations", "signal_events", "lane_metrics", "audit_log", "uploads", "webhook_deliveries"):
+            for table in (
+                "violations",
+                "signal_events",
+                "lane_metrics",
+                "audit_log",
+                "uploads",
+                "webhook_deliveries",
+            ):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
                 removed += cur.rowcount
 
-            conn.execute("DELETE FROM hourly_violations WHERE hour_ts < ?", (cutoff_hour,))
-            conn.execute("DELETE FROM hourly_signal_events WHERE hour_ts < ?", (cutoff_hour,))
-            conn.execute("DELETE FROM hourly_lane_metrics WHERE hour_ts < ?", (cutoff_hour,))
+            conn.execute(
+                "DELETE FROM hourly_violations WHERE hour_ts < ?", (cutoff_hour,)
+            )
+            conn.execute(
+                "DELETE FROM hourly_signal_events WHERE hour_ts < ?", (cutoff_hour,)
+            )
+            conn.execute(
+                "DELETE FROM hourly_lane_metrics WHERE hour_ts < ?", (cutoff_hour,)
+            )
             conn.execute("DELETE FROM hourly_uploads WHERE hour_ts < ?", (cutoff_hour,))
 
             if cutoff != cutoff_hour:
-                conn.execute("DELETE FROM hourly_violations WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "DELETE FROM hourly_violations WHERE hour_ts = ?", (cutoff_hour,)
+                )
                 conn.execute(
                     "INSERT INTO hourly_violations (hour_ts, type, violation_count) "
                     "SELECT ?, type, COUNT(*) FROM violations WHERE ts >= ? AND ts < ? GROUP BY type",
                     (cutoff_hour, cutoff_hour, next_cutoff_hour),
                 )
-                conn.execute("DELETE FROM hourly_signal_events WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "DELETE FROM hourly_signal_events WHERE hour_ts = ?", (cutoff_hour,)
+                )
                 conn.execute(
                     "INSERT INTO hourly_signal_events (hour_ts, event_count) "
                     "SELECT ?, COUNT(*) FROM signal_events WHERE ts >= ? AND ts < ? HAVING COUNT(*) > 0",
                     (cutoff_hour, cutoff_hour, next_cutoff_hour),
                 )
-                conn.execute("DELETE FROM hourly_lane_metrics WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "DELETE FROM hourly_lane_metrics WHERE hour_ts = ?", (cutoff_hour,)
+                )
                 conn.execute(
                     "INSERT INTO hourly_lane_metrics (hour_ts, lane_id, vehicle_count_sum, sample_count) "
                     "SELECT ?, lane_id, SUM(vehicle_count), COUNT(*) "
                     "FROM lane_metrics WHERE ts >= ? AND ts < ? GROUP BY lane_id",
                     (cutoff_hour, cutoff_hour, next_cutoff_hour),
                 )
-                conn.execute("DELETE FROM hourly_uploads WHERE hour_ts = ?", (cutoff_hour,))
+                conn.execute(
+                    "DELETE FROM hourly_uploads WHERE hour_ts = ?", (cutoff_hour,)
+                )
                 conn.execute(
                     "INSERT INTO hourly_uploads (hour_ts, upload_count) "
                     "SELECT ?, COUNT(*) FROM uploads WHERE ts >= ? AND ts < ? HAVING COUNT(*) > 0",

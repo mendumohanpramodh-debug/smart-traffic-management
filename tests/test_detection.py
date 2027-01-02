@@ -51,11 +51,11 @@ def test_lane_assignment_uses_ground_point():
     density = TrafficDensityDetector(detector_config())
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     detections = [
-        det([10, 10, 30, 40]),   # bottom-centre (20, 40) -> north
-        det([70, 20, 90, 40]),   # (80, 40) -> east
-        det([70, 70, 90, 90]),   # (80, 90) -> south
-        det([10, 70, 30, 90]),   # (20, 90) -> west
-        det([45, 10, 55, 20]),   # (50, 20) on a boundary, not inside any
+        det([10, 10, 30, 40]),  # bottom-centre (20, 40) -> north
+        det([70, 20, 90, 40]),  # (80, 40) -> east
+        det([70, 70, 90, 90]),  # (80, 90) -> south
+        det([10, 70, 30, 90]),  # (20, 90) -> west
+        det([45, 10, 55, 20]),  # (50, 20) on a boundary, not inside any
     ]
     analysis = density.process_frame(frame, detections)
     assert analysis["lane_counts"] == {"north": 1, "east": 1, "south": 1, "west": 1}
@@ -99,6 +99,7 @@ def test_iou_and_tracker_identity():
 
 def test_iou_matrix_matches_scalar_iou_and_handles_degenerate_boxes():
     import warnings
+
     from detection.tracker import _iou_matrix
 
     det_boxes = [
@@ -148,7 +149,10 @@ def test_tracker_multi_vehicle_matching_and_numpy_fallback_equivalence(monkeypat
         for frame_dets in frames:
             tracks = tracker.update(frame_dets)
             snapshots.append(
-                ([(t.track_id, t.bbox, t.hits, t.last_seen) for t in tracks], sorted(tracker.tracks.keys()))
+                (
+                    [(t.track_id, t.bbox, t.hits, t.last_seen) for t in tracks],
+                    sorted(tracker.tracks.keys()),
+                )
             )
         return snapshots
 
@@ -169,6 +173,7 @@ def test_tracker_multi_vehicle_matching_and_numpy_fallback_equivalence(monkeypat
 
 def test_tracker_exact_iou_threshold_and_edge_cases(monkeypatch):
     import warnings
+
     import detection.tracker as tracker_mod
 
     # [0,0,10,10] vs [5,0,15,10]: inter=50, union=150 -> IoU = 1/3
@@ -231,7 +236,10 @@ def test_red_light_violation_fires_once_on_stop_line_crossing(tmp_path):
     violation = result["red_light_violations"][0]
     assert violation["type"] == "RED_LIGHT"
     assert violation["lane_id"] == "south"
-    assert violation["snapshot"] and (tmp_path / violation["snapshot"].split("/")[-1]).exists()
+    assert (
+        violation["snapshot"]
+        and (tmp_path / violation["snapshot"].split("/")[-1]).exists()
+    )
 
     # The same track must not be flagged twice.
     again = detector.analyze(
@@ -274,7 +282,12 @@ def test_unmapped_vehicle_cannot_trigger_red_light(tmp_path):
 
 def test_per_lane_stop_lines(tmp_path):
     config = detector_config()
-    config["stopline"] = {"enabled": True, "y": 0.6, "lane": "south", "y_by_lane": {"north": 0.4}}
+    config["stopline"] = {
+        "enabled": True,
+        "y": 0.6,
+        "lane": "south",
+        "y_by_lane": {"north": 0.4},
+    }
     detector = ViolationDetector(config, snapshot_dir=tmp_path)
     assert detector._line_y(100, "north") == pytest.approx(40.0)
     assert detector._line_y(100, "south") == pytest.approx(60.0)
@@ -330,7 +343,10 @@ def test_parse_stopline_config_defaults_and_overrides():
     assert parsed.enabled is False
     assert parsed.y == pytest.approx(0.0)
     assert parsed.lane == "west"
-    assert parsed.y_by_lane == {"north": pytest.approx(0.45), "east": pytest.approx(500.0)}
+    assert parsed.y_by_lane == {
+        "north": pytest.approx(0.45),
+        "east": pytest.approx(500.0),
+    }
 
 
 def test_active_stoplines_handles_empty_none_and_populated_maps():
@@ -364,7 +380,14 @@ def test_violation_detector_stopline_defaults_and_unlisted_lane_fallback(tmp_pat
 
     # Unlisted lane falls back to stopline.y while listed lane uses y_by_lane.
     per_lane_detector = ViolationDetector(
-        {"stopline": {"enabled": True, "y": 0.6, "lane": "south", "y_by_lane": {"north": 0.4}}},
+        {
+            "stopline": {
+                "enabled": True,
+                "y": 0.6,
+                "lane": "south",
+                "y_by_lane": {"north": 0.4},
+            }
+        },
         snapshot_dir=tmp_path,
     )
     assert per_lane_detector._line_y(200, "north") == pytest.approx(80.0)
@@ -392,7 +415,9 @@ def test_footpath_region_violation(tmp_path):
     assert result["counts"]["footpath"] == 1
 
 
-def test_violation_detector_caches_prepared_footpath_polygons_and_rebuilds_on_resize(tmp_path, monkeypatch):
+def test_violation_detector_caches_prepared_footpath_polygons_and_rebuilds_on_resize(
+    tmp_path, monkeypatch
+):
     from shapely.prepared import PreparedGeometry
 
     import detection.violations as violations_mod
@@ -456,7 +481,9 @@ def test_violation_detector_caches_prepared_footpath_polygons_and_rebuilds_on_re
     assert isinstance(raw, Polygon)
 
 
-def test_violation_detector_skips_invalid_footpath_regions_and_caches_none(tmp_path, monkeypatch):
+def test_violation_detector_skips_invalid_footpath_regions_and_caches_none(
+    tmp_path, monkeypatch
+):
     import detection.violations as violations_mod
 
     config = detector_config()
@@ -543,14 +570,27 @@ def test_traffic_density_caches_prepared_lane_polygons(monkeypatch):
 
 def test_draw_detections_matches_reference_for_non_overlapping_lanes():
     import cv2
+
     from detection.traffic_density import DENSITY_COLORS
 
     config = detector_config()
     config["lanes"] = {
-        "north": {"name": "north", "region": [[0.05, 0.05], [0.40, 0.05], [0.40, 0.40], [0.05, 0.40]]},
-        "east": {"name": "east", "region": [[0.60, 0.05], [0.95, 0.05], [0.95, 0.40], [0.60, 0.40]]},
-        "south": {"name": "south", "region": [[0.60, 0.60], [0.95, 0.60], [0.95, 0.95], [0.60, 0.95]]},
-        "west": {"name": "west", "region": [[0.05, 0.60], [0.40, 0.60], [0.40, 0.95], [0.05, 0.95]]},
+        "north": {
+            "name": "north",
+            "region": [[0.05, 0.05], [0.40, 0.05], [0.40, 0.40], [0.05, 0.40]],
+        },
+        "east": {
+            "name": "east",
+            "region": [[0.60, 0.05], [0.95, 0.05], [0.95, 0.40], [0.60, 0.40]],
+        },
+        "south": {
+            "name": "south",
+            "region": [[0.60, 0.60], [0.95, 0.60], [0.95, 0.95], [0.60, 0.95]],
+        },
+        "west": {
+            "name": "west",
+            "region": [[0.05, 0.60], [0.40, 0.60], [0.40, 0.95], [0.05, 0.95]],
+        },
     }
     density = TrafficDensityDetector(config)
     analysis = {
@@ -585,14 +625,50 @@ def test_draw_detections_matches_reference_for_non_overlapping_lanes():
         cv2.polylines(expected, [pts], True, color, 2)
         label = f"{lane.upper()} {count} {level}"
         x, y = int(region[0][0]), max(18, int(region[0][1]) - 8)
-        cv2.putText(expected, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(expected, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+        cv2.putText(
+            expected,
+            label,
+            (x, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 0, 0),
+            3,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            expected,
+            label,
+            (x, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            1,
+            cv2.LINE_AA,
+        )
     for d in detections:
         x1, y1, x2, y2 = d["bbox"]
         cv2.rectangle(expected, (x1, y1), (x2, y2), (0, 220, 0), 2)
-        tag = f'{d["name"]} {d["confidence"]:.2f}'
-        cv2.putText(expected, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 2, cv2.LINE_AA)
-        cv2.putText(expected, tag, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
+        tag = f"{d['name']} {d['confidence']:.2f}"
+        cv2.putText(
+            expected,
+            tag,
+            (x1, max(14, y1 - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (0, 0, 0),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            expected,
+            tag,
+            (x1, max(14, y1 - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (0, 255, 0),
+            1,
+            cv2.LINE_AA,
+        )
 
     assert np.array_equal(actual, expected)
 
@@ -624,7 +700,10 @@ def test_draw_detections_blends_once_for_four_lanes(monkeypatch):
     "lanes",
     [
         {},
-        {"empty": {"name": "empty", "region": []}, "line": {"name": "line", "region": [[0, 0], [1, 1]]}},
+        {
+            "empty": {"name": "empty", "region": []},
+            "line": {"name": "line", "region": [[0, 0], [1, 1]]},
+        },
     ],
 )
 def test_draw_detections_skips_blending_when_no_valid_lanes(monkeypatch, lanes):
@@ -641,7 +720,9 @@ def test_draw_detections_skips_blending_when_no_valid_lanes(monkeypatch, lanes):
     def fail_add_weighted(*args, **kwargs):
         nonlocal calls
         calls += 1
-        raise AssertionError("cv2.addWeighted should not be called when no valid lanes exist")
+        raise AssertionError(
+            "cv2.addWeighted should not be called when no valid lanes exist"
+        )
 
     monkeypatch.setattr(cv2, "addWeighted", fail_add_weighted)
     density.draw_detections(frame, {})
@@ -655,7 +736,9 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
     density.draw_detections(frame_small, {})
 
     cached_first = {lane: density._pts_cache[(lane, 320, 240)] for lane in QUADRANTS}
-    assert all(pts is not None and pts.dtype == np.int32 for pts in cached_first.values())
+    assert all(
+        pts is not None and pts.dtype == np.int32 for pts in cached_first.values()
+    )
 
     # Second call at the same dimensions must reuse the exact cached arrays.
     density.draw_detections(frame_small, {})
@@ -672,17 +755,24 @@ def test_draw_detections_reuses_cached_lane_pts_and_handles_resize():
         assert not np.array_equal(hd_pts, first_pts)
 
 
-def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retaining_ids(config_dict, monkeypatch):
+def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retaining_ids(
+    config_dict, monkeypatch
+):
     from detection.tracker import Track
     from main import SmartTrafficManagementSystem
 
-    system = SmartTrafficManagementSystem(config=config_dict, setup_logs=False, persist=False)
+    system = SmartTrafficManagementSystem(
+        config=config_dict, setup_logs=False, persist=False
+    )
     assert not hasattr(system, "_unique_tracks")
 
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     scripted_detections = [
         [det([10, 10, 40, 40]), det([60, 10, 90, 40])],  # 2 new tracks (ids 1, 2)
-        [det([12, 12, 42, 42]), det([60, 60, 90, 90])],  # 1 re-matched (id 1) + 1 new (id 3)
+        [
+            det([12, 12, 42, 42]),
+            det([60, 60, 90, 90]),
+        ],  # 1 re-matched (id 1) + 1 new (id 3)
         [det([14, 14, 44, 44]), det([62, 62, 92, 92])],  # 2 re-matched (ids 1, 3)
         [],  # empty frame
     ]
@@ -713,9 +803,33 @@ def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retainin
 
     # Multiple new tracks returned out of ID order in one frame must all be counted.
     unordered_tracks = [
-        Track(track_id=12, bbox=[10, 10, 30, 30], name="car", confidence=0.9, centroid=(20.0, 20.0), first_seen=1, last_seen=1),
-        Track(track_id=10, bbox=[40, 10, 60, 30], name="car", confidence=0.9, centroid=(50.0, 20.0), first_seen=1, last_seen=1),
-        Track(track_id=4, bbox=[70, 10, 90, 30], name="car", confidence=0.9, centroid=(80.0, 20.0), first_seen=1, last_seen=1),
+        Track(
+            track_id=12,
+            bbox=[10, 10, 30, 30],
+            name="car",
+            confidence=0.9,
+            centroid=(20.0, 20.0),
+            first_seen=1,
+            last_seen=1,
+        ),
+        Track(
+            track_id=10,
+            bbox=[40, 10, 60, 30],
+            name="car",
+            confidence=0.9,
+            centroid=(50.0, 20.0),
+            first_seen=1,
+            last_seen=1,
+        ),
+        Track(
+            track_id=4,
+            bbox=[70, 10, 90, 30],
+            name="car",
+            confidence=0.9,
+            centroid=(80.0, 20.0),
+            first_seen=1,
+            last_seen=1,
+        ),
     ]
     scripted_detections.append([])
     monkeypatch.setattr(system.tracker, "update", lambda _dets: unordered_tracks)
@@ -724,7 +838,9 @@ def test_unique_vehicles_counter_tracks_new_rematched_and_reset_without_retainin
     assert system._highest_track_id == 12
 
 
-def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_now(tmp_path):
+def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_now(
+    tmp_path,
+):
     config = detector_config()
     config["violations"]["cooldown_seconds"] = 8
     detector = ViolationDetector(config, snapshot_dir=tmp_path)
@@ -755,4 +871,3 @@ def test_violation_detector_prunes_expired_cooldowns_and_handles_non_monotonic_n
     assert detector._cooldown_ok("red:2", 124.0) is True
     assert detector._cooldown_ok("red:1", 128.0) is True
     assert list(detector._last_seen.keys()) == ["red:2", "red:1"]
-

@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from pathlib import Path
 
 import cv2
 
@@ -31,7 +30,9 @@ class LiveWorker:
         alert_dispatcher=None,
     ):
         self.system = system
-        self.source = source if source is not None else system.config.get("camera_source", 0)
+        self.source = (
+            source if source is not None else system.config.get("camera_source", 0)
+        )
         self.max_process_fps = max(0.2, float(max_process_fps))
         self.stream_fps = max(1.0, float(stream_fps))
         self.alert_dispatcher = alert_dispatcher
@@ -47,10 +48,16 @@ class LiveWorker:
         self._stream_degraded = False
 
     def _emit_stream_alert(self, state: str, error: str = "") -> None:
-        dispatcher = self.alert_dispatcher or getattr(self.system, "alert_dispatcher", None)
+        dispatcher = self.alert_dispatcher or getattr(
+            self.system, "alert_dispatcher", None
+        )
         if dispatcher is None:
             return
-        dedup_key = f"camera_disconnect:{state}" if state == "recovered" else "camera_disconnect"
+        dedup_key = (
+            f"camera_disconnect:{state}"
+            if state == "recovered"
+            else "camera_disconnect"
+        )
         dispatcher.emit(
             "camera_disconnect",
             {"state": state, "source": self.source_label, "error": error},
@@ -63,7 +70,9 @@ class LiveWorker:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="traffic-live-worker", daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, name="traffic-live-worker", daemon=True
+        )
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -77,9 +86,13 @@ class LiveWorker:
             "source": self.source_label,
             "frames_read": self.frames_read,
             "frames_processed": self.frames_processed,
-            "last_frame_age_seconds": round(time.time() - self.last_frame_at, 2) if self.last_frame_at else None,
+            "last_frame_age_seconds": round(time.time() - self.last_frame_at, 2)
+            if self.last_frame_at
+            else None,
             "last_error": self.last_error,
-            "uptime_seconds": round(time.time() - self.started_at, 1) if self.started_at else 0,
+            "uptime_seconds": round(time.time() - self.started_at, 1)
+            if self.started_at
+            else 0,
         }
 
     # ------------------------------------------------------------------
@@ -116,7 +129,9 @@ class LiveWorker:
 
         # A file must be paced against the wall clock; otherwise OpenCV reads it
         # as fast as the CPU allows and the "live" feed loops many times a second.
-        video_fps = cap.get(cv2.CAP_PROP_FPS) or float(self.system.config.get("fps", 25))
+        video_fps = cap.get(cv2.CAP_PROP_FPS) or float(
+            self.system.config.get("fps", 25)
+        )
         frame_interval = 1.0 / max(1.0, float(video_fps)) if is_file else 0.0
         next_frame_at = time.monotonic()
 
@@ -171,11 +186,15 @@ class LiveWorker:
 
                 if now - last_encode >= stream_interval:
                     annotated = (
-                        self.system.draw_complete_analysis(frame, last_results, include_hud=False)
+                        self.system.draw_complete_analysis(
+                            frame, last_results, include_hud=False
+                        )
                         if last_results
                         else frame
                     )
-                    ok, buffer = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                    ok, buffer = cv2.imencode(
+                        ".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+                    )
                     if ok:
                         self.system.set_latest_jpeg(buffer.tobytes())
                         self.last_frame_at = time.time()

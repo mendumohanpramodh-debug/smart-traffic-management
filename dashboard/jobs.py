@@ -7,7 +7,7 @@ import copy
 import threading
 import time
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
 TERMINAL = ("done", "error")
 
@@ -17,7 +17,9 @@ class JobQueueFullError(RuntimeError):
 
 
 class JobManager:
-    def __init__(self, max_jobs: int = 50, max_workers: int = 1, max_queue_size: int = 4):
+    def __init__(
+        self, max_jobs: int = 50, max_workers: int = 1, max_queue_size: int = 4
+    ):
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
         self.max_jobs = max(1, int(max_jobs))
@@ -90,7 +92,9 @@ class JobManager:
                             progress["frames_total"] = total
                             progress["frames_done"] = total
                         if result.get("frames_processed") is not None:
-                            progress["frames_processed"] = max(0, int(result["frames_processed"]))
+                            progress["frames_processed"] = max(
+                                0, int(result["frames_processed"])
+                            )
                     progress["percent"] = 100
             except Exception as exc:  # pragma: no cover - user supplied video
                 with self._lock:
@@ -116,7 +120,11 @@ class JobManager:
         frames_processed: int = 0,
     ) -> None:
         done = max(0, int(frames_done))
-        total = int(frames_total) if frames_total is not None and int(frames_total) > 0 else None
+        total = (
+            int(frames_total)
+            if frames_total is not None and int(frames_total) > 0
+            else None
+        )
         processed = max(0, int(frames_processed))
         percent = min(100, max(0, round((done / total) * 100))) if total else None
         with self._lock:
@@ -152,5 +160,7 @@ class JobManager:
         with self._lock:
             return [
                 copy.deepcopy(j)
-                for j in sorted(self._jobs.values(), key=lambda j: j["created"], reverse=True)
+                for j in sorted(
+                    self._jobs.values(), key=lambda j: j["created"], reverse=True
+                )
             ]

@@ -68,8 +68,16 @@ class _StructureParser(HTMLParser):
             self._current_link["text"] = (self._current_link["text"] or "").strip()
             self.nav_links.append(self._current_link)
             self._current_link = None
-        elif tag in ("h1", "h2", "h3", "h4", "h5", "h6") and self._current_heading_level is not None:
-            self.headings.append((self._current_heading_level, "".join(self._current_heading_text).strip()))
+        elif (
+            tag in ("h1", "h2", "h3", "h4", "h5", "h6")
+            and self._current_heading_level is not None
+        ):
+            self.headings.append(
+                (
+                    self._current_heading_level,
+                    "".join(self._current_heading_text).strip(),
+                )
+            )
             self._current_heading_level = None
             self._current_heading_text = []
         elif tag == "caption" and self._in_caption and self._current_table is not None:
@@ -97,7 +105,7 @@ def _assert_sequential_headings(headings: list[tuple[int, str]]) -> None:
     h1s = [text for level, text in headings if level == 1]
     assert len(h1s) == 1, f"expected exactly one h1, found {headings}"
     assert headings[0][0] == 1, f"first heading should be h1, found {headings}"
-    for (prev_level, _), (curr_level, _) in zip(headings, headings[1:]):
+    for (prev_level, _), (curr_level, _) in zip(headings, headings[1:], strict=False):
         assert curr_level <= prev_level + 1, f"heading level skipped: {headings}"
 
 
@@ -148,7 +156,7 @@ def test_dashboard_shell_navigation_headings_and_tables(admin_client):
 
     assert len(parsed.tables) == 3
     expected_cols = [9, 5, 5]
-    for table, col_count in zip(parsed.tables, expected_cols):
+    for table, col_count in zip(parsed.tables, expected_cols, strict=True):
         assert table["caption"], "data table must have a descriptive caption"
         assert "sr-only" in (table["caption_class"] or "").split()
         ths = table["ths"]
@@ -191,13 +199,21 @@ def test_error_pages_shell_navigation_and_single_h1(admin_client, app):
     _assert_sequential_headings(parsed_404.headings)
     assert parsed_404.headings == [(1, "404")]
     assert all(link["aria-current"] is None for link in parsed_404.nav_links)
-    assert all("active" not in (link["class"] or "").split() for link in parsed_404.nav_links)
+    assert all(
+        "active" not in (link["class"] or "").split() for link in parsed_404.nav_links
+    )
 
     with app.test_request_context("/forbidden"):
-        html_403 = render_template("error.html", code=403, message="You do not have permission to view this page.")
+        html_403 = render_template(
+            "error.html",
+            code=403,
+            message="You do not have permission to view this page.",
+        )
     parsed_403 = _parse(html_403)
     _assert_shared_shell(parsed_403)
     _assert_sequential_headings(parsed_403.headings)
     assert parsed_403.headings == [(1, "403")]
     assert all(link["aria-current"] is None for link in parsed_403.nav_links)
-    assert all("active" not in (link["class"] or "").split() for link in parsed_403.nav_links)
+    assert all(
+        "active" not in (link["class"] or "").split() for link in parsed_403.nav_links
+    )

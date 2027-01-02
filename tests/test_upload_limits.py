@@ -20,11 +20,19 @@ from tests.conftest import base_config, login, page_csrf
 
 def _make_video(path: Path, frames: int, fps: float = 10.0) -> Path:
     width, height = 160, 120
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
     assert writer.isOpened(), "video writer unavailable"
     for idx in range(frames):
         frame = np.zeros((height, width, 3), dtype=np.uint8)
-        cv2.rectangle(frame, (10 + (idx % 20) * 4, 40), (50 + (idx % 20) * 4, 80), (200, 200, 200), -1)
+        cv2.rectangle(
+            frame,
+            (10 + (idx % 20) * 4, 40),
+            (50 + (idx % 20) * 4, 80),
+            (200, 200, 200),
+            -1,
+        )
         writer.write(frame)
     writer.release()
     return path
@@ -101,7 +109,7 @@ def test_job_manager_bounds_concurrency_and_queue():
 
         try:
             jm.submit("j4", work)
-            assert False, "expected JobQueueFullError"
+            raise AssertionError("expected JobQueueFullError")
         except JobQueueFullError:
             pass
 
@@ -121,7 +129,9 @@ def test_job_manager_bounds_concurrency_and_queue():
         jm.shutdown(wait=True)
 
 
-def test_concurrent_uploads_respect_max_workers_reuse_detector_and_clean_inputs(tmp_path, monkeypatch):
+def test_concurrent_uploads_respect_max_workers_reuse_detector_and_clean_inputs(
+    tmp_path, monkeypatch
+):
     app, cfg = _make_app(
         tmp_path,
         monkeypatch,
@@ -176,7 +186,9 @@ def test_concurrent_uploads_respect_max_workers_reuse_detector_and_clean_inputs(
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            responses = [f.result() for f in [pool.submit(upload_one, i) for i in range(5)]]
+            responses = [
+                f.result() for f in [pool.submit(upload_one, i) for i in range(5)]
+            ]
 
         assert all(status == 202 for status, _ in responses), responses
         job_ids = [payload["job_id"] for _, payload in responses]
@@ -188,10 +200,14 @@ def test_concurrent_uploads_respect_max_workers_reuse_detector_and_clean_inputs(
 
         intervals = [(j["started"], j["finished"]) for j in jobs]
         assert _peak_interval_concurrency(intervals) <= 1
-        assert detector_inits == 0, f"detectors were reloaded {detector_inits} times during uploads"
+        assert detector_inits == 0, (
+            f"detectors were reloaded {detector_inits} times during uploads"
+        )
 
         uploads_dir = Path(cfg["uploads"]["dir"])
-        leftover_inputs = [p for p in uploads_dir.iterdir() if not p.name.startswith(".")]
+        leftover_inputs = [
+            p for p in uploads_dir.iterdir() if not p.name.startswith(".")
+        ]
         assert leftover_inputs == [], f"leftover upload inputs found: {leftover_inputs}"
     finally:
         app.extensions["traffic"]["jobs"].shutdown(wait=True)
@@ -262,7 +278,9 @@ def test_upload_rejects_when_queue_is_full_and_cleans_up(tmp_path, monkeypatch):
         app.extensions["traffic"]["worker"].stop()
 
 
-def test_upload_enforces_max_frames_and_duration_at_probe_and_read_loop(tmp_path, monkeypatch):
+def test_upload_enforces_max_frames_and_duration_at_probe_and_read_loop(
+    tmp_path, monkeypatch
+):
     app, cfg = _make_app(tmp_path, monkeypatch, max_frames=5, max_duration_seconds=1.0)
     client = app.test_client()
     login(client)
@@ -436,7 +454,9 @@ def test_output_retention_cleanup_and_api_purge(tmp_path, monkeypatch):
     login(client)
     token = page_csrf(client)
     try:
-        resp = client.post("/api/purge", json={"days": 30}, headers={"X-CSRF-Token": token})
+        resp = client.post(
+            "/api/purge", json={"days": 30}, headers={"X-CSRF-Token": token}
+        )
         assert resp.status_code == 200
         assert resp.json["removed"] >= 1
         assert resp.json["removed_files"] >= 2

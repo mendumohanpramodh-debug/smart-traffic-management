@@ -18,7 +18,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from core.db import Database, utc_now
@@ -42,7 +43,12 @@ ALERT_EVENT_LABELS: dict[str, str] = {
     "test": "Test alert",
 }
 
-_BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+}
 _BLOCKED_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal")
 
 
@@ -50,7 +56,9 @@ class WebhookURLError(ValueError):
     """Raised when a webhook target URL fails scheme or SSRF validation."""
 
 
-def _unwrap_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+def _unwrap_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         return ip.ipv4_mapped
     return ip
@@ -88,7 +96,9 @@ def validate_webhook_url(
     if len(cleaned) > 2048:
         raise WebhookURLError("webhook URL is too long (max 2048 characters)")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in cleaned):
-        raise WebhookURLError("webhook URL must not contain whitespace or control characters")
+        raise WebhookURLError(
+            "webhook URL must not contain whitespace or control characters"
+        )
 
     parsed = urlsplit(cleaned)
     scheme = (parsed.scheme or "").lower()
@@ -111,7 +121,9 @@ def validate_webhook_url(
     if allow_private:
         return cleaned
 
-    if hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES):
+    if hostname in _BLOCKED_HOSTNAMES or any(
+        hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES
+    ):
         raise WebhookURLError(f"webhook host {hostname!r} is not allowed")
 
     # Check IP literal first.
@@ -122,15 +134,23 @@ def validate_webhook_url(
 
     if literal_ip is not None:
         if _is_disallowed_ip(literal_ip):
-            raise WebhookURLError(f"webhook target IP {literal_ip} is blocked by SSRF policy")
+            raise WebhookURLError(
+                f"webhook target IP {literal_ip} is blocked by SSRF policy"
+            )
         return cleaned
 
     resolve_fn = resolver or socket.getaddrinfo
     try:
-        infos = resolve_fn(hostname, port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+        infos = resolve_fn(
+            hostname,
+            port or (443 if scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
     except OSError as exc:
         if require_dns:
-            raise WebhookURLError(f"could not resolve webhook host {hostname!r}: {exc}") from exc
+            raise WebhookURLError(
+                f"could not resolve webhook host {hostname!r}: {exc}"
+            ) from exc
         return cleaned
 
     if not infos and require_dns:
@@ -140,7 +160,7 @@ def validate_webhook_url(
         sockaddr = info[4]
         if not sockaddr:
             continue
-        raw_ip = sockaddr[0]
+        raw_ip = str(sockaddr[0])
         # Strip IPv6 zone identifier if present.
         if "%" in raw_ip:
             raw_ip = raw_ip.split("%", 1)[0]
@@ -149,7 +169,9 @@ def validate_webhook_url(
         except ValueError:
             continue
         if _is_disallowed_ip(resolved_ip):
-            raise WebhookURLError(f"webhook host {hostname!r} resolved to blocked IP {resolved_ip}")
+            raise WebhookURLError(
+                f"webhook host {hostname!r} resolved to blocked IP {resolved_ip}"
+            )
 
     return cleaned
 
@@ -180,11 +202,17 @@ def serialize_webhook_rule(rule: dict[str, Any]) -> dict[str, Any]:
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Block HTTP redirects to prevent SSRF redirect bypasses."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # pragma: no cover - defensive
-        raise urllib.error.HTTPError(req.full_url, code, f"redirect blocked ({code})", headers, fp)
+    def redirect_request(
+        self, req, fp, code, msg, headers, newurl
+    ):  # pragma: no cover - defensive
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirect blocked ({code})", headers, fp
+        )
 
 
-def _default_http_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+def _default_http_post(
+    url: str, body: bytes, headers: dict[str, str], timeout: float
+) -> tuple[int, str]:
     opener = urllib.request.build_opener(_NoRedirectHandler())
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
@@ -214,23 +242,53 @@ class AlertDispatcher:
         max_retries: int | None = None,
         backoff_seconds: float | None = None,
         allow_private_urls: bool | None = None,
-        sender: Callable[[str, bytes, dict[str, str], float], tuple[int, str]] | None = None,
+        sender: Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
+        | None = None,
         resolver: Callable[..., list] | None = None,
     ) -> None:
-        alerts_cfg = (config or {}).get("alerts", {}) if isinstance(config, dict) else {}
+        alerts_cfg = (
+            (config or {}).get("alerts", {}) if isinstance(config, dict) else {}
+        )
         self.db = db
-        self.queue_size = max(1, int(queue_size if queue_size is not None else alerts_cfg.get("queue_size", 256)))
+        self.queue_size = max(
+            1,
+            int(
+                queue_size
+                if queue_size is not None
+                else alerts_cfg.get("queue_size", 256)
+            ),
+        )
         self.timeout_seconds = max(
             0.2,
-            float(timeout_seconds if timeout_seconds is not None else alerts_cfg.get("timeout_seconds", 5.0)),
+            float(
+                timeout_seconds
+                if timeout_seconds is not None
+                else alerts_cfg.get("timeout_seconds", 5.0)
+            ),
         )
-        self.max_retries = max(1, min(int(max_retries if max_retries is not None else alerts_cfg.get("max_retries", 3)), 5))
+        self.max_retries = max(
+            1,
+            min(
+                int(
+                    max_retries
+                    if max_retries is not None
+                    else alerts_cfg.get("max_retries", 3)
+                ),
+                5,
+            ),
+        )
         self.backoff_seconds = max(
             0.0,
-            float(backoff_seconds if backoff_seconds is not None else alerts_cfg.get("backoff_seconds", 0.5)),
+            float(
+                backoff_seconds
+                if backoff_seconds is not None
+                else alerts_cfg.get("backoff_seconds", 0.5)
+            ),
         )
         self.allow_private_urls = bool(
-            allow_private_urls if allow_private_urls is not None else alerts_cfg.get("allow_private_urls", False)
+            allow_private_urls
+            if allow_private_urls is not None
+            else alerts_cfg.get("allow_private_urls", False)
         )
         self._sender = sender or _default_http_post
         self._resolver = resolver
@@ -248,7 +306,9 @@ class AlertDispatcher:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="traffic-alert-dispatcher", daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, name="traffic-alert-dispatcher", daemon=True
+        )
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -262,7 +322,9 @@ class AlertDispatcher:
             delivered = self._delivered_count
             failed = self._failed_count
         return {
-            "running": bool(self._thread and self._thread.is_alive() and not self._stop.is_set()),
+            "running": bool(
+                self._thread and self._thread.is_alive() and not self._stop.is_set()
+            ),
             "queued": self._queue.qsize(),
             "queue_size": self.queue_size,
             "dropped_events": dropped,
@@ -293,7 +355,9 @@ class AlertDispatcher:
         except queue.Full:
             with self._lock:
                 self._dropped_events += 1
-            logger.warning("alert queue full (%s); dropped event %s", self.queue_size, event_type)
+            logger.warning(
+                "alert queue full (%s); dropped event %s", self.queue_size, event_type
+            )
             return False
 
     def send_test(self, rule: dict[str, Any]) -> dict[str, Any]:
@@ -311,7 +375,9 @@ class AlertDispatcher:
         }
         return self._deliver(rule, envelope, max_attempts=1)
 
-    def _within_cooldown(self, rule_id: int, dedup_key: str, cooldown_seconds: int) -> bool:
+    def _within_cooldown(
+        self, rule_id: int, dedup_key: str, cooldown_seconds: int
+    ) -> bool:
         if cooldown_seconds <= 0:
             return False
         now = time.monotonic()
@@ -323,7 +389,13 @@ class AlertDispatcher:
             self._last_sent[key] = now
         return False
 
-    def _deliver(self, rule: dict[str, Any], envelope: dict[str, Any], *, max_attempts: int | None = None) -> dict[str, Any]:
+    def _deliver(
+        self,
+        rule: dict[str, Any],
+        envelope: dict[str, Any],
+        *,
+        max_attempts: int | None = None,
+    ) -> dict[str, Any]:
         event_type = str(envelope["event"])
         payload_obj = {
             "id": envelope["id"],
@@ -332,7 +404,9 @@ class AlertDispatcher:
             "source": envelope.get("source", "smart-traffic"),
             "data": envelope.get("data", {}),
         }
-        body = json.dumps(payload_obj, separators=(",", ":"), sort_keys=False).encode("utf-8")
+        body = json.dumps(payload_obj, separators=(",", ":"), sort_keys=False).encode(
+            "utf-8"
+        )
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "SmartTraffic-Webhook/2.0",
@@ -384,7 +458,9 @@ class AlertDispatcher:
                 "duration_ms": duration_ms,
             }
 
-        attempts_limit = max(1, int(max_attempts if max_attempts is not None else self.max_retries))
+        attempts_limit = max(
+            1, int(max_attempts if max_attempts is not None else self.max_retries)
+        )
         http_status: int | None = None
         last_error = ""
         delivered = False
@@ -455,7 +531,9 @@ class AlertDispatcher:
             try:
                 self._deliver(rule, envelope)
             except Exception as exc:  # pragma: no cover - defensive
-                logger.warning("webhook delivery failed for rule %s: %s", rule.get("id"), exc)
+                logger.warning(
+                    "webhook delivery failed for rule %s: %s", rule.get("id"), exc
+                )
 
     def _run(self) -> None:
         while not self._stop.is_set():

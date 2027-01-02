@@ -4,7 +4,7 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import core.db as db_mod
 from core.db import Database
@@ -30,7 +30,9 @@ def test_violation_signal_metrics_audit_and_uploads(tmp_path):
         snapshot="/tmp/snap.jpg",
     )
     assert violation_id == 1
-    db.log_signal_event("north", "GREEN", previous_state="RED", reason="test", duration=8)
+    db.log_signal_event(
+        "north", "GREEN", previous_state="RED", reason="test", duration=8
+    )
     db.log_lane_metrics({"north": 4, "south": 0}, {"north": "LIGHT", "south": "CLEAR"})
     db.audit("admin", "admin", "login", "ok", "127.0.0.1")
     upload_id = db.log_upload(
@@ -146,13 +148,21 @@ def test_summary_queries_use_covering_indexes(tmp_path):
             ).fetchall()
         ]
 
-    assert any("SEARCH uploads USING COVERING INDEX idx_uploads_ts" in line for line in uploads_plan), uploads_plan
-    assert not any(line.startswith("SCAN uploads") for line in uploads_plan), uploads_plan
     assert any(
-        "SEARCH violations USING COVERING INDEX idx_violations_ts_type" in line for line in violations_plan
+        "SEARCH uploads USING COVERING INDEX idx_uploads_ts" in line
+        for line in uploads_plan
+    ), uploads_plan
+    assert not any(line.startswith("SCAN uploads") for line in uploads_plan), (
+        uploads_plan
+    )
+    assert any(
+        "SEARCH violations USING COVERING INDEX idx_violations_ts_type" in line
+        for line in violations_plan
     ), violations_plan
     assert any(
-        "SEARCH lane_metrics USING COVERING INDEX idx_lane_metrics_ts_lane_count" in line for line in lane_metrics_plan
+        "SEARCH lane_metrics USING COVERING INDEX idx_lane_metrics_ts_lane_count"
+        in line
+        for line in lane_metrics_plan
     ), lane_metrics_plan
     db.close()
 
@@ -184,7 +194,9 @@ def test_summary_cache_copy_isolation_and_write_invalidation(tmp_path):
     assert s1["violations"] == 1
     assert s1["violations_by_type"] == {"RED_LIGHT": 1}
 
-    db.log_signal_event("north", "GREEN", previous_state="RED", reason="test", duration=5)
+    db.log_signal_event(
+        "north", "GREEN", previous_state="RED", reason="test", duration=5
+    )
     assert db.summary(24)["signal_changes"] == 1
 
     db.log_lane_metrics({"north": 6, "south": 2}, {"north": "MEDIUM", "south": "LIGHT"})
@@ -233,7 +245,9 @@ def test_summary_cache_ttl_expires(tmp_path):
 
 def test_concurrent_summary_metrics_and_password_changes(tmp_path):
     db = Database(tmp_path / "traffic.db")
-    store = UserStore(db, bootstrap_user="admin", bootstrap_password="InitialPassword!1")
+    store = UserStore(
+        db, bootstrap_user="admin", bootstrap_password="InitialPassword!1"
+    )
     db.create_user("operator", hash_password("OpPass!1"), "operator")
 
     errors: list[BaseException] = []
@@ -254,7 +268,10 @@ def test_concurrent_summary_metrics_and_password_changes(tmp_path):
         try:
             barrier.wait()
             for i in range(25):
-                db.log_lane_metrics({"north": i % 10, "south": (i + 3) % 10}, {"north": "LIGHT", "south": "LIGHT"})
+                db.log_lane_metrics(
+                    {"north": i % 10, "south": (i + 3) % 10},
+                    {"north": "LIGHT", "south": "LIGHT"},
+                )
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
@@ -292,7 +309,10 @@ def test_violation_count_filters_by_window(tmp_path):
     db.log_violation("RED_LIGHT", lane_id="north")
     old_id = db.log_violation("FOOTPATH", lane_id="west")
     with db._connect() as conn:
-        conn.execute("UPDATE violations SET ts=? WHERE id=?", ("2000-01-01T00:00:00+00:00", old_id))
+        conn.execute(
+            "UPDATE violations SET ts=? WHERE id=?",
+            ("2000-01-01T00:00:00+00:00", old_id),
+        )
     assert db.violation_count(hours=24) == 1
     assert db.violation_count(hours=24) == db.summary(hours=24)["violations"]
 
@@ -309,7 +329,10 @@ def test_session_lifecycle_revocation_and_purge(tmp_path):
 
     # Raw session ID is hashed before storage
     with db._connect() as conn:
-        stored_ids = {r["session_id"] for r in conn.execute("SELECT session_id FROM sessions").fetchall()}
+        stored_ids = {
+            r["session_id"]
+            for r in conn.execute("SELECT session_id FROM sessions").fetchall()
+        }
     assert sid1 not in stored_ids
     assert sid2 not in stored_ids
 
@@ -355,8 +378,12 @@ def test_session_lifecycle_revocation_and_purge(tmp_path):
 
 
 def _raw_summary(conn: sqlite3.Connection, since: str, hours: int) -> dict:
-    signals = conn.execute("SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)).fetchone()[0]
-    uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)).fetchone()[0]
+    signals = conn.execute(
+        "SELECT COUNT(*) FROM signal_events WHERE ts>=?", (since,)
+    ).fetchone()[0]
+    uploads = conn.execute(
+        "SELECT COUNT(*) FROM uploads WHERE ts>=?", (since,)
+    ).fetchone()[0]
     by_type = conn.execute(
         "SELECT type, COUNT(*) AS n FROM violations WHERE ts>=? GROUP BY type ORDER BY n DESC, type ASC",
         (since,),
@@ -399,28 +426,58 @@ def test_hourly_rollup_summary_parity_across_boundaries(tmp_path, monkeypatch):
     }
 
     # Populate across multiple hours around both partial and exact boundaries.
-    base_now = datetime(2026, 6, 15, 14, 30, 0, tzinfo=timezone.utc)
+    base_now = datetime(2026, 6, 15, 14, 30, 0, tzinfo=UTC)
     samples = [
         # Strictly outside 24h window (25h ago)
         (base_now - timedelta(hours=25), "FOOTPATH", {"north": 10, "south": 20}),
         # Inside oldest partial hour of 24h window, BEFORE since (14:15 vs since 14:30)
-        (datetime(2026, 6, 14, 14, 15, 0, tzinfo=timezone.utc), "RED_LIGHT", {"north": 3, "south": 9}),
+        (
+            datetime(2026, 6, 14, 14, 15, 0, tzinfo=UTC),
+            "RED_LIGHT",
+            {"north": 3, "south": 9},
+        ),
         # Exactly ON since boundary (14:30:00)
-        (datetime(2026, 6, 14, 14, 30, 0, tzinfo=timezone.utc), "RED_LIGHT", {"north": 5, "south": 1}),
+        (
+            datetime(2026, 6, 14, 14, 30, 0, tzinfo=UTC),
+            "RED_LIGHT",
+            {"north": 5, "south": 1},
+        ),
         # Inside oldest partial hour, AFTER since (14:45:00)
-        (datetime(2026, 6, 14, 14, 45, 0, tzinfo=timezone.utc), "WRONG_WAY", {"north": 7, "south": 3}),
+        (
+            datetime(2026, 6, 14, 14, 45, 0, tzinfo=UTC),
+            "WRONG_WAY",
+            {"north": 7, "south": 3},
+        ),
         # Complete full hours inside window
-        (datetime(2026, 6, 14, 15, 0, 0, tzinfo=timezone.utc), "RED_LIGHT", {"north": 4, "south": 6}),
-        (datetime(2026, 6, 15, 2, 10, 5, tzinfo=timezone.utc), "FOOTPATH", {"north": 8, "east": 12}),
+        (
+            datetime(2026, 6, 14, 15, 0, 0, tzinfo=UTC),
+            "RED_LIGHT",
+            {"north": 4, "south": 6},
+        ),
+        (
+            datetime(2026, 6, 15, 2, 10, 5, tzinfo=UTC),
+            "FOOTPATH",
+            {"north": 8, "east": 12},
+        ),
         # Current hour
-        (datetime(2026, 6, 15, 14, 20, 0, tzinfo=timezone.utc), "RED_LIGHT", {"north": 2, "south": 4}),
+        (
+            datetime(2026, 6, 15, 14, 20, 0, tzinfo=UTC),
+            "RED_LIGHT",
+            {"north": 2, "south": 4},
+        ),
     ]
     for ts_dt, vtype, lane_counts in samples:
         _patch_now(monkeypatch, ts_dt)
         db.log_violation(vtype, lane_id="north")
         db.log_signal_event("north", "GREEN", previous_state="RED")
         db.log_lane_metrics(lane_counts, {k: "MEDIUM" for k in lane_counts})
-        db.log_upload(filename="clip.mp4", original_name="clip.mp4", frames=1, detections=1, violations=0)
+        db.log_upload(
+            filename="clip.mp4",
+            original_name="clip.mp4",
+            frames=1,
+            detections=1,
+            violations=0,
+        )
 
     # Check partial-hour boundary (now = 14:30:00 -> since = previous day 14:30:00)
     _patch_now(monkeypatch, base_now)
@@ -430,7 +487,7 @@ def test_hourly_rollup_summary_parity_across_boundaries(tmp_path, monkeypatch):
             assert db.summary(hours) == _raw_summary(conn, since, hours)
 
     # Check exact hour boundary (now = 15:00:00 -> since = previous day 15:00:00)
-    exact_now = datetime(2026, 6, 15, 15, 0, 0, tzinfo=timezone.utc)
+    exact_now = datetime(2026, 6, 15, 15, 0, 0, tzinfo=UTC)
     _patch_now(monkeypatch, exact_now)
     with db._connect() as conn:
         for hours in (1, 24, 48):
@@ -468,7 +525,7 @@ def test_startup_backfill_upgrades_existing_db_idempotently(tmp_path, monkeypatc
         );
         """
     )
-    fixed_now = datetime(2026, 6, 15, 12, 25, 0, tzinfo=timezone.utc)
+    fixed_now = datetime(2026, 6, 15, 12, 25, 0, tzinfo=UTC)
     timestamps = [
         (fixed_now - timedelta(hours=30)).isoformat(timespec="seconds"),
         (fixed_now - timedelta(hours=10)).isoformat(timespec="seconds"),
@@ -476,10 +533,21 @@ def test_startup_backfill_upgrades_existing_db_idempotently(tmp_path, monkeypatc
         (fixed_now - timedelta(minutes=5)).isoformat(timespec="seconds"),
     ]
     for idx, ts in enumerate(timestamps):
-        raw_conn.execute("INSERT INTO violations (ts, type) VALUES (?, ?)", (ts, "RED_LIGHT" if idx % 2 == 0 else "FOOTPATH"))
-        raw_conn.execute("INSERT INTO signal_events (ts, lane_id, new_state) VALUES (?, 'north', 'GREEN')", (ts,))
-        raw_conn.execute("INSERT INTO lane_metrics (ts, lane_id, vehicle_count) VALUES (?, 'north', ?)", (ts, idx * 3 + 1))
-        raw_conn.execute("INSERT INTO uploads (ts, filename) VALUES (?, ?)", (ts, f"u{idx}.mp4"))
+        raw_conn.execute(
+            "INSERT INTO violations (ts, type) VALUES (?, ?)",
+            (ts, "RED_LIGHT" if idx % 2 == 0 else "FOOTPATH"),
+        )
+        raw_conn.execute(
+            "INSERT INTO signal_events (ts, lane_id, new_state) VALUES (?, 'north', 'GREEN')",
+            (ts,),
+        )
+        raw_conn.execute(
+            "INSERT INTO lane_metrics (ts, lane_id, vehicle_count) VALUES (?, 'north', ?)",
+            (ts, idx * 3 + 1),
+        )
+        raw_conn.execute(
+            "INSERT INTO uploads (ts, filename) VALUES (?, ?)", (ts, f"u{idx}.mp4")
+        )
     raw_conn.commit()
     raw_conn.close()
 
@@ -504,24 +572,30 @@ def test_startup_backfill_upgrades_existing_db_idempotently(tmp_path, monkeypatc
 
 def test_purge_reconciles_expired_and_cutoff_hour_rollups(tmp_path, monkeypatch):
     db = Database(tmp_path / "traffic.db", summary_cache_ttl=0.0)
-    fixed_now = datetime(2026, 6, 15, 10, 30, 0, tzinfo=timezone.utc)
+    fixed_now = datetime(2026, 6, 15, 10, 30, 0, tzinfo=UTC)
     # With days=2, cutoff is 2026-06-13T10:30:00+00:00, cutoff_hour is 10:00:00.
     points = [
         # Strictly before cutoff_hour -> should be fully purged
-        (datetime(2026, 6, 13, 9, 15, 0, tzinfo=timezone.utc), "FOOTPATH", 10),
+        (datetime(2026, 6, 13, 9, 15, 0, tzinfo=UTC), "FOOTPATH", 10),
         # Inside cutoff_hour, before cutoff -> should be purged, bucket reconciled
-        (datetime(2026, 6, 13, 10, 10, 0, tzinfo=timezone.utc), "RED_LIGHT", 20),
+        (datetime(2026, 6, 13, 10, 10, 0, tzinfo=UTC), "RED_LIGHT", 20),
         # Inside cutoff_hour, at/after cutoff -> must remain in reconciled bucket
-        (datetime(2026, 6, 13, 10, 45, 0, tzinfo=timezone.utc), "RED_LIGHT", 4),
+        (datetime(2026, 6, 13, 10, 45, 0, tzinfo=UTC), "RED_LIGHT", 4),
         # Recent -> must remain
-        (datetime(2026, 6, 15, 9, 0, 0, tzinfo=timezone.utc), "WRONG_WAY", 8),
+        (datetime(2026, 6, 15, 9, 0, 0, tzinfo=UTC), "WRONG_WAY", 8),
     ]
     for ts_dt, vtype, count in points:
         _patch_now(monkeypatch, ts_dt)
         db.log_violation(vtype, lane_id="north")
         db.log_signal_event("north", "GREEN", previous_state="RED")
         db.log_lane_metrics({"north": count}, {"north": "MEDIUM"})
-        db.log_upload(filename="clip.mp4", original_name="clip.mp4", frames=1, detections=1, violations=0)
+        db.log_upload(
+            filename="clip.mp4",
+            original_name="clip.mp4",
+            frames=1,
+            detections=1,
+            violations=0,
+        )
 
     _patch_now(monkeypatch, fixed_now)
     # 2 expired timestamps * 4 tables (violations, signal_events, lane_metrics, uploads) = 8 deleted raw rows
@@ -530,12 +604,18 @@ def test_purge_reconciles_expired_and_cutoff_hour_rollups(tmp_path, monkeypatch)
 
     with db._connect() as conn:
         # Expired bucket 09:00 must be gone
-        assert conn.execute(
-            "SELECT COUNT(*) FROM hourly_violations WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
-        ).fetchone()[0] == 0
-        assert conn.execute(
-            "SELECT COUNT(*) FROM hourly_uploads WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
-        ).fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM hourly_violations WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM hourly_uploads WHERE hour_ts < '2026-06-13T10:00:00+00:00'"
+            ).fetchone()[0]
+            == 0
+        )
         # Cutoff hour 10:00 must be reconciled to only the single surviving row (vehicle_count=4)
         row = conn.execute(
             "SELECT vehicle_count_sum, sample_count FROM hourly_lane_metrics "
@@ -560,7 +640,9 @@ def test_direct_sql_update_and_rebuild_rollups(tmp_path):
     vid = db.log_violation("RED_LIGHT", lane_id="north")
     db.log_signal_event("north", "GREEN", previous_state="RED")
     db.log_lane_metrics({"north": 10}, {"north": "HEAVY"})
-    db.log_upload(filename="x.mp4", original_name="x.mp4", frames=1, detections=1, violations=0)
+    db.log_upload(
+        filename="x.mp4", original_name="x.mp4", frames=1, detections=1, violations=0
+    )
 
     # Direct SQL backdating via UPDATE must keep rollups in sync via triggers.
     old_ts = "2000-01-01T00:00:00+00:00"
@@ -579,8 +661,13 @@ def test_direct_sql_update_and_rebuild_rollups(tmp_path):
     # Direct SQL INSERT/DELETE bypassing Database helpers is repaired by rebuild_rollups().
     now_ts = db_mod.utc_now()
     with db._connect() as conn:
-        conn.execute("INSERT INTO violations (ts, type) VALUES (?, 'SPEEDING')", (now_ts,))
-        conn.execute("INSERT INTO lane_metrics (ts, lane_id, vehicle_count) VALUES (?, 'south', 6)", (now_ts,))
+        conn.execute(
+            "INSERT INTO violations (ts, type) VALUES (?, 'SPEEDING')", (now_ts,)
+        )
+        conn.execute(
+            "INSERT INTO lane_metrics (ts, lane_id, vehicle_count) VALUES (?, 'south', 6)",
+            (now_ts,),
+        )
     db.rebuild_rollups()
     rebuilt = db.summary(24)
     assert rebuilt["violations"] == 1
@@ -595,9 +682,18 @@ def test_rollup_and_boundary_explain_query_plans(tmp_path):
     first_full_hour = "2026-06-14T15:00:00+00:00"
     with db._connect() as conn:
         rollup_queries = [
-            ("SELECT COALESCE(SUM(event_count), 0) FROM hourly_signal_events WHERE hour_ts >= ?", (first_full_hour,)),
-            ("SELECT COALESCE(SUM(upload_count), 0) FROM hourly_uploads WHERE hour_ts >= ?", (first_full_hour,)),
-            ("SELECT type, SUM(violation_count) FROM hourly_violations WHERE hour_ts >= ? GROUP BY type", (first_full_hour,)),
+            (
+                "SELECT COALESCE(SUM(event_count), 0) FROM hourly_signal_events WHERE hour_ts >= ?",
+                (first_full_hour,),
+            ),
+            (
+                "SELECT COALESCE(SUM(upload_count), 0) FROM hourly_uploads WHERE hour_ts >= ?",
+                (first_full_hour,),
+            ),
+            (
+                "SELECT type, SUM(violation_count) FROM hourly_violations WHERE hour_ts >= ? GROUP BY type",
+                (first_full_hour,),
+            ),
             (
                 "SELECT lane_id, SUM(vehicle_count_sum), SUM(sample_count) "
                 "FROM hourly_lane_metrics WHERE hour_ts >= ? GROUP BY lane_id",
@@ -605,13 +701,24 @@ def test_rollup_and_boundary_explain_query_plans(tmp_path):
             ),
         ]
         for sql, params in rollup_queries:
-            plan = [r["detail"] for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+            plan = [
+                r["detail"]
+                for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+            ]
             assert any("USING PRIMARY KEY" in line for line in plan), plan
             assert not any(line.startswith("SCAN ") for line in plan), plan
 
         boundary_queries = [
-            ("SELECT COUNT(*) FROM signal_events WHERE ts >= ? AND ts < ?", (since, first_full_hour), "idx_signal_events_ts"),
-            ("SELECT COUNT(*) FROM uploads WHERE ts >= ? AND ts < ?", (since, first_full_hour), "idx_uploads_ts"),
+            (
+                "SELECT COUNT(*) FROM signal_events WHERE ts >= ? AND ts < ?",
+                (since, first_full_hour),
+                "idx_signal_events_ts",
+            ),
+            (
+                "SELECT COUNT(*) FROM uploads WHERE ts >= ? AND ts < ?",
+                (since, first_full_hour),
+                "idx_uploads_ts",
+            ),
             (
                 "SELECT type, COUNT(*) FROM violations WHERE ts >= ? AND ts < ? GROUP BY type",
                 (since, first_full_hour),
@@ -624,7 +731,12 @@ def test_rollup_and_boundary_explain_query_plans(tmp_path):
             ),
         ]
         for sql, params, expected_idx in boundary_queries:
-            plan = [r["detail"] for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
-            assert any(f"USING COVERING INDEX {expected_idx}" in line for line in plan), plan
+            plan = [
+                r["detail"]
+                for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+            ]
+            assert any(
+                f"USING COVERING INDEX {expected_idx}" in line for line in plan
+            ), plan
             assert not any(line.startswith("SCAN ") for line in plan), plan
     db.close()

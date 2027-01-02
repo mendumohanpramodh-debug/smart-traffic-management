@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -45,6 +45,7 @@ from flask import (
     session,
     url_for,
 )
+from flask.json.provider import DefaultJSONProvider
 from werkzeug.utils import secure_filename
 
 from core.alerts import (
@@ -56,7 +57,7 @@ from core.alerts import (
     validate_webhook_url,
 )
 from core.config import load_config, project_path, redact
-from core.db import VALID_VIOLATION_STATUSES, Database, utc_now
+from core.db import VALID_VIOLATION_STATUSES, utc_now
 from core.logging_setup import setup_logging
 from core.security import (
     RateLimiter,
@@ -99,7 +100,16 @@ def _ext(filename: str) -> str:
 
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-_VIOLATION_FILTER_KEYS = ("type", "lane", "status", "from", "to", "min_confidence", "limit", "offset")
+_VIOLATION_FILTER_KEYS = (
+    "type",
+    "lane",
+    "status",
+    "from",
+    "to",
+    "min_confidence",
+    "limit",
+    "offset",
+)
 
 
 def _neutralize_csv_cell(value) -> str:
@@ -108,7 +118,9 @@ def _neutralize_csv_cell(value) -> str:
     text = str(value)
     if not text:
         return ""
-    if text[0] in _CSV_FORMULA_PREFIXES or text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+    if text[0] in _CSV_FORMULA_PREFIXES or text.lstrip(" \t\r\n").startswith(
+        ("=", "+", "-", "@")
+    ):
         return "'" + text
     return text
 
@@ -116,24 +128,29 @@ def _neutralize_csv_cell(value) -> str:
 def _parse_iso_bound(raw: str, *, end_of_day: bool = False) -> str:
     cleaned = raw.strip()
     if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
-        dt = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        dt = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=UTC)
         if end_of_day:
             dt = dt.replace(hour=23, minute=59, second=59)
         return dt.isoformat(timespec="seconds")
     dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return dt.isoformat(timespec="seconds")
 
 
-def _parse_violation_filters(args, *, include_pagination: bool = True) -> tuple[dict, str | None]:
+def _parse_violation_filters(
+    args, *, include_pagination: bool = True
+) -> tuple[dict, str | None]:
     violation_type = (args.get("type") or "").strip() or None
     lane_id = (args.get("lane") or "").strip() or None
     status = (args.get("status") or "").strip().lower() or None
     if status is not None and status not in VALID_VIOLATION_STATUSES:
-        return {}, f"invalid status {status!r}; expected one of {', '.join(VALID_VIOLATION_STATUSES)}"
+        return (
+            {},
+            f"invalid status {status!r}; expected one of {', '.join(VALID_VIOLATION_STATUSES)}",
+        )
 
     date_from = None
     raw_from = (args.get("from") or "").strip()
@@ -199,7 +216,9 @@ def _parse_violation_filters(args, *, include_pagination: bool = True) -> tuple[
 
 def _decorate_violation(row: dict) -> dict:
     item = dict(row)
-    item["snapshot_url"] = f"/api/violations/{item['id']}/snapshot" if item.get("snapshot") else None
+    item["snapshot_url"] = (
+        f"/api/violations/{item['id']}/snapshot" if item.get("snapshot") else None
+    )
     return item
 
 
@@ -207,10 +226,18 @@ def _resolve_violation_snapshot(system, raw_snapshot: str | None) -> Path | None
     if not raw_snapshot or not isinstance(raw_snapshot, str):
         return None
     snapshot_root = Path(
-        getattr(getattr(system, "violation_detector", None), "snapshot_dir", project_path("data/violations"))
+        getattr(
+            getattr(system, "violation_detector", None),
+            "snapshot_dir",
+            project_path("data/violations"),
+        )
     ).resolve()
     raw_path = Path(raw_snapshot)
-    candidates = [raw_path] if raw_path.is_absolute() else [snapshot_root / raw_path, project_path(raw_path)]
+    candidates = (
+        [raw_path]
+        if raw_path.is_absolute()
+        else [snapshot_root / raw_path, project_path(raw_path)]
+    )
     for candidate in candidates:
         try:
             target = candidate.resolve()
@@ -272,7 +299,11 @@ def _cleanup_output_dir(
     remaining: list[tuple[Path, float, int]] = []
     for path, mtime, size in entries:
         resolved = path.resolve()
-        if ttl_seconds > 0 and resolved not in keep_resolved and (now - mtime) > ttl_seconds:
+        if (
+            ttl_seconds > 0
+            and resolved not in keep_resolved
+            and (now - mtime) > ttl_seconds
+        ):
             try:
                 path.unlink(missing_ok=True)
                 removed += 1
@@ -337,23 +368,36 @@ def _cleanup_stale_files(directory: Path, max_age_seconds: float) -> int:
 
 def create_app(config_path=None, processor=None, start_worker: bool = True) -> Flask:
     config = load_config(config_path)
-    setup_logging(config.get("logging", {}).get("level", "INFO"), config.get("logging", {}).get("dir", "logs"))
+    setup_logging(
+        config.get("logging", {}).get("level", "INFO"),
+        config.get("logging", {}).get("dir", "logs"),
+    )
 
     app = Flask(__name__, template_folder="templates", static_folder="static")
-    secret = config.get("security", {}).get("secret_key") or os.environ.get("TRAFFIC_SECRET_KEY", "")
+    secret = config.get("security", {}).get("secret_key") or os.environ.get(
+        "TRAFFIC_SECRET_KEY", ""
+    )
     if not secret:
         secret = secrets.token_hex(32)
-        logger.warning("TRAFFIC_SECRET_KEY is not set; using an ephemeral key (sessions end on restart)")
+        logger.warning(
+            "TRAFFIC_SECRET_KEY is not set; using an ephemeral key (sessions end on restart)"
+        )
     app.config.update(
         SECRET_KEY=secret,
-        API_KEY=config.get("security", {}).get("api_key") or os.environ.get("TRAFFIC_API_KEY", ""),
+        API_KEY=config.get("security", {}).get("api_key")
+        or os.environ.get("TRAFFIC_API_KEY", ""),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("TRAFFIC_COOKIE_SECURE") == "1",
-        PERMANENT_SESSION_LIFETIME=timedelta(hours=int(config.get("security", {}).get("session_hours", 8))),
-        MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200)) * 1024 * 1024,
+        PERMANENT_SESSION_LIFETIME=timedelta(
+            hours=int(config.get("security", {}).get("session_hours", 8))
+        ),
+        MAX_CONTENT_LENGTH=int(config.get("uploads", {}).get("max_mb", 200))
+        * 1024
+        * 1024,
     )
-    app.json.sort_keys = False
+    if isinstance(app.json, DefaultJSONProvider):
+        app.json.sort_keys = False
 
     system = processor or SmartTrafficManagementSystem(config=config)
     uploads_cfg = config.get("uploads", {})
@@ -412,7 +456,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         bootstrap_password=bootstrap_password,
     )
     limiter = RateLimiter()
-    max_stream_clients = max(1, int(config.get("processing", {}).get("max_stream_clients", 6)))
+    max_stream_clients = max(
+        1, int(config.get("processing", {}).get("max_stream_clients", 6))
+    )
     stream_semaphore = threading.BoundedSemaphore(max_stream_clients)
 
     worker_enabled = start_worker and os.environ.get("TRAFFIC_DISABLE_WORKER") != "1"
@@ -450,7 +496,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -472,20 +520,32 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 int(config.get("security", {}).get("login_window_seconds", 300)),
             ):
                 logger.warning("login rate limit hit for %s", ip)
-                return render_template("login.html", error="Too many attempts. Try again later.", next_url=next_url), 429
+                return render_template(
+                    "login.html",
+                    error="Too many attempts. Try again later.",
+                    next_url=next_url,
+                ), 429
             if not validate_csrf(request.form.get("csrf_token")):
-                return render_template("login.html", error="Session expired. Try again.", next_url=next_url), 403
+                return render_template(
+                    "login.html", error="Session expired. Try again.", next_url=next_url
+                ), 403
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
             user = users.authenticate(username, password)
             if not user:
                 system.db.audit(username or "unknown", None, "login_failed", "", ip)
-                return render_template("login.html", error="Invalid username or password.", next_url=next_url), 401
+                return render_template(
+                    "login.html",
+                    error="Invalid username or password.",
+                    next_url=next_url,
+                ), 401
             old_sid = session.get("sid")
             if old_sid:
                 system.db.revoke_session(old_sid)
             system.db.purge_expired_sessions()
-            sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
+            sid = system.db.create_session(
+                user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"]
+            )
             session.clear()
             session["sid"] = sid
             session.permanent = True
@@ -509,13 +569,17 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if len(new_password) < 10 or new_password != confirm:
             return redirect(url_for("index", password="invalid"))
         users.change_password(user["username"], new_password)
-        new_sid = system.db.create_session(user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"])
+        new_sid = system.db.create_session(
+            user["username"], current_app.config["PERMANENT_SESSION_LIFETIME"]
+        )
         session.clear()
         session["sid"] = new_sid
         session.permanent = True
         generate_csrf()
         g.user = {"username": user["username"], "role": user["role"]}
-        system.db.audit(user["username"], user["role"], "password_change", "", client_ip())
+        system.db.audit(
+            user["username"], user["role"], "password_change", "", client_ip()
+        )
         return redirect(url_for("index", password="changed"))
 
     @app.post("/logout")
@@ -711,7 +775,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations")
     @api_auth
     def api_violations():
-        has_query_params = any((request.args.get(k) or "").strip() != "" for k in _VIOLATION_FILTER_KEYS)
+        has_query_params = any(
+            (request.args.get(k) or "").strip() != "" for k in _VIOLATION_FILTER_KEYS
+        )
         if _is_compact() and not has_query_params:
             recent = [_decorate_violation(r) for r in system.db.recent_violations(25)]
             return jsonify({"recent": recent})
@@ -755,7 +821,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def api_violation_snapshot(violation_id: int):
         violation = system.db.get_violation(violation_id)
         if not violation:
-            abort(404)
+            return abort(404)
         target = _resolve_violation_snapshot(system, violation.get("snapshot"))
         if target is None:
             abort(404)
@@ -770,7 +836,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             payload = request.form
         status = (payload.get("status") or "").strip().lower()
         if status not in VALID_VIOLATION_STATUSES:
-            return jsonify({"error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"}), 400
+            return jsonify(
+                {
+                    "error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"
+                }
+            ), 400
         notes = None
         if "notes" in payload:
             raw_notes = payload.get("notes")
@@ -779,6 +849,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             notes = (raw_notes or "")[:1000]
 
         user = current_user()
+        if user is None:
+            return jsonify({"error": "authentication required"}), 401
         updated = system.db.review_violation(
             violation_id,
             status=status,
@@ -790,7 +862,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         detail = f"ids=[{violation_id}] status={status}"
         if notes and notes.strip():
             detail += f" notes={notes.strip()[:120]}"
-        system.db.audit(user["username"], user["role"], "violation_review", detail, client_ip())
+        system.db.audit(
+            user["username"], user["role"], "violation_review", detail, client_ip()
+        )
         return jsonify({"status": "ok", "violation": _decorate_violation(updated)})
 
     @app.route("/api/violations/bulk-review", methods=["POST"])
@@ -802,7 +876,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "JSON object payload required"}), 400
         raw_ids = payload.get("ids")
         if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 200:
-            return jsonify({"error": "ids must be a non-empty list of up to 200 violation IDs"}), 400
+            return jsonify(
+                {"error": "ids must be a non-empty list of up to 200 violation IDs"}
+            ), 400
         ids: list[int] = []
         for item in raw_ids:
             if isinstance(item, bool):
@@ -817,7 +893,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
         status = (payload.get("status") or "").strip().lower()
         if status not in VALID_VIOLATION_STATUSES:
-            return jsonify({"error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"}), 400
+            return jsonify(
+                {
+                    "error": f"status must be one of {', '.join(VALID_VIOLATION_STATUSES)}"
+                }
+            ), 400
         notes = None
         if "notes" in payload:
             raw_notes = payload.get("notes")
@@ -835,7 +915,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         detail = f"ids={updated_ids} status={status} count={len(updated_ids)}"
         if notes and notes.strip():
             detail += f" notes={notes.strip()[:120]}"
-        system.db.audit(user["username"], user["role"], "violation_bulk_review", detail, client_ip())
+        system.db.audit(
+            user["username"], user["role"], "violation_bulk_review", detail, client_ip()
+        )
         return jsonify(
             {
                 "status": "ok",
@@ -848,11 +930,17 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @app.route("/api/violations/export.csv")
     @api_auth
     def api_violations_export_csv():
-        filters, error = _parse_violation_filters(request.args, include_pagination=False)
+        filters, error = _parse_violation_filters(
+            request.args, include_pagination=False
+        )
         if error:
             return jsonify({"error": error}), 400
         rows, total = system.db.query_violations(**filters, limit=None, offset=0)
-        user = current_user() or getattr(g, "user", None) or {"username": "unknown", "role": None}
+        user = (
+            current_user()
+            or getattr(g, "user", None)
+            or {"username": "unknown", "role": None}
+        )
         system.db.audit(
             user["username"],
             user.get("role"),
@@ -860,7 +948,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             f"format=csv count={total} filters={_format_filter_summary(filters)}",
             client_ip(),
         )
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         columns = (
             "id",
             "ts",
@@ -875,7 +963,16 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             "notes",
             "snapshot",
         )
-        text_columns = {"camera_id", "lane_id", "type", "vehicle_class", "status", "reviewed_by", "notes", "snapshot"}
+        text_columns = {
+            "camera_id",
+            "lane_id",
+            "type",
+            "vehicle_class",
+            "status",
+            "reviewed_by",
+            "notes",
+            "snapshot",
+        }
 
         def generate():
             buf = io.StringIO()
@@ -887,7 +984,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             for row in rows:
                 writer.writerow(
                     [
-                        _neutralize_csv_cell(row.get(col)) if col in text_columns else ("" if row.get(col) is None else row.get(col))
+                        _neutralize_csv_cell(row.get(col))
+                        if col in text_columns
+                        else ("" if row.get(col) is None else row.get(col))
                         for col in columns
                     ]
                 )
@@ -898,17 +997,25 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         return Response(
             generate(),
             mimetype="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="violations_{stamp}.csv"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="violations_{stamp}.csv"'
+            },
         )
 
     @app.route("/api/violations/export.json")
     @api_auth
     def api_violations_export_json():
-        filters, error = _parse_violation_filters(request.args, include_pagination=False)
+        filters, error = _parse_violation_filters(
+            request.args, include_pagination=False
+        )
         if error:
             return jsonify({"error": error}), 400
         rows, total = system.db.query_violations(**filters, limit=None, offset=0)
-        user = current_user() or getattr(g, "user", None) or {"username": "unknown", "role": None}
+        user = (
+            current_user()
+            or getattr(g, "user", None)
+            or {"username": "unknown", "role": None}
+        )
         system.db.audit(
             user["username"],
             user.get("role"),
@@ -916,7 +1023,7 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             f"format=json count={total} filters={_format_filter_summary(filters)}",
             client_ip(),
         )
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         payload = {
             "exported_at": utc_now(),
             "total": total,
@@ -933,7 +1040,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         return Response(
             json.dumps(payload, indent=2),
             mimetype="application/json; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="violations_{stamp}.json"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="violations_{stamp}.json"'
+            },
         )
 
     @app.route("/api/signals")
@@ -973,14 +1082,26 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         username = (payload.get("username") or "").strip()
         password = payload.get("password") or ""
         role = payload.get("role") or "viewer"
-        if not username or len(password) < 10 or role not in ("viewer", "operator", "admin"):
-            return jsonify({"error": "username, password (>=10 chars) and valid role are required"}), 400
+        if (
+            not username
+            or len(password) < 10
+            or role not in ("viewer", "operator", "admin")
+        ):
+            return jsonify(
+                {"error": "username, password (>=10 chars) and valid role are required"}
+            ), 400
         if system.db.get_user(username):
             return jsonify({"error": "user already exists"}), 409
         from core.security import hash_password
 
         system.db.create_user(username, hash_password(password), role)
-        system.db.audit(current_user()["username"], current_user()["role"], "user_create", f"{username}:{role}", client_ip())
+        system.db.audit(
+            current_user()["username"],
+            current_user()["role"],
+            "user_create",
+            f"{username}:{role}",
+            client_ip(),
+        )
         return jsonify({"status": "created", "username": username, "role": role}), 201
 
     @app.route("/api/override", methods=["POST"])
@@ -994,11 +1115,18 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         except (TypeError, ValueError):
             return jsonify({"error": "duration must be a number"}), 400
         if lane not in system.signal_controller.lanes:
-            return jsonify({"error": f"unknown lane {lane!r}", "lanes": system.signal_controller.lanes}), 400
+            return jsonify(
+                {
+                    "error": f"unknown lane {lane!r}",
+                    "lanes": system.signal_controller.lanes,
+                }
+            ), 400
         duration = max(5.0, min(duration, 300.0))
         user = current_user()
         reason = str(payload.get("reason") or "").strip()
-        system.signal_controller.force_green(lane, duration, reason=f"operator override ({user['username']})")
+        system.signal_controller.force_green(
+            lane, duration, reason=f"operator override ({user['username']})"
+        )
         system.db.audit(
             user["username"],
             user["role"],
@@ -1016,7 +1144,14 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 "reason": reason,
             },
         )
-        return jsonify({"status": "ok", "lane": lane, "duration": duration, "signals": system.signal_controller.get_signal_status()})
+        return jsonify(
+            {
+                "status": "ok",
+                "lane": lane,
+                "duration": duration,
+                "signals": system.signal_controller.get_signal_status(),
+            }
+        )
 
     @app.route("/api/override/clear", methods=["POST"])
     @login_required("operator")
@@ -1024,7 +1159,13 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def api_override_clear():
         user = current_user()
         system.signal_controller.clear_emergency()
-        system.db.audit(user["username"], user["role"], "signal_override_clear", "", client_ip())
+        system.db.audit(
+            user["username"],
+            user["role"],
+            "signal_override_clear",
+            "",
+            client_ip(),
+        )
         alerts.emit(
             "manual_override",
             {
@@ -1033,7 +1174,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             },
             dedup_key="manual_override:clear",
         )
-        return jsonify({"status": "ok", "signals": system.signal_controller.get_signal_status()})
+        return jsonify(
+            {"status": "ok", "signals": system.signal_controller.get_signal_status()}
+        )
 
     # ------------------------------------------------------------------
     def _parse_webhook_events(raw_events) -> tuple[list[str], str | None]:
@@ -1047,7 +1190,10 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         cleaned: list[str] = []
         for item in raw_list:
             if item not in valid_set:
-                return [], f"unknown event type {item!r}; allowed: {', '.join(ALERT_EVENTS)}"
+                return (
+                    [],
+                    f"unknown event type {item!r}; allowed: {', '.join(ALERT_EVENTS)}",
+                )
             if item not in cleaned:
                 cleaned.append(item)
         if not cleaned:
@@ -1061,7 +1207,10 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         return jsonify(
             {
                 "rules": rules,
-                "event_types": [{"id": key, "label": ALERT_EVENT_LABELS[key]} for key in ALERT_EVENTS],
+                "event_types": [
+                    {"id": key, "label": ALERT_EVENT_LABELS[key]}
+                    for key in ALERT_EVENTS
+                ],
                 "dispatcher": alerts.stats(),
             }
         )
@@ -1102,7 +1251,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         except (TypeError, ValueError):
             return jsonify({"error": "cooldown_seconds must be an integer"}), 400
         if cooldown < 0 or cooldown > 86400:
-            return jsonify({"error": "cooldown_seconds must be between 0 and 86400"}), 400
+            return jsonify(
+                {"error": "cooldown_seconds must be between 0 and 86400"}
+            ), 400
 
         raw_secret = payload.get("secret")
         if raw_secret is None:
@@ -1175,12 +1326,17 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             update_kwargs["events"] = events
 
         if "cooldown_seconds" in payload:
+            raw_cooldown = payload.get("cooldown_seconds")
+            if raw_cooldown is None:
+                return jsonify({"error": "cooldown_seconds must be an integer"}), 400
             try:
-                cooldown = int(payload.get("cooldown_seconds"))
+                cooldown = int(raw_cooldown)
             except (TypeError, ValueError):
                 return jsonify({"error": "cooldown_seconds must be an integer"}), 400
             if cooldown < 0 or cooldown > 86400:
-                return jsonify({"error": "cooldown_seconds must be between 0 and 86400"}), 400
+                return jsonify(
+                    {"error": "cooldown_seconds must be between 0 and 86400"}
+                ), 400
             update_kwargs["cooldown_seconds"] = cooldown
 
         if "secret" in payload and payload.get("secret") is not None:
@@ -1196,7 +1352,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             if isinstance(raw_enabled, bool):
                 update_kwargs["enabled"] = raw_enabled
             elif isinstance(raw_enabled, str):
-                update_kwargs["enabled"] = raw_enabled.strip().lower() not in ("0", "false", "no", "off")
+                update_kwargs["enabled"] = raw_enabled.strip().lower() not in (
+                    "0",
+                    "false",
+                    "no",
+                    "off",
+                )
             else:
                 update_kwargs["enabled"] = bool(raw_enabled)
 
@@ -1204,6 +1365,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if not updated:
             return jsonify({"error": "webhook rule not found"}), 404
         user = current_user()
+        if user is None:
+            return jsonify({"error": "authentication required"}), 401
         changed_keys = ",".join(sorted(update_kwargs.keys())) or "none"
         system.db.audit(
             user["username"],
@@ -1223,6 +1386,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "webhook rule not found"}), 404
         system.db.delete_webhook_rule(rule_id)
         user = current_user()
+        if user is None:
+            return jsonify({"error": "authentication required"}), 401
         system.db.audit(
             user["username"],
             user["role"],
@@ -1241,6 +1406,8 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             return jsonify({"error": "webhook rule not found"}), 404
         delivery = alerts.send_test(rule)
         user = current_user()
+        if user is None:
+            return jsonify({"error": "authentication required"}), 401
         system.db.audit(
             user["username"],
             user["role"],
@@ -1273,7 +1440,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
         return jsonify(
             {
-                "recent": system.db.recent_webhook_deliveries(limit=limit, rule_id=rule_id),
+                "recent": system.db.recent_webhook_deliveries(
+                    limit=limit, rule_id=rule_id
+                ),
                 "dispatcher": alerts.stats(),
             }
         )
@@ -1283,8 +1452,12 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     @login_required("operator")
     def upload():
         if request.method == "GET":
-            return render_template("upload.html", max_mb=config.get("uploads", {}).get("max_mb", 200))
-        if not validate_csrf(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
+            return render_template(
+                "upload.html", max_mb=config.get("uploads", {}).get("max_mb", 200)
+            )
+        if not validate_csrf(
+            request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+        ):
             return jsonify({"error": "invalid or missing CSRF token"}), 403
         ip = client_ip()
         if not limiter.allow(f"upload:{ip}", 10, 3600):
@@ -1293,9 +1466,15 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         if not file or not file.filename:
             return jsonify({"error": "no video file provided"}), 400
         if _ext(file.filename) not in ALLOWED_VIDEO:
-            return jsonify({"error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"}), 400
+            return jsonify(
+                {
+                    "error": f"unsupported file type; allowed: {', '.join(sorted(ALLOWED_VIDEO))}"
+                }
+            ), 400
         if jobs.is_full():
-            return jsonify({"error": "upload processing queue is full; try again later"}), 503
+            return jsonify(
+                {"error": "upload processing queue is full; try again later"}
+            ), 503
 
         uploads_cfg = config.get("uploads", {})
         uploads_dir = project_path(uploads_cfg.get("dir", "uploads"))
@@ -1324,17 +1503,28 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         max_duration = float(uploads_cfg.get("max_duration_seconds") or 0)
         if max_frames > 0 and frame_count > max_frames:
             input_path.unlink(missing_ok=True)
-            return jsonify({"error": f"video exceeds maximum allowed frame count ({max_frames})"}), 400
-        if max_duration > 0 and frame_count > 0 and fps > 0 and (frame_count / fps) > max_duration:
+            return jsonify(
+                {"error": f"video exceeds maximum allowed frame count ({max_frames})"}
+            ), 400
+        if (
+            max_duration > 0
+            and frame_count > 0
+            and fps > 0
+            and (frame_count / fps) > max_duration
+        ):
             input_path.unlink(missing_ok=True)
-            return jsonify({"error": f"video exceeds maximum allowed duration ({max_duration:g}s)"}), 400
+            return jsonify(
+                {"error": f"video exceeds maximum allowed duration ({max_duration:g}s)"}
+            ), 400
 
         username = current_user()["username"]
         system.db.audit(username, current_user()["role"], "upload", safe, ip)
 
         job_id = uuid.uuid4().hex[:12]
 
-        def on_progress(frames_done: int, frames_total: int | None, frames_processed: int) -> None:
+        def on_progress(
+            frames_done: int, frames_total: int | None, frames_processed: int
+        ) -> None:
             jobs.update_progress(job_id, frames_done, frames_total, frames_processed)
 
         def run():
@@ -1363,21 +1553,37 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 raise
             finally:
                 input_path.unlink(missing_ok=True)
-                _cleanup_output_dir(output_dir, uploads_cfg, keep={output_path.resolve()})
+                _cleanup_output_dir(
+                    output_dir, uploads_cfg, keep={output_path.resolve()}
+                )
 
         try:
             jobs.submit(
                 safe,
                 run,
-                meta={"username": username, "filename": stored, "output_name": output_path.name},
+                meta={
+                    "username": username,
+                    "filename": stored,
+                    "output_name": output_path.name,
+                },
                 job_id=job_id,
             )
         except JobQueueFullError:
             input_path.unlink(missing_ok=True)
-            return jsonify({"error": "upload processing queue is full; try again later"}), 503
-        return jsonify({"status": "queued", "job_id": job_id, "poll": url_for("api_job", job_id=job_id)}), 202
+            return jsonify(
+                {"error": "upload processing queue is full; try again later"}
+            ), 503
+        return jsonify(
+            {
+                "status": "queued",
+                "job_id": job_id,
+                "poll": url_for("api_job", job_id=job_id),
+            }
+        ), 202
 
-    def _existing_output_url(output_dir_resolved: Path, raw_path: str | None) -> tuple[str | None, str | None]:
+    def _existing_output_url(
+        output_dir_resolved: Path, raw_path: str | None
+    ) -> tuple[str | None, str | None]:
         if not raw_path:
             return None, None
         output_name = Path(str(raw_path)).name
@@ -1401,20 +1607,26 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
                 return jsonify({"error": "limit must be an integer"}), 400
             limit = max(1, min(limit, 100))
 
-        output_dir_resolved = project_path(config.get("uploads", {}).get("output_dir", "output")).resolve()
+        output_dir_resolved = project_path(
+            config.get("uploads", {}).get("output_dir", "output")
+        ).resolve()
         merged: list[dict] = []
         seen_outputs: set[str] = set()
 
         for job in jobs.list():
             created = job.get("created") or 0
-            job["created_at"] = datetime.fromtimestamp(created, tz=timezone.utc).isoformat(timespec="seconds")
+            job["created_at"] = datetime.fromtimestamp(created, tz=UTC).isoformat(
+                timespec="seconds"
+            )
             result = job.get("result")
             raw_output = None
             if isinstance(result, dict):
                 raw_output = result.get("output_path") or result.get("output_url")
             if not raw_output:
                 raw_output = (job.get("meta") or {}).get("output_name")
-            output_name, output_url = _existing_output_url(output_dir_resolved, raw_output)
+            output_name, output_url = _existing_output_url(
+                output_dir_resolved, raw_output
+            )
             if output_name:
                 seen_outputs.add(output_name)
             if isinstance(result, dict):
@@ -1422,7 +1634,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             merged.append(job)
 
         for row in system.db.recent_uploads(limit=limit):
-            output_name, output_url = _existing_output_url(output_dir_resolved, row.get("output_path"))
+            output_name, output_url = _existing_output_url(
+                output_dir_resolved, row.get("output_path")
+            )
             if output_name and output_name in seen_outputs:
                 continue
             if output_name:
@@ -1499,7 +1713,9 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
         uploads_cfg = config.get("uploads", {})
         output_dir = project_path(uploads_cfg.get("output_dir", "output"))
         uploads_dir = project_path(uploads_cfg.get("dir", "uploads"))
-        removed_files = _cleanup_output_dir(output_dir, uploads_cfg, max_age_seconds=days * 86400)
+        removed_files = _cleanup_output_dir(
+            output_dir, uploads_cfg, max_age_seconds=days * 86400
+        )
         removed_files += _cleanup_stale_files(uploads_dir, days * 86400)
         system.db.audit(
             current_user()["username"],
@@ -1508,7 +1724,14 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
             f"{days}d removed={removed} files={removed_files}",
             client_ip(),
         )
-        return jsonify({"status": "ok", "days": days, "removed": removed, "removed_files": removed_files})
+        return jsonify(
+            {
+                "status": "ok",
+                "days": days,
+                "removed": removed,
+                "removed_files": removed_files,
+            }
+        )
 
     # ------------------------------------------------------------------
     @app.errorhandler(401)
@@ -1521,7 +1744,11 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
     def forbidden(_):
         if request.path.startswith("/api/"):
             return jsonify({"error": "forbidden"}), 403
-        return render_template("error.html", code=403, message="You do not have permission to view this page."), 403
+        return render_template(
+            "error.html",
+            code=403,
+            message="You do not have permission to view this page.",
+        ), 403
 
     @app.errorhandler(404)
     def not_found(_):
@@ -1531,14 +1758,22 @@ def create_app(config_path=None, processor=None, start_worker: bool = True) -> F
 
     @app.errorhandler(413)
     def too_large(_):
-        return jsonify({"error": f"file exceeds {config.get('uploads', {}).get('max_mb', 200)} MB limit"}), 413
+        return jsonify(
+            {
+                "error": f"file exceeds {config.get('uploads', {}).get('max_mb', 200)} MB limit"
+            }
+        ), 413
 
     @app.errorhandler(500)
     def server_error(exc):
         logger.exception("unhandled error: %s", exc)
         return jsonify({"error": "internal server error"}), 500
 
-    logger.info("dashboard ready (detector=%s, worker=%s)", system.density_detector.model_name or "none", "on" if worker.running else "off")
+    logger.info(
+        "dashboard ready (detector=%s, worker=%s)",
+        system.density_detector.model_name or "none",
+        "on" if worker.running else "off",
+    )
     return app
 
 
