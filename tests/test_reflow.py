@@ -120,6 +120,7 @@ def test_dashboard_reflow_at_320px(app):
                             docSw,
                             docCw,
                             panels,
+                            hasAccountPanel: Boolean(document.querySelector('.grid .panel-account')),
                             tableWraps,
                             densityRows,
                             topbarRight: topbar.right,
@@ -133,6 +134,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
+                assert not home_metrics["hasAccountPanel"], "Expected no .panel-account inside .grid"
 
                 assert len(home_metrics["panels"]) == 7
                 for panel in home_metrics["panels"]:

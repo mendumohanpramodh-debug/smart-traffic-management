@@ -109,7 +109,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                 page = context.new_page()
                 page.route("**/stream", lambda route: route.abort())
 
-                # Sign in as admin to render all dashboard panels including #account and #audit
+                # Sign in as admin to render all dashboard panels including #violations and #audit
                 page.goto(f"{base_url}/login", wait_until="load")
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
@@ -160,7 +160,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
 
                     assert forward_seen, f"No main-content controls focused during forward Tab at {width}x{height}"
 
-                    # Reverse Shift+Tab from bottom of main content (#violations) back to topbar
+                    # Reverse Shift+Tab from bottom of main content (#violations filter reset) back to topbar
                     page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
                     page.locator("#filter-reset").focus()
 
@@ -185,6 +185,9 @@ def test_focus_not_obscured_by_sticky_topbar(app):
 
                     assert "clear-emergency-2" in seen_ids, (
                         f"#clear-emergency-2 was not reached via Shift+Tab at {width}x{height}"
+                    )
+                    assert {"filter-status", "filter-lane", "filter-type"} <= seen_ids, (
+                        f"#violations filter controls were not all reached via Shift+Tab at {width}x{height}: {seen_ids}"
                     )
                     assert seen_override_count == 4, (
                         f"Expected 4 button.override controls via Shift+Tab at {width}x{height}, saw {seen_override_count}"

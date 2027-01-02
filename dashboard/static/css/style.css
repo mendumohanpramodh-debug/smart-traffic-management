@@ -97,7 +97,7 @@ h2 { font-size: 1.02rem; }
 .topnav { display: flex; gap: 18px; }
 .topnav a { color: var(--muted); font-weight: 500; }
 .topnav a.active, .topnav a:hover { color: var(--text); text-decoration: none; }
-.userbox { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.userbox { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .user-name { font-weight: 600; }
 .user-account { color: var(--muted); font-weight: 500; }
 .user-account.active, .user-account:hover { color: var(--text); text-decoration: none; }
