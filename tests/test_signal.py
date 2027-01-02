@@ -110,6 +110,41 @@ def test_manual_clear_moves_to_yellow():
     assert controller.state["west"]["state"] == "YELLOW"
 
 
+def test_emergency_status_reports_emergency_remaining_duration():
+    controller = make_controller(min_green=8, yellow=3)
+    controller.update(density(north=2, east=9), now=100.0)
+    controller.force_green("north", duration=30.0, now=100.0)
+
+    immediate = controller.get_signal_status(now=100.0)
+    assert immediate["emergency"] is True
+    assert immediate["emergency_lane"] == "north"
+    assert immediate["signals"]["north"]["state"] == "GREEN"
+    assert immediate["signals"]["north"]["remaining"] == 30.0
+    assert immediate["signals"]["east"]["remaining"] == 0.0
+
+    # Even past min_green (8s), remaining reflects _emergency_until - now.
+    mid = controller.get_signal_status(now=112.5)
+    assert mid["emergency"] is True
+    assert mid["emergency_lane"] == "north"
+    assert mid["signals"]["north"]["remaining"] == 17.5
+
+    # After clearing, remaining switches back to yellow phase timing.
+    controller.clear_emergency(now=115.0)
+    cleared = controller.get_signal_status(now=115.0)
+    assert cleared["emergency"] is False
+    assert cleared["emergency_lane"] is None
+    assert cleared["signals"]["north"]["state"] == "YELLOW"
+    assert cleared["signals"]["north"]["remaining"] == 3.0
+
+    # Monotonic-clock default (now=None) reports remaining near 30.0s immediately.
+    live_controller = make_controller(min_green=8)
+    live_controller.force_green("north", duration=30.0)
+    live_status = live_controller.get_signal_status()
+    assert live_status["emergency"] is True
+    assert live_status["emergency_lane"] == "north"
+    assert 28.0 <= live_status["signals"]["north"]["remaining"] <= 30.0
+
+
 def test_unknown_lane_is_rejected():
     controller = make_controller()
     with pytest.raises(ValueError, match="unknown lane"):
