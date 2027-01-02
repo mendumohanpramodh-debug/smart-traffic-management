@@ -109,7 +109,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                 page = context.new_page()
                 page.route("**/stream", lambda route: route.abort())
 
-                # Sign in as admin to render all dashboard panels including #account and #audit
+                # Sign in as admin to render all dashboard panels including #violations and #audit
                 page.goto(f"{base_url}/login", wait_until="load")
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
@@ -160,12 +160,11 @@ def test_focus_not_obscured_by_sticky_topbar(app):
 
                     assert forward_seen, f"No main-content controls focused during forward Tab at {width}x{height}"
 
-                    # Reverse Shift+Tab from bottom of page (#account submit button) back to topbar
+                    # Reverse Shift+Tab from bottom of page (#violations filter reset) back to topbar
                     page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
-                    page.locator('#account button[type="submit"]').focus()
+                    page.locator("#filter-reset").focus()
 
                     seen_ids: set[str] = set()
-                    seen_names: set[str] = set()
                     seen_override_count = 0
 
                     for _ in range(30):
@@ -181,8 +180,6 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                         )
                         if info.get("id"):
                             seen_ids.add(str(info["id"]))
-                        if info.get("name"):
-                            seen_names.add(str(info["name"]))
                         if "override" in str(info.get("cls")).split():
                             seen_override_count += 1
 
@@ -191,8 +188,8 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     assert "toggle-live-updates" in seen_ids, (
                         f"#toggle-live-updates was not reached via Shift+Tab at {width}x{height}"
                     )
-                    assert {"current_password", "new_password", "confirm_password"} <= seen_names, (
-                        f"#account password inputs were not all reached via Shift+Tab at {width}x{height}: {seen_names}"
+                    assert {"filter-status", "filter-lane", "filter-type"} <= seen_ids, (
+                        f"#violations filter controls were not all reached via Shift+Tab at {width}x{height}: {seen_ids}"
                     )
                     assert seen_override_count == 4, (
                         f"Expected 4 button.override controls via Shift+Tab at {width}x{height}, saw {seen_override_count}"
