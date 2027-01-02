@@ -23,7 +23,9 @@
 <div id="emergency-banner" class="banner hidden" role="alert" aria-live="off">
   <strong>Emergency priority active</strong>
   <span id="emergency-text"></span>
+  {% if capabilities.can_operate %}
   <button id="clear-emergency" class="btn btn-small btn-ghost" type="button">Clear</button>
+  {% endif %}
 </div>
 
 <div id="degraded-banner" class="banner banner-degraded{% if detector.available %} hidden{% endif %}" role="status" aria-live="off">
@@ -81,7 +83,9 @@
     <article class="panel panel-signals">
       <header class="panel-head">
         <h2>Adaptive signals</h2>
+        {% if capabilities.can_operate %}
         <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+        {% endif %}
       </header>
       <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
       <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
@@ -144,7 +148,7 @@
       </div>
     </div>
 
-    {% if user and user.role in ('operator', 'admin') %}
+    {% if capabilities.can_operate %}
     <div id="bulk-review-bar" class="bulk-bar hidden" aria-label="Bulk violation review">
       <span id="bulk-selected-count" class="muted small">0 selected</span>
       <input id="bulk-notes" class="bulk-notes-input" type="text" maxlength="500" placeholder="Optional note for selected rows…" aria-label="Bulk review note">
@@ -160,7 +164,7 @@
         <caption class="sr-only">Traffic violations review queue</caption>
         <thead>
           <tr>
-            {% if user and user.role in ('operator', 'admin') %}
+            {% if capabilities.can_operate %}
             <th scope="col" class="col-check"><input type="checkbox" id="violations-select-all" aria-label="Select all visible violations"></th>
             {% endif %}
             <th scope="col">Snapshot</th>
@@ -173,7 +177,7 @@
             <th scope="col">Action</th>
           </tr>
         </thead>
-        <tbody id="violations-body"><tr><td colspan="{% if user and user.role in ('operator', 'admin') %}9{% else %}8{% endif %}" class="muted">No violations recorded yet.</td></tr></tbody>
+        <tbody id="violations-body"><tr><td colspan="{% if capabilities.can_operate %}9{% else %}8{% endif %}" class="muted">No violations recorded yet.</td></tr></tbody>
       </table>
     </div>
 
@@ -186,7 +190,7 @@
     </div>
   </article>
 
-  {% if user and user.role == 'admin' %}
+  {% if capabilities.can_admin %}
   <article class="panel panel-alerts" id="alerts">
     <header class="panel-head">
       <h2>Alerts &amp; Webhooks</h2>
@@ -309,7 +313,7 @@
       <div><dt>Confidence</dt><dd id="review-meta-confidence">—</dd></div>
       <div><dt>Reviewed by</dt><dd id="review-meta-reviewer">—</dd></div>
     </dl>
-    {% if user and user.role in ('operator', 'admin') %}
+    {% if capabilities.can_operate %}
     <div id="review-controls" class="review-controls">
       <label class="filter-field">
         <span>Reviewer notes</span>
