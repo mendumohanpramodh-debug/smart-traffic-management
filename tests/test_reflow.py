@@ -31,7 +31,7 @@ def test_panel_css_allows_grid_shrinking():
 
 
 def test_dashboard_reflow_at_320px(app):
-    """Verify /, /upload, and /login reflow cleanly at 320x800 without horizontal page scroll."""
+    """Verify /login, /, /upload, and /account reflow cleanly at 320x800 without horizontal page scroll."""
     sync_api = pytest.importorskip("playwright.sync_api")
 
     db = app.extensions["traffic"]["system"].db
@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 6 monitoring panels including .panel-audit
+                # Sign in as admin to exercise all 7 live dashboard panels including .panel-alerts and .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -153,159 +153,72 @@ def test_dashboard_reflow_at_320px(app):
                     assert row["trackWidth"] > 0, f"Density bar track collapsed: {row}"
                     assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1, f"Density row overflowed: {row}"
 
-                # 2b. / with password dialog open at 320x800
-                page.click("#password-dialog-trigger")
-                home_dialog = page.evaluate(
-                    """() => {
-                        const dlg = document.getElementById('password-dialog');
-                        const rect = dlg.getBoundingClientRect();
-                        return {
-                            open: dlg.open,
-                            docSw: document.documentElement.scrollWidth,
-                            docCw: document.documentElement.clientWidth,
-                            dlgSw: dlg.scrollWidth,
-                            dlgCw: dlg.clientWidth,
-                            left: rect.left,
-                            right: rect.right,
-                            width: rect.width,
-                        };
-                    }"""
-                )
-                assert home_dialog["open"], "Expected password dialog to open on /"
-                assert home_dialog["docSw"] <= home_dialog["docCw"], f"/ overflowed with dialog open: {home_dialog}"
-                assert home_dialog["dlgSw"] <= home_dialog["dlgCw"] + 1, f"Dialog content overflowed horizontally: {home_dialog}"
-                assert home_dialog["left"] >= 0 and home_dialog["right"] <= home_dialog["docCw"] + 1, (
-                    f"Dialog exceeded 320px viewport: {home_dialog}"
-                )
-                page.keyboard.press("Escape")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-
-                # 3. /upload at 320x800 (closed and open dialog)
+                # 3. /upload at 320x800
                 page.goto(f"{base_url}/upload", wait_until="domcontentloaded")
                 upload_dims = page.evaluate(
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
                 assert upload_dims["sw"] <= upload_dims["cw"], f"/upload overflowed at 320px: {upload_dims}"
 
-                page.click("#password-dialog-trigger")
-                upload_dialog = page.evaluate(
+                # 4. /account at 320x800
+                page.goto(f"{base_url}/account", wait_until="domcontentloaded")
+                account_dims = page.evaluate(
                     """() => {
-                        const dlg = document.getElementById('password-dialog');
-                        const rect = dlg.getBoundingClientRect();
+                        const panel = document.querySelector('#account').getBoundingClientRect();
                         return {
-                            open: dlg.open,
-                            docSw: document.documentElement.scrollWidth,
-                            docCw: document.documentElement.clientWidth,
-                            left: rect.left,
-                            right: rect.right,
+                            sw: document.documentElement.scrollWidth,
+                            cw: document.documentElement.clientWidth,
+                            panelRight: panel.right,
+                            panelWidth: panel.width,
                         };
                     }"""
                 )
-                assert upload_dialog["open"], "Expected password dialog to open on /upload"
-                assert upload_dialog["docSw"] <= upload_dialog["docCw"], (
-                    f"/upload overflowed with dialog open: {upload_dialog}"
-                )
-                assert upload_dialog["left"] >= 0 and upload_dialog["right"] <= upload_dialog["docCw"] + 1, (
-                    f"Dialog exceeded 320px viewport on /upload: {upload_dialog}"
-                )
-            finally:
-                browser.close()
-    finally:
-        server.shutdown()
+                assert account_dims["sw"] <= account_dims["cw"], f"/account overflowed at 320px: {account_dims}"
+                assert account_dims["panelRight"] <= account_dims["cw"] + 1, f"#account overflowed right edge: {account_dims}"
 
+                # 5. Desktop 1280x800 layout check on /
+                desktop_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+                desktop = desktop_ctx.new_page()
+                desktop.goto(f"{base_url}/login", wait_until="domcontentloaded")
+                desktop.fill('input[name="username"]', "admin")
+                desktop.fill('input[name="password"]', "ChangeMe!123")
+                desktop.click('button[type="submit"]')
+                desktop.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
+                desktop.wait_for_selector("#density-bars .density-row")
 
-def test_desktop_paired_layout_and_password_dialog(app):
-    """Verify 1280x800 paired live/density layout and modal password dialog lifecycle."""
-    sync_api = pytest.importorskip("playwright.sync_api")
-
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    port = server.server_port
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        base_url = f"http://127.0.0.1:{port}"
-        with sync_api.sync_playwright() as playwright:
-            try:
-                browser = playwright.chromium.launch(headless=True)
-            except Exception as exc:  # pragma: no cover - skip when browser binary is unavailable
-                pytest.skip(f"Playwright Chromium browser unavailable: {exc}")
-
-            try:
-                context = browser.new_context(viewport={"width": 1280, "height": 800})
-                page = context.new_page()
-
-                page.goto(f"{base_url}/login", wait_until="domcontentloaded")
-                page.fill('input[name="username"]', "admin")
-                page.fill('input[name="password"]', "ChangeMe!123")
-                page.click('button[type="submit"]')
-                page.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
-                page.wait_for_selector("#density-bars .density-row")
-
-                layout = page.evaluate(
+                desktop_layout = desktop.evaluate(
                     """() => {
-                        const live = document.querySelector('.panel-live').getBoundingClientRect();
-                        const density = document.querySelector('.panel-density').getBoundingClientRect();
-                        const kpis = document.querySelector('.panel-kpis').getBoundingClientRect();
-                        const signals = document.querySelector('.panel-signals').getBoundingClientRect();
+                        const rect = sel => {
+                            const r = document.querySelector(sel).getBoundingClientRect();
+                            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+                        };
                         return {
-                            liveBottom: live.bottom,
-                            liveLeft: live.left,
-                            liveWidth: live.width,
-                            densityTop: density.top,
-                            densityLeft: density.left,
-                            densityWidth: density.width,
-                            kpisBottom: kpis.bottom,
-                            signalsTop: signals.top,
-                            hasAccountPanel: Boolean(document.querySelector('.grid .panel-account')),
+                            live: rect('.panel-live'),
+                            density: rect('.panel-density'),
+                            kpis: rect('.panel-kpis'),
+                            signals: rect('.panel-signals'),
+                            violations: rect('.panel-violations'),
+                            hasAccount: Boolean(document.querySelector('#account')),
+                            hasAccountPasswordForm: Boolean(document.querySelector('form[action="/account/password"]')),
                         };
                     }"""
                 )
 
-                gap = layout["densityTop"] - layout["liveBottom"]
-                assert 16 <= gap <= 20, f"Expected ~18px gap between .panel-live and .panel-density, got {gap}px: {layout}"
-                assert abs(layout["densityLeft"] - layout["liveLeft"]) <= 1
-                assert abs(layout["densityWidth"] - layout["liveWidth"]) <= 1
-                assert 16 <= (layout["signalsTop"] - layout["kpisBottom"]) <= 20
-                assert not layout["hasAccountPanel"]
-
-                # Open dialog, verify focus inside dialog, close with Escape, verify focus restored
-                page.click("#password-dialog-trigger")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                assert page.evaluate(
-                    "() => document.getElementById('password-dialog').contains(document.activeElement)"
+                assert not desktop_layout["hasAccount"], "#account must not render on /"
+                assert not desktop_layout["hasAccountPasswordForm"], (
+                    "Account password-change form must not render on /"
                 )
-                page.keyboard.press("Escape")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "password-dialog-trigger"
-
-                # Open dialog, close with Cancel, verify focus restored
-                page.click("#password-dialog-trigger")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                page.click("#password-dialog-cancel")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "password-dialog-trigger"
-
-                # Submit wrong current password -> redirects with ?password=wrong, shows alert, reopens dialog
-                page.click("#password-dialog-trigger")
-                page.fill('#password-form input[name="current_password"]', "WrongPassword!123")
-                page.fill('#password-form input[name="new_password"]', "BrandNewPass!456")
-                page.fill('#password-form input[name="confirm_password"]', "BrandNewPass!456")
-                page.click('#password-form button[type="submit"]')
-                page.wait_for_url(f"{base_url}/?password=wrong", wait_until="domcontentloaded")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                alert_text = page.locator('#password-dialog [role="alert"]').text_content()
-                assert "Current password is incorrect." in alert_text
-
-                # Submit mismatched confirmation -> redirects with ?password=invalid, shows alert, reopens dialog
-                page.fill('#password-form input[name="current_password"]', "ChangeMe!123")
-                page.fill('#password-form input[name="new_password"]', "BrandNewPass!456")
-                page.fill('#password-form input[name="confirm_password"]', "DifferentPass!789")
-                page.click('#password-form button[type="submit"]')
-                page.wait_for_url(f"{base_url}/?password=invalid", wait_until="domcontentloaded")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                invalid_text = page.locator('#password-dialog [role="alert"]').text_content()
-                assert "New password must be at least 10 characters and match the confirmation." in invalid_text
+                assert abs(desktop_layout["density"]["left"] - desktop_layout["live"]["left"]) <= 1
+                assert abs(desktop_layout["density"]["width"] - desktop_layout["live"]["width"]) <= 1
+                gap_left = desktop_layout["density"]["top"] - desktop_layout["live"]["bottom"]
+                assert abs(gap_left - 18) <= 1, f"Expected 18px gap below .panel-live, got {gap_left}px"
+                gap_right = desktop_layout["signals"]["top"] - desktop_layout["kpis"]["bottom"]
+                assert abs(gap_right - 18) <= 1, f"Expected 18px gap below .panel-kpis, got {gap_right}px"
+                assert desktop_layout["kpis"]["left"] > desktop_layout["live"]["right"]
+                assert desktop_layout["violations"]["top"] >= max(
+                    desktop_layout["density"]["bottom"], desktop_layout["signals"]["bottom"]
+                )
+                desktop_ctx.close()
             finally:
                 browser.close()
     finally:

@@ -160,14 +160,14 @@ def test_focus_not_obscured_by_sticky_topbar(app):
 
                     assert forward_seen, f"No main-content controls focused during forward Tab at {width}x{height}"
 
-                    # Reverse Shift+Tab from bottom of page (#violations filter reset) back to topbar
+                    # Reverse Shift+Tab from bottom of main content (#violations filter reset) back to topbar
                     page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
                     page.locator("#filter-reset").focus()
 
                     seen_ids: set[str] = set()
                     seen_override_count = 0
 
-                    for _ in range(30):
+                    for _ in range(40):
                         page.keyboard.press("Shift+Tab")
                         info = _get_active_focus_metrics(page)
                         if not info["inMain"]:
@@ -274,6 +274,32 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     assert {"upload-button", "video-input"} <= upload_seen, (
                         f"Expected #upload-button and #video-input during Shift+Tab on /upload "
                         f"at {width}x{height}, saw {upload_seen}"
+                    )
+
+                # 5. Verify /account forward Tab and reverse Shift+Tab at 1280x600 and 320x640
+                page.goto(f"{base_url}/account", wait_until="load")
+                for width, height in ((1280, 600), (320, 640)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                    page.locator('#account button[type="submit"]').focus()
+
+                    account_seen_names: set[str] = set()
+                    for _ in range(15):
+                        page.keyboard.press("Shift+Tab")
+                        info = _get_active_focus_metrics(page)
+                        if not info["inMain"]:
+                            break
+                        desc = _describe_element(info)
+                        assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                            f"Shift+Tab obscured {desc} on /account at {width}x{height}: "
+                            f"top={info['top']} < topbarBottom={info['topbarBottom']}"
+                        )
+                        if info.get("name"):
+                            account_seen_names.add(str(info["name"]))
+
+                    assert {"current_password", "new_password", "confirm_password"} <= account_seen_names, (
+                        f"#account password inputs were not all reached via Shift+Tab on /account "
+                        f"at {width}x{height}: {account_seen_names}"
                     )
             finally:
                 browser.close()
