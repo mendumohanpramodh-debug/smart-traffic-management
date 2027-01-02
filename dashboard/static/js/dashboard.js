@@ -63,6 +63,11 @@
     reviewPending: document.getElementById("review-pending"),
     banner: document.getElementById("emergency-banner"),
     bannerText: document.getElementById("emergency-text"),
+    clearEmergency1: document.getElementById("clear-emergency"),
+    clearEmergency2: document.getElementById("clear-emergency-2"),
+    actionFeedback: document.getElementById("action-feedback"),
+    actionFeedbackText: document.getElementById("action-feedback-text"),
+    actionFeedbackDismiss: document.getElementById("action-feedback-dismiss"),
     degradedBanner: document.getElementById("degraded-banner"),
     degradedText: document.getElementById("degraded-text"),
     auditBody: document.getElementById("audit-body"),
@@ -323,6 +328,19 @@
     if (el.banner) el.banner.classList.toggle("hidden", !signals.emergency);
     if (el.bannerText) el.bannerText.textContent = signals.emergency_lane ? ("Lane " + signals.emergency_lane + " has priority.") : "";
     const isEmergency = Boolean(signals.emergency);
+    if (el.clearEmergency2) {
+      if (canOperate) {
+        el.clearEmergency2.disabled = !isEmergency;
+        if (isEmergency) {
+          el.clearEmergency2.removeAttribute("aria-disabled");
+        } else {
+          el.clearEmergency2.setAttribute("aria-disabled", "true");
+        }
+      } else {
+        el.clearEmergency2.disabled = true;
+        el.clearEmergency2.setAttribute("aria-disabled", "true");
+      }
+    }
     const emergencyLane = signals.emergency_lane || (isEmergency ? signals.green_lane : null) || null;
     if (isEmergency !== prevEmergency || (isEmergency && emergencyLane !== prevEmergencyLane)) {
       if (isEmergency) {
@@ -530,6 +548,16 @@
     }
   }
 
+  function showActionError(message) {
+    if (el.actionFeedbackText) el.actionFeedbackText.textContent = message;
+    if (el.actionFeedback) el.actionFeedback.classList.remove("hidden");
+  }
+
+  function clearActionError() {
+    if (el.actionFeedbackText) el.actionFeedbackText.textContent = "";
+    if (el.actionFeedback) el.actionFeedback.classList.add("hidden");
+  }
+
   async function override(lane) {
     try {
       await T.fetchJSON("/api/override", {
@@ -537,10 +565,11 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lane: lane, duration: 30, reason: "dashboard priority button" }),
       });
+      clearActionError();
       await statsPoller.trigger();
     } catch (err) {
       const message = "Override failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
+      showActionError(message);
       T.announce(message, "assertive", { force: true });
     }
   }
@@ -548,10 +577,11 @@
   async function clearEmergency() {
     try {
       await T.fetchJSON("/api/override/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      clearActionError();
       await statsPoller.trigger();
     } catch (err) {
       const message = "Clear failed: " + err.message;
-      if (el.statusText) el.statusText.textContent = message;
+      showActionError(message);
       T.announce(message, "assertive", { force: true });
     }
   }
@@ -818,10 +848,13 @@
 
   buildSignals();
   buildDensity();
-  const clear1 = document.getElementById("clear-emergency");
-  const clear2 = document.getElementById("clear-emergency-2");
-  if (clear1) clear1.addEventListener("click", clearEmergency);
-  if (clear2) clear2.addEventListener("click", clearEmergency);
+  if (el.actionFeedbackDismiss) {
+    el.actionFeedbackDismiss.addEventListener("click", clearActionError);
+  }
+  if (canOperate) {
+    if (el.clearEmergency1) el.clearEmergency1.addEventListener("click", clearEmergency);
+    if (el.clearEmergency2) el.clearEmergency2.addEventListener("click", clearEmergency);
+  }
 
   const statsPoller = createPoller(refresh, 1000);
   const violationsPoller = createPoller(refreshViolations, 3000);

@@ -67,7 +67,7 @@ function makeNode(initial = {}) {
       textContent: "",
       className: "",
       dataset: {},
-      classList: { toggle() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
       children: [],
       listeners: {},
       appendChild(child) {

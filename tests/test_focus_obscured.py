@@ -183,8 +183,8 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                         if "override" in str(info.get("cls")).split():
                             seen_override_count += 1
 
-                    assert "clear-emergency-2" in seen_ids, (
-                        f"#clear-emergency-2 was not reached via Shift+Tab at {width}x{height}"
+                    assert "toggle-live-updates" in seen_ids, (
+                        f"#toggle-live-updates was not reached via Shift+Tab at {width}x{height}"
                     )
                     assert {"filter-status", "filter-lane", "filter-type"} <= seen_ids, (
                         f"#violations filter controls were not all reached via Shift+Tab at {width}x{height}: {seen_ids}"
