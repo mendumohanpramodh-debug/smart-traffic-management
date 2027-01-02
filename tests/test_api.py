@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import http.cookiejar
 import io
 import json
@@ -365,7 +366,6 @@ def test_compact_endpoints_execute_fewer_sqlite_queries(admin_client, app, monke
 
     monkeypatch.setattr(db, "_summary_cache_ttl", 0.0)
     db._invalidate_summary_cache()
-
     @contextmanager
     def traced_connect():
         with original_connect() as conn:
