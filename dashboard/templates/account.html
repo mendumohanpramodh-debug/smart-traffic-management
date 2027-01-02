@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_alerts.html" import alert %}
+{% block title %}Account · {{ app_name }}{% endblock %}
+{% block page_header %}
+<div class="page-header">
+  <h1>Account</h1>
+</div>
+{% endblock %}
+{% block content %}
+<section class="grid grid-single">
+  <article class="panel panel-account" id="account">
+    <header class="panel-head"><h2>Change password</h2><span class="badge">{{ user.username }}</span></header>
+    {% if request.args.get('password') == 'changed' %}
+    {{ alert('Password changed.', 'success') }}
+    {% elif request.args.get('password') == 'wrong' %}
+    {{ alert('Current password is incorrect.', 'error') }}
+    {% elif request.args.get('password') == 'invalid' %}
+    {{ alert('New password must be at least 10 characters and match the confirmation.', 'error') }}
+    {% endif %}
+    <form method="post" action="{{ url_for('account_password') }}" class="account-form" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field"><span>Current password</span><input type="password" name="current_password" required autocomplete="current-password"></label>
+      <label class="field"><span>New password (10+ characters)</span><input type="password" name="new_password" required minlength="10" autocomplete="new-password"></label>
+      <label class="field"><span>Confirm new password</span><input type="password" name="confirm_password" required minlength="10" autocomplete="new-password"></label>
+      <button class="btn btn-primary" type="submit">Update password</button>
+    </form>
+  </article>
+</section>
+{% endblock %}

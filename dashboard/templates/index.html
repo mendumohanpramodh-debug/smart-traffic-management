@@ -32,35 +32,28 @@
 </div>
 
 <section class="grid">
-  <div class="grid-col grid-col-primary">
-    <article class="panel panel-live">
-      <header class="panel-head">
-        <h2>Live intersection</h2>
-        <span id="live-badge" class="badge {% if detector.available %}badge-live{% else %}badge-degraded{% endif %}">{{ 'LIVE' if detector.available else 'DEGRADED' }}</span>
-      </header>
-      <div class="video-wrap">
-        <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
-      </div>
-      <div class="video-meta">
-        <span id="video-vehicles">0 vehicles</span>
-        <span id="video-phase">—</span>
-      </div>
-      <div class="legend">
-        <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
-        <span><i class="swatch light" aria-hidden="true"></i> Light</span>
-        <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
-        <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
-        <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
-      </div>
-    </article>
+  <article class="panel panel-live">
+    <header class="panel-head">
+      <h2>Live intersection</h2>
+      <span id="live-badge" class="badge {% if detector.available %}badge-live{% else %}badge-degraded{% endif %}">{{ 'LIVE' if detector.available else 'DEGRADED' }}</span>
+    </header>
+    <div class="video-wrap">
+      <img id="live-feed" src="{{ url_for('stream') }}" data-stream-url="{{ url_for('stream') }}" data-snapshot-url="{{ url_for('snapshot') }}" alt="Live traffic feed">
+    </div>
+    <div class="video-meta">
+      <span id="video-vehicles">0 vehicles</span>
+      <span id="video-phase">—</span>
+    </div>
+    <div class="legend">
+      <span><i class="swatch clear" aria-hidden="true"></i> Clear</span>
+      <span><i class="swatch light" aria-hidden="true"></i> Light</span>
+      <span><i class="swatch moderate" aria-hidden="true"></i> Moderate</span>
+      <span><i class="swatch heavy" aria-hidden="true"></i> Heavy</span>
+      <span><i class="swatch congested" aria-hidden="true"></i> Congested</span>
+    </div>
+  </article>
 
-    <article class="panel panel-density">
-      <header class="panel-head"><h2>Lane density</h2></header>
-      <div id="density-bars" class="density-bars"></div>
-    </article>
-  </div>
-
-  <div class="grid-col grid-col-secondary">
+  <div class="sidebar-stack">
     <article class="panel panel-kpis">
       <header class="panel-head"><h2>Snapshot</h2></header>
       <div class="kpis">
@@ -78,15 +71,20 @@
       </div>
     </article>
 
-    <article class="panel panel-signals">
-      <header class="panel-head">
-        <h2>Adaptive signals</h2>
-        <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
-      </header>
-      <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
-      <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
+    <article class="panel panel-density">
+      <header class="panel-head"><h2>Lane density</h2></header>
+      <div id="density-bars" class="density-bars"></div>
     </article>
   </div>
+
+  <article class="panel panel-signals">
+    <header class="panel-head">
+      <h2>Adaptive signals</h2>
+      <button id="clear-emergency-2" class="btn btn-small btn-ghost" type="button">Clear priority</button>
+    </header>
+    <div id="signal-grid" class="signal-grid" data-lanes='{{ lanes|tojson }}'></div>
+    <p class="muted small">Green is chosen by live demand, bounded by min/max green, yellow and all-red clearance.</p>
+  </article>
 
   <article class="panel panel-violations" id="violations">
     <header class="panel-head violations-head">

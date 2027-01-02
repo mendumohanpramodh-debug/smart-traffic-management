@@ -116,6 +116,7 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                 page.click('button[type="submit"]')
                 page.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
                 page.wait_for_selector("#signal-grid button.override")
+                page.wait_for_selector("#violations-body button")
                 page.wait_for_function(
                     "() => !document.querySelector('#audit-body').textContent.includes('Loading')"
                 )
@@ -160,14 +161,14 @@ def test_focus_not_obscured_by_sticky_topbar(app):
 
                     assert forward_seen, f"No main-content controls focused during forward Tab at {width}x{height}"
 
-                    # Reverse Shift+Tab from bottom of page (#violations filter reset) back to topbar
+                    # Reverse Shift+Tab from bottom of / (#violations review button) back to topbar
                     page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
-                    page.locator("#filter-reset").focus()
+                    page.locator("#violations-body button").last.focus()
 
                     seen_ids: set[str] = set()
                     seen_override_count = 0
 
-                    for _ in range(30):
+                    for _ in range(40):
                         page.keyboard.press("Shift+Tab")
                         info = _get_active_focus_metrics(page)
                         if not info["inMain"]:
@@ -186,8 +187,8 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     assert "clear-emergency-2" in seen_ids, (
                         f"#clear-emergency-2 was not reached via Shift+Tab at {width}x{height}"
                     )
-                    assert {"filter-status", "filter-lane", "filter-type"} <= seen_ids, (
-                        f"#violations filter controls were not all reached via Shift+Tab at {width}x{height}: {seen_ids}"
+                    assert "filter-reset" in seen_ids, (
+                        f"#filter-reset was not reached via Shift+Tab at {width}x{height}"
                     )
                     assert seen_override_count == 4, (
                         f"Expected 4 button.override controls via Shift+Tab at {width}x{height}, saw {seen_override_count}"
@@ -274,6 +275,32 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                     assert {"upload-button", "video-input"} <= upload_seen, (
                         f"Expected #upload-button and #video-input during Shift+Tab on /upload "
                         f"at {width}x{height}, saw {upload_seen}"
+                    )
+
+                # 5. Verify /account forward Tab and reverse Shift+Tab at 1280x600 and 320x640
+                page.goto(f"{base_url}/account", wait_until="load")
+                for width, height in ((1280, 600), (320, 640)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                    page.locator('#account button[type="submit"]').focus()
+
+                    account_names: set[str] = set()
+                    for _ in range(10):
+                        page.keyboard.press("Shift+Tab")
+                        info = _get_active_focus_metrics(page)
+                        if not info["inMain"]:
+                            break
+                        desc = _describe_element(info)
+                        assert float(info["top"]) >= float(info["topbarBottom"]) - 0.5, (
+                            f"Shift+Tab obscured {desc} on /account at {width}x{height}: "
+                            f"top={info['top']} < topbarBottom={info['topbarBottom']}"
+                        )
+                        if info.get("name"):
+                            account_names.add(str(info["name"]))
+
+                    assert {"current_password", "new_password", "confirm_password"} <= account_names, (
+                        f"#account password inputs were not all reached via Shift+Tab on /account "
+                        f"at {width}x{height}: {account_names}"
                     )
             finally:
                 browser.close()

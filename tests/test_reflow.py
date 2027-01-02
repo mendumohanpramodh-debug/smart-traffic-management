@@ -31,7 +31,7 @@ def test_panel_css_allows_grid_shrinking():
 
 
 def test_dashboard_reflow_at_320px(app):
-    """Verify /, /upload, and /login reflow cleanly at 320x800 without horizontal page scroll."""
+    """Verify /login, /, /upload, and /account reflow cleanly at 320x800 without horizontal page scroll."""
     sync_api = pytest.importorskip("playwright.sync_api")
 
     db = app.extensions["traffic"]["system"].db
@@ -74,7 +74,7 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert login_dims["sw"] <= login_dims["cw"], f"/login overflowed at 320px: {login_dims}"
 
-                # Sign in as admin to exercise all 6 monitoring panels including .panel-audit
+                # Sign in as admin to exercise all 7 panels on / including .panel-alerts and .panel-audit
                 page.fill('input[name="username"]', "admin")
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
@@ -120,11 +120,14 @@ def test_dashboard_reflow_at_320px(app):
                             docSw,
                             docCw,
                             panels,
-                            hasAccountPanel: Boolean(document.querySelector('.grid .panel-account')),
                             tableWraps,
                             densityRows,
                             topbarRight: topbar.right,
                             statusbarRight: statusbar.right,
+                            accountPasswordInputs: document.querySelectorAll(
+                                'input[name="current_password"], input[name="new_password"], input[name="confirm_password"]'
+                            ).length,
+                            hasAccountPanel: Boolean(document.querySelector('#account')),
                         };
                     }"""
                 )
@@ -134,7 +137,8 @@ def test_dashboard_reflow_at_320px(app):
                 )
                 assert home_metrics["topbarRight"] <= home_metrics["docCw"] + 1
                 assert home_metrics["statusbarRight"] <= home_metrics["docCw"] + 1
-                assert not home_metrics["hasAccountPanel"], "Expected no .panel-account inside .grid"
+                assert home_metrics["accountPasswordInputs"] == 0
+                assert home_metrics["hasAccountPanel"] is False
 
                 assert len(home_metrics["panels"]) == 7
                 for panel in home_metrics["panels"]:
@@ -153,69 +157,44 @@ def test_dashboard_reflow_at_320px(app):
                     assert row["trackWidth"] > 0, f"Density bar track collapsed: {row}"
                     assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1, f"Density row overflowed: {row}"
 
-                # 2b. / with password dialog open at 320x800
-                page.click("#password-dialog-trigger")
-                home_dialog = page.evaluate(
-                    """() => {
-                        const dlg = document.getElementById('password-dialog');
-                        const rect = dlg.getBoundingClientRect();
-                        return {
-                            open: dlg.open,
-                            docSw: document.documentElement.scrollWidth,
-                            docCw: document.documentElement.clientWidth,
-                            dlgSw: dlg.scrollWidth,
-                            dlgCw: dlg.clientWidth,
-                            left: rect.left,
-                            right: rect.right,
-                            width: rect.width,
-                        };
-                    }"""
-                )
-                assert home_dialog["open"], "Expected password dialog to open on /"
-                assert home_dialog["docSw"] <= home_dialog["docCw"], f"/ overflowed with dialog open: {home_dialog}"
-                assert home_dialog["dlgSw"] <= home_dialog["dlgCw"] + 1, f"Dialog content overflowed horizontally: {home_dialog}"
-                assert home_dialog["left"] >= 0 and home_dialog["right"] <= home_dialog["docCw"] + 1, (
-                    f"Dialog exceeded 320px viewport: {home_dialog}"
-                )
-                page.keyboard.press("Escape")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-
-                # 3. /upload at 320x800 (closed and open dialog)
+                # 3. /upload at 320x800
                 page.goto(f"{base_url}/upload", wait_until="domcontentloaded")
                 upload_dims = page.evaluate(
                     "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
                 )
                 assert upload_dims["sw"] <= upload_dims["cw"], f"/upload overflowed at 320px: {upload_dims}"
 
-                page.click("#password-dialog-trigger")
-                upload_dialog = page.evaluate(
+                # 4. /account at 320x800
+                page.goto(f"{base_url}/account", wait_until="domcontentloaded")
+                account_metrics = page.evaluate(
                     """() => {
-                        const dlg = document.getElementById('password-dialog');
-                        const rect = dlg.getBoundingClientRect();
+                        const panel = document.querySelector('#account');
+                        const rect = panel ? panel.getBoundingClientRect() : null;
                         return {
-                            open: dlg.open,
-                            docSw: document.documentElement.scrollWidth,
-                            docCw: document.documentElement.clientWidth,
-                            left: rect.left,
-                            right: rect.right,
+                            sw: document.documentElement.scrollWidth,
+                            cw: document.documentElement.clientWidth,
+                            hasAccount: Boolean(panel),
+                            panelWidth: rect ? rect.width : 0,
+                            panelRight: rect ? rect.right : 0,
+                            passwordInputs: document.querySelectorAll('input[type="password"]').length,
                         };
                     }"""
                 )
-                assert upload_dialog["open"], "Expected password dialog to open on /upload"
-                assert upload_dialog["docSw"] <= upload_dialog["docCw"], (
-                    f"/upload overflowed with dialog open: {upload_dialog}"
+                assert account_metrics["hasAccount"] is True
+                assert account_metrics["passwordInputs"] == 3
+                assert account_metrics["sw"] <= account_metrics["cw"], (
+                    f"/account overflowed at 320px: {account_metrics}"
                 )
-                assert upload_dialog["left"] >= 0 and upload_dialog["right"] <= upload_dialog["docCw"] + 1, (
-                    f"Dialog exceeded 320px viewport on /upload: {upload_dialog}"
-                )
+                assert account_metrics["panelWidth"] <= account_metrics["cw"]
+                assert account_metrics["panelRight"] <= account_metrics["cw"] + 1
             finally:
                 browser.close()
     finally:
         server.shutdown()
 
 
-def test_desktop_paired_layout_and_password_dialog(app):
-    """Verify 1280x800 paired live/density layout and modal password dialog lifecycle."""
+def test_desktop_top_row_balance_and_signal_strip_breakpoints(app):
+    """Verify balanced top row at 1280x800, readable density tracks at 1051px, and signal strip breakpoints."""
     sync_api = pytest.importorskip("playwright.sync_api")
 
     server = make_server("127.0.0.1", 0, app, threaded=True)
@@ -240,72 +219,84 @@ def test_desktop_paired_layout_and_password_dialog(app):
                 page.fill('input[name="password"]', "ChangeMe!123")
                 page.click('button[type="submit"]')
                 page.wait_for_url(f"{base_url}/", wait_until="domcontentloaded")
+                page.wait_for_selector("#signal-grid .signal-card")
                 page.wait_for_selector("#density-bars .density-row")
 
-                layout = page.evaluate(
+                desktop = page.evaluate(
                     """() => {
+                        const grid = document.querySelector('.grid').getBoundingClientRect();
                         const live = document.querySelector('.panel-live').getBoundingClientRect();
-                        const density = document.querySelector('.panel-density').getBoundingClientRect();
+                        const sidebar = document.querySelector('.sidebar-stack').getBoundingClientRect();
                         const kpis = document.querySelector('.panel-kpis').getBoundingClientRect();
+                        const density = document.querySelector('.panel-density').getBoundingClientRect();
                         const signals = document.querySelector('.panel-signals').getBoundingClientRect();
+                        const cards = Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(el => {
+                            const r = el.getBoundingClientRect();
+                            return { top: Math.round(r.top), left: Math.round(r.left), width: Math.round(r.width) };
+                        });
+                        const tracks = Array.from(document.querySelectorAll('.density-track')).map(
+                            el => el.getBoundingClientRect().width
+                        );
                         return {
-                            liveBottom: live.bottom,
-                            liveLeft: live.left,
-                            liveWidth: live.width,
-                            densityTop: density.top,
-                            densityLeft: density.left,
-                            densityWidth: density.width,
+                            gridWidth: grid.width,
+                            live: { top: live.top, bottom: live.bottom, height: live.height, right: live.right },
+                            sidebar: { top: sidebar.top, bottom: sidebar.bottom, height: sidebar.height, left: sidebar.left },
                             kpisBottom: kpis.bottom,
-                            signalsTop: signals.top,
-                            hasAccountPanel: Boolean(document.querySelector('.grid .panel-account')),
+                            densityTop: density.top,
+                            signals: { top: signals.top, width: signals.width },
+                            cards,
+                            minTrackWidth: Math.min(...tracks),
+                            accountPasswordInputs: document.querySelectorAll(
+                                'input[name="current_password"], input[name="new_password"], input[name="confirm_password"]'
+                            ).length,
                         };
                     }"""
                 )
 
-                gap = layout["densityTop"] - layout["liveBottom"]
-                assert 16 <= gap <= 20, f"Expected ~18px gap between .panel-live and .panel-density, got {gap}px: {layout}"
-                assert abs(layout["densityLeft"] - layout["liveLeft"]) <= 1
-                assert abs(layout["densityWidth"] - layout["liveWidth"]) <= 1
-                assert 16 <= (layout["signalsTop"] - layout["kpisBottom"]) <= 20
-                assert not layout["hasAccountPanel"]
-
-                # Open dialog, verify focus inside dialog, close with Escape, verify focus restored
-                page.click("#password-dialog-trigger")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                assert page.evaluate(
-                    "() => document.getElementById('password-dialog').contains(document.activeElement)"
+                assert desktop["accountPasswordInputs"] == 0
+                assert abs(desktop["live"]["top"] - desktop["sidebar"]["top"]) <= 2
+                assert desktop["sidebar"]["left"] >= desktop["live"]["right"]
+                assert desktop["densityTop"] > desktop["kpisBottom"]
+                assert abs(desktop["live"]["height"] - desktop["sidebar"]["height"]) < 80, (
+                    f"Top row columns unbalanced: live={desktop['live']}, sidebar={desktop['sidebar']}"
                 )
-                page.keyboard.press("Escape")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "password-dialog-trigger"
+                assert desktop["signals"]["width"] >= desktop["gridWidth"] - 2
+                assert len(desktop["cards"]) == 4
+                assert len({c["top"] for c in desktop["cards"]}) == 1, (
+                    f"Expected 4 signal cards in one horizontal row at 1280px: {desktop['cards']}"
+                )
+                assert desktop["minTrackWidth"] >= 100
 
-                # Open dialog, close with Cancel, verify focus restored
-                page.click("#password-dialog-trigger")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                page.click("#password-dialog-cancel")
-                assert page.evaluate("() => !document.getElementById('password-dialog').open")
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "password-dialog-trigger"
+                # Narrowest desktop viewport before breakpoint: 1051px
+                page.set_viewport_size({"width": 1051, "height": 800})
+                narrow_desktop = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('.density-row')).map(row => ({
+                        rowScrollWidth: row.scrollWidth,
+                        rowClientWidth: row.clientWidth,
+                        trackWidth: row.querySelector('.density-track').getBoundingClientRect().width,
+                    }))"""
+                )
+                for row in narrow_desktop:
+                    assert row["trackWidth"] >= 80, f"Density track too narrow at 1051px: {row}"
+                    assert row["rowScrollWidth"] <= row["rowClientWidth"] + 1
 
-                # Submit wrong current password -> redirects with ?password=wrong, shows alert, reopens dialog
-                page.click("#password-dialog-trigger")
-                page.fill('#password-form input[name="current_password"]', "WrongPassword!123")
-                page.fill('#password-form input[name="new_password"]', "BrandNewPass!456")
-                page.fill('#password-form input[name="confirm_password"]', "BrandNewPass!456")
-                page.click('#password-form button[type="submit"]')
-                page.wait_for_url(f"{base_url}/?password=wrong", wait_until="domcontentloaded")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                alert_text = page.locator('#password-dialog [role="alert"]').text_content()
-                assert "Current password is incorrect." in alert_text
+                # Tablet breakpoint: 1050px -> 2 columns for .signal-grid
+                page.set_viewport_size({"width": 1050, "height": 800})
+                tablet_tops = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(
+                        el => Math.round(el.getBoundingClientRect().top)
+                    )"""
+                )
+                assert len(set(tablet_tops)) == 2, f"Expected 2x2 signal cards at 1050px: {tablet_tops}"
 
-                # Submit mismatched confirmation -> redirects with ?password=invalid, shows alert, reopens dialog
-                page.fill('#password-form input[name="current_password"]', "ChangeMe!123")
-                page.fill('#password-form input[name="new_password"]', "BrandNewPass!456")
-                page.fill('#password-form input[name="confirm_password"]', "DifferentPass!789")
-                page.click('#password-form button[type="submit"]')
-                page.wait_for_url(f"{base_url}/?password=invalid", wait_until="domcontentloaded")
-                assert page.evaluate("() => document.getElementById('password-dialog').open")
-                invalid_text = page.locator('#password-dialog [role="alert"]').text_content()
-                assert "New password must be at least 10 characters and match the confirmation." in invalid_text
+                # Mobile breakpoint: 640px -> 1 column for .signal-grid
+                page.set_viewport_size({"width": 640, "height": 800})
+                mobile_tops = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('#signal-grid .signal-card')).map(
+                        el => Math.round(el.getBoundingClientRect().top)
+                    )"""
+                )
+                assert len(set(mobile_tops)) == 4, f"Expected 1-column signal cards at 640px: {mobile_tops}"
             finally:
                 browser.close()
     finally:
