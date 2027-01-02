@@ -196,8 +196,8 @@ def test_focus_not_obscured_by_sticky_topbar(app):
                 # 3. Verify #audit fragment navigation clears sticky .topbar
                 for width, height in ((1280, 600), (320, 640)):
                     page.set_viewport_size({"width": width, "height": height})
-                    page.evaluate("() => window.scrollTo(0, 0)")
-                    page.locator('.topnav a[href$="#audit"]').click()
+                    page.evaluate("() => { window.location.hash = ''; window.scrollTo(0, 0); }")
+                    page.evaluate("() => { window.location.hash = '#audit'; }")
                     audit_metrics = page.evaluate(
                         """() => {
                             const topbar = document.querySelector('.topbar').getBoundingClientRect();

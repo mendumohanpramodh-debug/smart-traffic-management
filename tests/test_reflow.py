@@ -208,6 +208,18 @@ def test_dashboard_reflow_at_320px(app):
                 assert upload_dialog["left"] >= 0 and upload_dialog["right"] <= upload_dialog["docCw"] + 1, (
                     f"Dialog exceeded 320px viewport on /upload: {upload_dialog}"
                 )
+                page.keyboard.press("Escape")
+                assert page.evaluate("() => !document.getElementById('password-dialog').open")
+
+                # 4. /audit at 320x800
+                page.goto(f"{base_url}/audit", wait_until="domcontentloaded")
+                page.wait_for_function(
+                    "() => !document.querySelector('#audit-body').textContent.includes('Loading')"
+                )
+                audit_dims = page.evaluate(
+                    "() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})"
+                )
+                assert audit_dims["sw"] <= audit_dims["cw"], f"/audit overflowed at 320px: {audit_dims}"
             finally:
                 browser.close()
     finally:

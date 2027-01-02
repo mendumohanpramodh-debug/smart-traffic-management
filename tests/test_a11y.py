@@ -62,7 +62,7 @@ def test_login_error_uses_alert_role(client):
 
 
 def test_base_live_regions_mounted_on_authenticated_and_error_pages(admin_client):
-    for path in ("/", "/upload", "/does-not-exist"):
+    for path in ("/", "/upload", "/audit", "/does-not-exist"):
         body = admin_client.get(path).get_data(as_text=True)
         assert (
             '<div id="live-region-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>'
@@ -102,6 +102,47 @@ def test_upload_semantic_roles_and_no_live_on_elapsed_status(admin_client):
     assert '<div id="upload-error" class="alert alert-error hidden" role="alert" aria-live="off"></div>' in body
 
 
+def test_topnav_active_state_and_aria_current_across_routes(admin_client, app):
+    def nav_html(response) -> str:
+        match = re.search(r'<nav class="topnav" aria-label="Primary">(.*?)</nav>', response.get_data(as_text=True), re.DOTALL)
+        assert match is not None
+        return match.group(1)
+
+    home_nav = nav_html(admin_client.get("/"))
+    assert '<a href="/" class="active" aria-current="page">Live</a>' in home_nav
+    assert '<a href="/upload">Analyse video</a>' in home_nav
+    assert '<a href="/audit">Audit</a>' in home_nav
+
+    upload_nav = nav_html(admin_client.get("/upload"))
+    assert '<a href="/">Live</a>' in upload_nav
+    assert '<a href="/upload" class="active" aria-current="page">Analyse video</a>' in upload_nav
+    assert '<a href="/audit">Audit</a>' in upload_nav
+
+    audit_nav = nav_html(admin_client.get("/audit"))
+    assert '<a href="/">Live</a>' in audit_nav
+    assert '<a href="/upload">Analyse video</a>' in audit_nav
+    assert '<a href="/audit" class="active" aria-current="page">Audit</a>' in audit_nav
+
+    not_found_nav = nav_html(admin_client.get("/does-not-exist"))
+    assert 'class="active"' not in not_found_nav
+    assert 'aria-current="page"' not in not_found_nav
+    assert '<a href="/">Live</a>' in not_found_nav
+    assert '<a href="/upload">Analyse video</a>' in not_found_nav
+    assert '<a href="/audit">Audit</a>' in not_found_nav
+
+    app.extensions["traffic"]["system"].db.create_user("op_nav", hash_password("OperatorPass!123"), "operator")
+    op = app.test_client()
+    login(op, "op_nav", "OperatorPass!123")
+    forbidden_resp = op.get("/audit")
+    assert forbidden_resp.status_code == 403
+    forbidden_nav = nav_html(forbidden_resp)
+    assert 'class="active"' not in forbidden_nav
+    assert 'aria-current="page"' not in forbidden_nav
+    assert '<a href="/">Live</a>' in forbidden_nav
+    assert '<a href="/upload">Analyse video</a>' in forbidden_nav
+    assert 'href="/audit"' not in forbidden_nav
+
+
 def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
     index_links = _topnav_links(admin_client.get("/").get_data(as_text=True))
     assert set(index_links) == {"Live", "Analyse video", "Alerts", "Audit"}
@@ -112,7 +153,7 @@ def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
     assert index_links["Alerts"]["href"] == "/#alerts"
     assert "active" not in (index_links["Alerts"]["class"] or "").split()
     assert index_links["Alerts"]["aria-current"] is None
-    assert index_links["Audit"]["href"] == "/#audit"
+    assert index_links["Audit"]["href"] == "/audit"
     assert "active" not in (index_links["Audit"]["class"] or "").split()
     assert index_links["Audit"]["aria-current"] is None
 
@@ -125,16 +166,29 @@ def test_topnav_active_state_and_audit_anchor_for_admin(admin_client):
     assert upload_links["Alerts"]["href"] == "/#alerts"
     assert "active" not in (upload_links["Alerts"]["class"] or "").split()
     assert upload_links["Alerts"]["aria-current"] is None
-    assert upload_links["Audit"]["href"] == "/#audit"
+    assert upload_links["Audit"]["href"] == "/audit"
     assert "active" not in (upload_links["Audit"]["class"] or "").split()
     assert upload_links["Audit"]["aria-current"] is None
+
+    audit_links = _topnav_links(admin_client.get("/audit").get_data(as_text=True))
+    assert set(audit_links) == {"Live", "Analyse video", "Alerts", "Audit"}
+    assert "active" not in (audit_links["Live"]["class"] or "").split()
+    assert audit_links["Live"]["aria-current"] is None
+    assert "active" not in (audit_links["Analyse video"]["class"] or "").split()
+    assert audit_links["Analyse video"]["aria-current"] is None
+    assert audit_links["Alerts"]["href"] == "/#alerts"
+    assert "active" not in (audit_links["Alerts"]["class"] or "").split()
+    assert audit_links["Alerts"]["aria-current"] is None
+    assert audit_links["Audit"]["href"] == "/audit"
+    assert "active" in (audit_links["Audit"]["class"] or "").split()
+    assert audit_links["Audit"]["aria-current"] == "page"
 
     not_found = admin_client.get("/does-not-exist")
     assert not_found.status_code == 404
     not_found_links = _topnav_links(not_found.get_data(as_text=True))
     assert set(not_found_links) == {"Live", "Analyse video", "Alerts", "Audit"}
     assert not_found_links["Alerts"]["href"] == "/#alerts"
-    assert not_found_links["Audit"]["href"] == "/#audit"
+    assert not_found_links["Audit"]["href"] == "/audit"
     for link in not_found_links.values():
         assert "active" not in (link["class"] or "").split()
         assert link["aria-current"] is None
@@ -185,4 +239,3 @@ def test_panel_audit_sets_scroll_margin_top():
     assert re.search(r"\bscroll-margin-top\s*:\s*[1-9]\d*(px|rem)\b", match.group(1)), (
         ".panel-audit must set scroll-margin-top so sticky .topbar does not cover the Audit trail heading"
     )
-
